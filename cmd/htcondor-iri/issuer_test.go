@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -11,8 +13,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bbockelm/htcondor-iri/internal/config"
+	"github.com/bbockelm/htcondor-iri/iri"
 )
 
 // remoteConfig writes a REMOTE-topology configuration with its own
@@ -265,5 +269,92 @@ func TestIssuerScheddConfigCE(t *testing.T) {
 		if l != "" && !strings.HasPrefix(l, "#") {
 			t.Errorf("the packaged snippet has an active line: %q", l)
 		}
+	}
+}
+
+// Off-host with no IRI_PUBLIC_URL, behind a trusted proxy: the proxy's
+// X-Forwarded-* name the API's links, but the issuer's metadata, key set
+// and tokens name only the configured issuer URL, whatever the request.
+func TestIssuerIgnoresRequestOrigin(t *testing.T) {
+	conf := remoteConfig(t, "IRI_PUBLIC_URL =\nIRI_ISSUER_URL = https://iri.example.org/issuer\nIRI_TRUSTED_PROXIES = 192.0.2.0/24\n")
+	cfg, err := config.LoadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.PublicURL != "" || len(cfg.TrustedProxies) != 1 {
+		t.Fatalf("public %q proxies %v", cfg.PublicURL, cfg.TrustedProxies)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	iss, closeIssuer, err := remoteIssuer(context.Background(), cfg, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeIssuer()
+	h := iss.Mount(iri.New(iri.Deps{
+		Catalog:        cfg.Catalog(time.Now()),
+		PublicURL:      cfg.PublicURL,
+		TrustedProxies: cfg.TrustedProxies,
+		Logger:         log,
+	}))
+	get := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil) // from 192.0.2.1, trusted
+		req.Host = "evil.example.net"
+		req.Header.Set("X-Forwarded-Host", "evil.example.net")
+		req.Header.Set("X-Forwarded-Proto", "http")
+		req.Header.Set("X-Forwarded-Prefix", "/evil")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// The API honors the trusted proxy's headers...
+	if rec := get("/api/v2/facility"); rec.Code != 200 || !strings.Contains(rec.Body.String(), "http://evil.example.net/evil/api/v2/") {
+		t.Fatalf("facility from a trusted proxy: %d %s", rec.Code, rec.Body)
+	}
+	// ...the issuer does not.
+	paths := iss.Paths()
+	for _, p := range paths {
+		rec := get(p)
+		if rec.Code != 200 || strings.Contains(rec.Body.String(), "evil") {
+			t.Errorf("%s: %d %s", p, rec.Code, rec.Body)
+		}
+		if strings.Contains(p, "jwks") {
+			continue
+		}
+		var m struct {
+			Issuer  string `json:"issuer"`
+			JWKSURI string `json:"jwks_uri"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil ||
+			m.Issuer != "https://iri.example.org/issuer" || m.JWKSURI != "https://iri.example.org/issuer/jwks" {
+			t.Errorf("%s: metadata %+v (%v)", p, m, err)
+		}
+	}
+	if len(paths) != 3 {
+		t.Errorf("issuer paths %v", paths)
+	}
+	tok, err := iss.UserToken(context.Background(), "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := strings.Split(tok, ".")
+	if len(parts) != 3 {
+		t.Fatalf("token has %d parts", len(parts))
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claims struct {
+		Iss string `json:"iss"`
+		Aud any    `json:"aud"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		t.Fatal(err)
+	}
+	aud := fmt.Sprint(claims.Aud)
+	if claims.Iss != "https://iri.example.org/issuer" || (aud != "ap.example.org" && aud != "[ap.example.org]") ||
+		strings.Contains(string(payload), "evil") {
+		t.Errorf("token iss %q aud %v", claims.Iss, claims.Aud)
 	}
 }

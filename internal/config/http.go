@@ -1,6 +1,10 @@
 package config
 
-import "time"
+import (
+	"net/netip"
+	"strings"
+	"time"
+)
 
 // HTTP bounds what one request may cost the server.
 type HTTP struct {
@@ -33,4 +37,27 @@ func (r *reader) http() HTTP {
 		WriteTimeout:    time.Duration(r.positive("IRI_HTTP_WRITE_TIMEOUT", 300)) * time.Second,
 		IdleTimeout:     time.Duration(r.positive("IRI_HTTP_IDLE_TIMEOUT", 120)) * time.Second,
 	}
+}
+
+// prefixes reads a list knob of IP addresses and CIDR networks. An address
+// is a network of that one address.
+func (r *reader) prefixes(knob string) []netip.Prefix {
+	var out []netip.Prefix
+	for _, v := range strings.FieldsFunc(r.str(knob, ""), func(c rune) bool { return c == ',' || c == ' ' || c == '\t' }) {
+		if p, err := netip.ParsePrefix(v); err == nil {
+			if p != p.Masked() {
+				r.errf(knob, "%q has bits set past its prefix length; write %s", v, p.Masked())
+				continue
+			}
+			out = append(out, p)
+			continue
+		}
+		a, err := netip.ParseAddr(v)
+		if err != nil || a.Zone() != "" {
+			r.errf(knob, "%q is not an IP address or a CIDR network", v)
+			continue
+		}
+		out = append(out, netip.PrefixFrom(a, a.BitLen()))
+	}
+	return out
 }

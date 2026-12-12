@@ -15,6 +15,11 @@
 # issuer's tokens and the AP's side is checked: Owner, output file, the
 # schedd's log. Last, the mapfile line is removed and a submit must fail.
 #
+# The server listens on 443. It is started the way htcondor-iri.service
+# starts it (as htcondor-iri, holding only CAP_NET_BIND_SERVICE, with
+# no_new_privs), and in the last step as root, which binds 443 and then
+# gives up root.
+#
 # Results, one JSON object per line: .cache/offhost/ap/results.jsonl. Exits
 # non-zero unless every expected result is present and PASS.
 set -euo pipefail
@@ -30,7 +35,7 @@ export FIRSTTESTS_BIN_DIR="$out/firsttests"
 export IRI_ENABLE=false
 AP=iri-offhost-ap
 REMOTE=iri-offhost-remote
-ISSUER=https://remote.iri-ap.test:8443/issuer
+ISSUER=https://remote.iri-ap.test/issuer
 
 compose() { docker compose -f "$envdir/compose.yaml" -f "$here/compose.offhost.yaml" "$@"; }
 
@@ -58,6 +63,18 @@ poll() { # seconds description command...
         sleep 1
     done
 }
+
+# serve_as_service LOG: start the server in $REMOTE as htcondor-iri.service
+# does: the service account, CAP_NET_BIND_SERVICE as its only (ambient)
+# capability, no_new_privs.
+serve_as_service() {
+    docker exec -d -u 0 $REMOTE setpriv --reuid=htcondor-iri --regid=htcondor-iri --init-groups \
+        --inh-caps=-all,+net_bind_service --ambient-caps=-all,+net_bind_service \
+        --bounding-set=-all,+net_bind_service --no-new-privs \
+        bash -c "exec /usr/sbin/htcondor-iri serve > $1 2>&1"
+}
+# ports PID: the TCP ports the process listens on, space-separated.
+ports() { "$root/test/lib/listen_ports.sh" $REMOTE "$1" | tr '\n' ' '; }
 
 goarch=${IRI_TEST_GOARCH:-$(docker version -f '{{.Server.Arch}}')}  # the Docker host's, as GOARCH
 echo "== building htcondor-iri and iri-offhost-client (linux/$goarch)"
@@ -130,9 +147,19 @@ echo "== the AP's administrator adds the mapfile line"
 docker exec -u 0 -i $AP bash -c 'cat > /etc/condor/offhost/condor_mapfile' <<<"$line"
 reconfig_ap
 
-echo "== htcondor-iri serve (remote, REMOTE topology)"
+echo "== htcondor-iri serve without CAP_NET_BIND_SERVICE: port 443 is refused"
 docker exec -u 0 $REMOTE pkill -x htcondor-iri || true
-docker exec -d -u htcondor-iri $REMOTE bash -c 'exec /usr/sbin/htcondor-iri serve > /tmp/iri-serve.log 2>&1'
+poll 30 "no server running" docker exec $REMOTE bash -c '! pgrep -x htcondor-iri'
+nocap=$(docker exec -u htcondor-iri $REMOTE timeout 60 /usr/sbin/htcondor-iri serve 2>&1 || true)
+echo "$nocap" > "$out/serve-nocap.log"
+if grep -q 'cannot listen.*:443.*permission denied' <<<"$nocap"; then
+    result no-capability PASS "as htcondor-iri without CAP_NET_BIND_SERVICE the server cannot bind 443"
+else
+    result no-capability FAIL "binding 443 without the capability did not fail as expected: $out/serve-nocap.log"
+fi
+
+echo "== htcondor-iri serve (remote, REMOTE topology, as htcondor-iri.service runs it)"
+serve_as_service /tmp/iri-serve.log
 # The AP fetches the issuer metadata and JWKS over HTTPS with its own
 # trust store: the same path its SciTokens library takes.
 poll 30 "issuer metadata reachable from the AP" docker exec $AP \
@@ -149,6 +176,17 @@ assert m["id_token_signing_alg_values_supported"]==["ES256","RS256","ML-DSA-44"]
     result issuer-https PASS "the AP fetches the issuer metadata and JWKS (ES256 signing; RS256 and ML-DSA-44 standby) over HTTPS"
 else
     result issuer-https FAIL "issuer metadata or JWKS wrong: $out/metadata.json $out/jwks.json"
+fi
+
+pid=$(docker exec $REMOTE pgrep -x htcondor-iri || true)
+svc=$(docker exec $REMOTE id -u htcondor-iri)
+status=$([[ -n "$pid" ]] && docker exec $REMOTE grep -E '^(Uid|CapEff|CapAmb):' /proc/$pid/status | tr '\t\n' '  ')
+listening=$([[ -n "$pid" ]] && ports "$pid")
+if [[ "$status" == *"Uid: $svc $svc $svc $svc "* && "$status" == *"CapEff: 0000000000000400 "* &&
+    " $listening" == *" 443 "* ]]; then
+    result service-start PASS "started as the unit starts it: uid $svc, CapEff 0x400 (CAP_NET_BIND_SERVICE only), listening on $listening"
+else
+    result service-start FAIL "pid ${pid:-none}: $status; listening on: $listening"
 fi
 
 echo "== submit through condor.Conn.AsUser from the remote host"
@@ -197,7 +235,7 @@ grep '^RESULT ' "$out/token-es256.out" | sed 's/^RESULT //' | tee -a "$out/resul
 sed -i.bak '/^IRI_ISSUER_ALGORITHM/d' "$OFFHOST_DIR/remote.conf"
 docker exec -u 0 $REMOTE pkill -x htcondor-iri || true
 poll 30 "server stopped" docker exec $REMOTE bash -c '! pgrep -x htcondor-iri'
-docker exec -d -u htcondor-iri $REMOTE bash -c 'exec /usr/sbin/htcondor-iri serve > /tmp/iri-serve-rs256.log 2>&1'
+serve_as_service /tmp/iri-serve-rs256.log
 poll 30 "server answering after the switch" docker exec $AP curl -sf "$ISSUER/jwks"
 docker exec -u htcondor-iri $REMOTE /opt/offhost/iri-offhost-client token -test drop-p256 -alg RS256 -marker "$marker-rs256" \
     >"$out/token-rs256.out" 2>"$out/token-rs256.log" || true
@@ -245,21 +283,24 @@ else
     before=$(jwks_count)
     docker exec -u 0 $REMOTE /usr/sbin/htcondor-iri issuer rotate > "$out/rotate-root-2.txt"
     owners=$(docker exec $REMOTE stat -c %U /var/lib/htcondor-iri/state /var/lib/htcondor-iri/state/issuer.json /var/lib/htcondor-iri/state/issuer.json.lock | sort -u | tr '\n' ' ')
+    listening=$(ports "$pid")
     if [[ "$uids" != "$svc $svc $svc $svc" ]]; then
         rootstart=FAIL why="server uids are $uids, not $svc"
+    elif [[ " $listening" != *" 443 "* ]]; then
+        rootstart=FAIL why="the root-started server listens on '$listening', not 443"
     elif [[ "$owners" != "htcondor-iri " ]]; then
         rootstart=FAIL why="keystore owned by $owners"
     elif ! poll 150 "rotation visible in the JWKS" bash -c "[[ \$(docker exec $AP curl -sf '$ISSUER/jwks' | python3 -c 'import json,sys; print(len(json.load(sys.stdin)[\"keys\"]))') == $((before + 2)) ]]"; then
         rootstart=FAIL why="the JWKS kept $before keys after rotating both algorithms"
     else
-        why="uids $uids; keystore owned by htcondor-iri after two root rotations; JWKS went from $before to $((before + 2)) keys (RS256 and ML-DSA-44 rotated)"
+        why="bound 443 as root, now uids $uids; keystore owned by htcondor-iri after two root rotations; JWKS went from $before to $((before + 2)) keys (RS256 and ML-DSA-44 rotated)"
     fi
 fi
 result root-start $rootstart "$why"
 docker exec $REMOTE cat /tmp/iri-serve-root.log > "$out/serve-root.log" || true
 
 # Verdict: every expected result present and PASS.
-expected=(issuer-https locate submit cross-user service-scope complete output-file schedd-log no-fallback sign-es256 drop-p256 p256-unpublished refused refused-nothing-queued root-start)
+expected=(no-capability service-start issuer-https locate submit cross-user service-scope complete output-file schedd-log no-fallback sign-es256 drop-p256 p256-unpublished refused refused-nothing-queued root-start)
 rc=0
 for t in "${expected[@]}"; do
     s=$(python3 -c 'import json,sys
