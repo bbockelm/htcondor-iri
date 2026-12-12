@@ -134,6 +134,7 @@ func runServe(args []string, _, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	defer survivesHangup(log)()
+	startBackground(ctx)
 	if err := serve(ctx, cfg, ln, tlsCfg, handler, log); err != nil {
 		log.Error("server failed", "error", err)
 		return 1

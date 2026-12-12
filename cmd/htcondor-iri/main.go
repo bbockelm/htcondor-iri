@@ -25,14 +25,15 @@ type command struct {
 
 // commands lists the subcommands.
 var commands = map[string]command{
-	"serve":    {"run the HTTP service", runServe},
-	"config":   {"configuration tools (config check)", runConfig},
-	"version":  {"print the version", runVersion},
-	"fsop":     {"run one filesystem operation (used by task jobs)", runFsop},
-	"ce-route": {"check a job against an HTCondor-CE's routes (used by off-host route-check jobs)", runCERoute},
-	"incident": {"open, update, resolve or list incidents", runIncident},
-	"event":    {"add or list events", runEvent},
-	"issuer":   {"the off-host SciTokens issuer: init, list, rotate, jwks, schedd-config", runIssuer},
+	"serve":      {"run the HTTP service", runServe},
+	"config":     {"configuration tools (config check)", runConfig},
+	"version":    {"print the version", runVersion},
+	"fsop":       {"run one filesystem operation (used by task jobs)", runFsop},
+	"ce-route":   {"check a job against an HTCondor-CE's routes (used by off-host route-check jobs)", runCERoute},
+	"incident":   {"open, update, resolve or list incidents", runIncident},
+	"event":      {"add or list events", runEvent},
+	"allocation": {"allocations and usage: list, show, create, set, adjust, expire, delete, usage, reconcile-now", runAllocation},
+	"issuer":     {"the off-host SciTokens issuer: init, list, rotate, jwks, schedd-config", runIssuer},
 }
 
 func main() {
