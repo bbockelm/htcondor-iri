@@ -194,6 +194,9 @@ type Config struct {
 	// Jobs holds the compute knobs that are not per resource.
 	Jobs JobsConfig
 
+	// Tasks configures filesystem task jobs (IRI_TASK_*).
+	Tasks Tasks
+
 	// Issuer is the off-host SciTokens issuer (IRI_ISSUER_*); validated
 	// only in the REMOTE topology.
 	Issuer Issuer
@@ -426,6 +429,7 @@ func FromParams(p Params) (*Config, error) {
 	}
 
 	c.Jobs = r.jobs()
+	c.Tasks = r.tasks()
 	c.Issuer = readIssuer(&r, c)
 
 	if len(r.errs) > 0 {

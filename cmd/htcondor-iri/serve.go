@@ -92,6 +92,11 @@ func runServe(args []string, _, stderr io.Writer) int {
 		log.Error("compute setup failed", "error", err)
 		return 1
 	}
+	tasks, err := buildTasks(cfg, conn, log)
+	if err != nil {
+		log.Error("filesystem task setup failed", "error", err)
+		return 1
+	}
 
 	deps := iri.Deps{
 		Catalog:        cfg.Catalog(time.Now()),
@@ -101,6 +106,7 @@ func runServe(args []string, _, stderr io.Writer) int {
 		Account:        account,
 		Storage:        buildStorage(cfg),
 		Compute:        compute,
+		Tasks:          tasks,
 		Logger:         log,
 	}
 	handler := iri.New(deps)
