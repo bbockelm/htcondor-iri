@@ -58,6 +58,9 @@ type session struct {
 	// sid names the session in its session tokens: a hash of its key,
 	// which is itself a hash of the cookie.
 	sid string
+	// mapClaims are the login's claims the mapping service is sent
+	// (MAPPING_CLAIMS), sent again when the login is mapped again.
+	mapClaims map[string]any
 	// mapped is when the login's identity last mapped to p.LocalUser;
 	// zero for a session loaded from the file. Guarded by sessions.mu.
 	mapped time.Time
@@ -124,10 +127,10 @@ func (s *sessions) close() {
 
 // create stores a session for p and returns the cookie value. When p's
 // account already has maxSessionsPerUser sessions, its oldest ends.
-func (s *sessions) create(p principal.Principal) (id string, sess *session) {
+func (s *sessions) create(p principal.Principal, mapClaims map[string]any) (id string, sess *session) {
 	id = randomToken()
 	now := s.now()
-	sess = &session{p: p, csrf: randomToken(), created: now, expires: now.Add(s.life), mapped: now}
+	sess = &session{p: p, mapClaims: mapClaims, csrf: randomToken(), created: now, expires: now.Add(s.life), mapped: now}
 	key := sha256.Sum256([]byte(id))
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -285,6 +288,8 @@ type sessionRecord struct {
 	CSRF     string `json:"csrf"`
 	Created  int64  `json:"created"`
 	Expires  int64  `json:"expires"`
+	// MappingClaims are the login's claims the mapping service is sent.
+	MappingClaims map[string]any `json:"mapping_claims,omitempty"`
 }
 
 // load reads the file, keeping the sessions that have not expired. A
@@ -314,8 +319,9 @@ func (s *sessions) load() {
 			continue
 		}
 		s.add(key, &session{
-			p:    principal.Principal{LocalUser: r.User, Provider: r.Provider, Issuer: r.Issuer, Subject: r.Subject},
-			csrf: r.CSRF, created: time.Unix(r.Created, 0), expires: exp,
+			p:         principal.Principal{LocalUser: r.User, Provider: r.Provider, Issuer: r.Issuer, Subject: r.Subject},
+			mapClaims: r.MappingClaims,
+			csrf:      r.CSRF, created: time.Unix(r.Created, 0), expires: exp,
 		})
 	}
 	for user, keys := range s.byUser {
@@ -380,7 +386,7 @@ func (s *sessions) apply(added map[sessionKey]*session, removed []sessionKey) er
 		out = append(out, sessionRecord{
 			IDHash: hex.EncodeToString(k[:]), User: v.p.LocalUser, Provider: v.p.Provider,
 			Issuer: v.p.Issuer, Subject: v.p.Subject, CSRF: v.csrf,
-			Created: v.created.Unix(), Expires: v.expires.Unix(),
+			Created: v.created.Unix(), Expires: v.expires.Unix(), MappingClaims: v.mapClaims,
 		})
 	}
 	raw, err := json.MarshalIndent(sessionFile{Version: sessionFileVersion, Sessions: out}, "", "\t")

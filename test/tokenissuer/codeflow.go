@@ -44,6 +44,17 @@ func (i *Issuer) SetClientSecret(clientID, secret string) {
 	i.secrets[clientID] = secret
 }
 
+// SetSubjectClaims adds claims to the ID tokens issued for subject (an
+// email, for a mapping service keyed on it).
+func (i *Issuer) SetSubjectClaims(subject string, claims map[string]any) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.subjectClaims == nil {
+		i.subjectClaims = map[string]map[string]any{}
+	}
+	i.subjectClaims[subject] = claims
+}
+
 // The sign-in page. Every value is escaped by html/template.
 var signInPage = template.Must(template.New("signin").Parse(`<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>Test issuer sign-in</title></head>
@@ -168,6 +179,11 @@ func (i *Issuer) token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	extra := map[string]any{"azp": clientID}
+	i.mu.Lock()
+	for k, v := range i.subjectClaims[g.subject] {
+		extra[k] = v
+	}
+	i.mu.Unlock()
 	if g.nonce != "" {
 		extra["nonce"] = g.nonce
 	}

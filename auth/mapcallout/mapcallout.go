@@ -181,6 +181,18 @@ type request struct {
 	Claims   map[string]any `json:"claims"`
 }
 
+// Select returns the claims of claims the service is sent (the
+// configured MAPPING_CLAIMS), never nil.
+func (c *Client) Select(claims map[string]any) map[string]any {
+	out := map[string]any{}
+	for _, name := range c.cfg.Claims {
+		if v, ok := claims[name]; ok {
+			out[name] = v
+		}
+	}
+	return out
+}
+
 // Map asks the service for the local account of the verified identity
 // (iss, subject); claims is the token's whole verified payload, from
 // which the configured claims are taken. It returns the account and true,
@@ -188,12 +200,7 @@ type request struct {
 // error. Every error but ctx's own is logged. A caller whose ctx ends
 // stops waiting; the request continues for the others.
 func (c *Client) Map(ctx context.Context, iss, subject string, claims map[string]any) (string, bool, error) {
-	req := request{Provider: c.cfg.Provider, Issuer: iss, Subject: subject, Claims: map[string]any{}}
-	for _, name := range c.cfg.Claims {
-		if v, ok := claims[name]; ok {
-			req.Claims[name] = v
-		}
-	}
+	req := request{Provider: c.cfg.Provider, Issuer: iss, Subject: subject, Claims: c.Select(claims)}
 	// encoding/json writes map keys sorted, so equal identities give
 	// equal bodies; the body is the cache key.
 	body, err := json.Marshal(req)

@@ -50,6 +50,8 @@ type Issuer struct {
 	seq      int
 	grants   map[string]grant  // authorization code -> grant
 	secrets  map[string]string // client id -> secret (confidential clients)
+	// subjectClaims are extra ID token claims, by subject.
+	subjectClaims map[string]map[string]any
 }
 
 // Options configures New.

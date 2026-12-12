@@ -177,14 +177,20 @@ func (a *Authenticator) mapClaims(ctx context.Context, claims jwtauth.Claims) (p
 
 // Remap maps an identity this provider verified earlier (a web login's
 // issuer and subject) again, through the mapfile and then the mapping
-// service, as a token with that iss and sub would be. The mapping service
-// sees only those two claims. It returns ErrUnmapped when the identity
-// maps to no account now.
-func (a *Authenticator) Remap(ctx context.Context, issuer, subject string) (string, error) {
+// service, as a token with that iss and sub would be. claims are the
+// login's mapping claims (VerifyLogin), sent to the service as they were
+// at login. It returns ErrUnmapped when the identity maps to no account
+// now.
+func (a *Authenticator) Remap(ctx context.Context, issuer, subject string, claims map[string]any) (string, error) {
 	if subject == "" {
 		return "", ErrMissingSubject
 	}
-	return a.mapUser(ctx, jwtauth.Claims{Issuer: issuer, Subject: subject, Raw: map[string]any{"iss": issuer, "sub": subject}}, subject)
+	raw := map[string]any{}
+	for k, v := range claims {
+		raw[k] = v
+	}
+	raw["iss"], raw["sub"] = issuer, subject
+	return a.mapUser(ctx, jwtauth.Claims{Issuer: issuer, Subject: subject, Raw: raw}, subject)
 }
 
 // Verifier returns the token verifier, whose key source takes temporary
@@ -249,22 +255,48 @@ func (a *Authenticator) IDTokens(clientID string) (*IDTokens, error) {
 // exp, nbf and iat as for bearer tokens, azp when present, and that its
 // nonce is nonce. It then maps the identity to a local user.
 func (t *IDTokens) Verify(ctx context.Context, raw, nonce string) (principal.Principal, error) {
+	p, _, err := t.VerifyLogin(ctx, raw, nonce)
+	return p, err
+}
+
+// VerifyLogin is Verify that also returns the claims the provider's
+// mapping service is sent (MAPPING_CLAIMS; empty without a service), for
+// mapping the login again later with Remap.
+func (t *IDTokens) VerifyLogin(ctx context.Context, raw, nonce string) (principal.Principal, map[string]any, error) {
+	p, claims, err := t.verifyLogin(ctx, raw, nonce)
+	if err != nil {
+		return p, nil, err
+	}
+	return p, t.a.MappingClaims(claims.Raw), nil
+}
+
+func (t *IDTokens) verifyLogin(ctx context.Context, raw, nonce string) (principal.Principal, jwtauth.Claims, error) {
 	claims, err := t.verifier.Verify(ctx, raw)
 	if err != nil {
-		return principal.Principal{}, err
+		return principal.Principal{}, claims, err
 	}
 	if claims.TemporaryKey != "" {
 		// Test keys sign bearer tokens for the API only, never a login.
-		return principal.Principal{}, fmt.Errorf("%w: signed by test key %s", ErrTestKeyLogin, claims.TemporaryKey)
+		return principal.Principal{}, claims, fmt.Errorf("%w: signed by test key %s", ErrTestKeyLogin, claims.TemporaryKey)
 	}
 	if azp, ok := claims.String("azp"); ok && azp != t.clientID {
-		return principal.Principal{}, fmt.Errorf("%w: azp %q", jwtauth.ErrAudience, azp)
+		return principal.Principal{}, claims, fmt.Errorf("%w: azp %q", jwtauth.ErrAudience, azp)
 	}
 	got, _ := claims.String("nonce")
 	if nonce == "" || subtle.ConstantTimeCompare([]byte(got), []byte(nonce)) != 1 {
-		return principal.Principal{}, ErrNonce
+		return principal.Principal{}, claims, ErrNonce
 	}
-	return t.a.mapClaims(ctx, claims)
+	p, err := t.a.mapClaims(ctx, claims)
+	return p, claims, err
+}
+
+// MappingClaims returns the claims of raw the provider's mapping service
+// is sent (MAPPING_CLAIMS), never nil.
+func (a *Authenticator) MappingClaims(raw map[string]any) map[string]any {
+	if a.cfg.Callout == nil {
+		return map[string]any{}
+	}
+	return a.cfg.Callout.Select(raw)
 }
 
 // mapUser looks the identity up in the mapfile, then asks the mapping

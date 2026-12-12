@@ -124,12 +124,13 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request, sess *sessi
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "csrf"})
 		return
 	}
-	if !s.remap(w, r, sess, true) {
-		return
-	}
+	// The limit comes first: each mint asks the mapping service.
 	if ok, wait := s.tokens.mints.Take(sess.sid, s.now()); !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(wait.Seconds())))))
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too_many_requests"})
+		return
+	}
+	if !s.remap(w, r, sess, true) {
 		return
 	}
 	tok, exp, err := s.tokens.mint(sess)
@@ -155,26 +156,47 @@ const remapInterval = 5 * time.Minute
 // session's account ends the session: 401. A mapping that cannot be read
 // now answers 503 and keeps the session. It reports whether to go on.
 func (s *Server) remap(w http.ResponseWriter, r *http.Request, sess *session, force bool) bool {
+	switch s.remapCheck(r.Context(), sess, force) {
+	case mappingOK:
+		return true
+	case mappingEnded:
+		setCookie(w, sessionCookie, "", 0)
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "session_ended"})
+	default:
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Your account mapping cannot be checked right now; retry later."})
+	}
+	return false
+}
+
+type mappingOutcome int
+
+const (
+	mappingOK mappingOutcome = iota
+	mappingEnded
+	mappingUnavailable
+)
+
+// remapCheck maps sess's login again when force is set or remapInterval
+// has passed, and ends the session when the login no longer maps to its
+// account.
+func (s *Server) remapCheck(ctx context.Context, sess *session, force bool) mappingOutcome {
 	now := s.now()
 	if !force && now.Sub(s.sessions.mappedSince(sess)) < remapInterval {
-		return true
+		return mappingOK
 	}
-	user, err := s.o.Login.Provider.Remap(r.Context(), sess.p.Issuer, sess.p.Subject)
+	user, err := s.o.Login.Provider.Remap(ctx, sess.p.Issuer, sess.p.Subject, sess.mapClaims)
 	switch {
 	case err == nil && user == sess.p.LocalUser:
 		s.sessions.remapped(sess, now)
-		return true
+		return mappingOK
 	case err == nil || errors.Is(err, oidc.ErrUnmapped):
-		s.log.InfoContext(r.Context(), "web session ended: the login no longer maps to its account",
+		s.log.InfoContext(ctx, "web session ended: the login no longer maps to its account",
 			"user", sess.p.LocalUser, "now", user, "issuer", sess.p.Issuer, "subject", sess.p.Subject)
 		s.sessions.end(sess)
-		setCookie(w, sessionCookie, "", 0)
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "session_ended"})
-		return false
+		return mappingEnded
 	default:
-		s.log.WarnContext(r.Context(), "web session: the login's mapping cannot be read", "user", sess.p.LocalUser, "error", err)
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Your account mapping cannot be checked right now; retry later."})
-		return false
+		s.log.WarnContext(ctx, "web session: the login's mapping cannot be read", "user", sess.p.LocalUser, "error", err)
+		return mappingUnavailable
 	}
 }
 

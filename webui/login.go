@@ -193,7 +193,7 @@ func (s *Server) handleCallback(w http.ResponseWriter, r *http.Request) {
 		s.loginError(w, r, errLoginFailed)
 		return
 	}
-	pr, err := s.idTokens.Verify(r.Context(), idToken, p.Nonce)
+	pr, mapClaims, err := s.idTokens.VerifyLogin(r.Context(), idToken, p.Nonce)
 	if err != nil {
 		if errors.Is(err, oidc.ErrUnmapped) {
 			// The identity is in err; an administrator adds it to the mapfile.
@@ -206,7 +206,7 @@ func (s *Server) handleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pr.Provider = s.o.Login.ProviderName
-	id, _ := s.sessions.create(pr)
+	id, _ := s.sessions.create(pr, mapClaims)
 	setCookie(w, sessionCookie, id, s.o.SessionLifetime)
 	s.log.InfoContext(r.Context(), "web login", "user", pr.LocalUser, "provider", pr.Provider, "admin", s.isAdmin(pr.LocalUser))
 	w.Header().Set("Cache-Control", "no-store")
