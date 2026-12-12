@@ -44,6 +44,11 @@ contents:
     type: config|noreplace
     file_info:
       mode: 0644
+  - src: packaging/condor-ce/62-htcondor-iri-offhost.conf
+    dst: /etc/condor-ce/config.d/62-htcondor-iri-offhost.conf
+    type: config|noreplace
+    file_info:
+      mode: 0644
 
   # Off-host: the systemd unit and the HTCondor configuration it reads.
   - src: packaging/htcondor-iri/htcondor-iri.service

@@ -1,6 +1,6 @@
 # HTCondor-CE
 
-With `IRI_BACKEND = CE` the server fronts an HTCondor-CE. Each job becomes a source job in the CE's schedd, submitted as the caller, and the CE's JobRouter passes it to the site's batch system (Slurm, or an HTCondor pool). The server runs co-located on the CE host, `ap.example.org`, started by the CE's `condor_master`; the off-host topology does not serve a CE.
+With `IRI_BACKEND = CE` the server fronts an HTCondor-CE. Each job becomes a source job in the CE's schedd, submitted as the caller, and the CE's JobRouter passes it to the site's batch system (Slurm, or an HTCondor pool). This page describes the server co-located on the CE host, `ap.example.org`, started by the CE's `condor_master`. To run it on a host of its own, see [Off-host](offhost.md#in-front-of-an-htcondor-ce).
 
 ## Before you start
 
