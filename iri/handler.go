@@ -1,0 +1,331 @@
+// Package iri serves the IRI Facility API v2 over the backend interfaces
+// in backends.go. It holds no HTCondor logic of its own: a deployment
+// passes its backends in Deps, and any it leaves nil answers 501.
+package iri
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/bbockelm/htcondor-iri/api"
+	"github.com/bbockelm/htcondor-iri/principal"
+)
+
+// APIPrefix is the path prefix of every IRI v2 operation.
+const APIPrefix = "/api/v2"
+
+// Deps is everything the handler depends on.
+type Deps struct {
+	// Catalog describes the facility, sites and resources (groups
+	// "facility" and "status", and the resource listings of "compute" and
+	// "filesystem").
+	Catalog Catalog
+
+	// PublicURL is the URL clients reach the server at, without /api/v2
+	// (e.g. "https://iri.example.edu" or a gateway URL with a path).
+	// Empty: derive it from each request's Host and X-Forwarded-* headers.
+	PublicURL string
+
+	// Authenticators verify bearer tokens; the first to accept a token
+	// wins. With none, every operation that needs a token answers 401.
+	Authenticators []principal.Authenticator
+
+	Compute Compute
+	Tasks   Tasks
+	Account Account
+	Status  Status
+	Storage Storage
+
+	// Logger receives the access log (one line per request) and errors.
+	// nil means slog.Default().
+	Logger *slog.Logger
+}
+
+type handler struct {
+	deps       Deps
+	log        *slog.Logger
+	ops        []operation
+	enabled    map[string]bool // by operationId
+	classifier *classifier
+	validator  *validator
+	openapi    openAPIDoc
+	api        http.Handler
+}
+
+// New returns the IRI v2 handler. It serves every operation under
+// /api/v2 and the deployment's OpenAPI document at /openapi.json and
+// /api/v2/openapi.json.
+//
+// It panics if the embedded specification cannot be read, which is a
+// build defect, not a runtime condition.
+func New(d Deps) http.Handler {
+	h, err := newHandler(d)
+	if err != nil {
+		panic(fmt.Sprintf("iri: %v", err))
+	}
+	return h
+}
+
+func newHandler(d Deps) (*handler, error) {
+	h := &handler{deps: d, log: d.Logger}
+	if h.log == nil {
+		h.log = slog.Default()
+	}
+	ops, err := specOperations()
+	if err != nil {
+		return nil, err
+	}
+	h.ops = ops
+	h.enabled = map[string]bool{}
+	for _, o := range ops {
+		h.enabled[o.ID] = h.implemented(o)
+	}
+	h.classifier = newClassifier(ops)
+	if h.validator, err = newValidator(); err != nil {
+		return nil, err
+	}
+
+	mux := http.NewServeMux()
+	strict := api.NewStrictHandlerWithOptions(&server{h: h}, nil, api.StrictHTTPServerOptions{
+		RequestErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
+			h.writeProblem(w, r, BadRequest("%s", err.Error()))
+		},
+		ResponseErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
+			h.writeProblem(w, r, asError(err))
+		},
+	})
+	h.api = api.HandlerWithOptions(strict, api.StdHTTPServerOptions{
+		BaseRouter: mux,
+		ErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
+			h.writeProblem(w, r, BadRequest("%s", err.Error()))
+		},
+	})
+	return h, nil
+}
+
+// implemented reports whether this deployment serves o.
+func (h *handler) implemented(o operation) bool {
+	d := h.deps
+	switch o.Group {
+	case GroupFacility, GroupStatus:
+		// Resources come from the Catalog; incidents and events need Status.
+		switch o.ID {
+		case "getIncidents", "getIncident", "getEventsByIncident", "getEventByIncident":
+			return d.Status != nil
+		}
+		return true
+	case GroupAccount:
+		if o.ID == "whoami" {
+			return true
+		}
+		return d.Account != nil
+	case GroupCompute:
+		return d.Compute != nil
+	case GroupFilesystem:
+		if d.Tasks == nil {
+			return false
+		}
+		if o.ID == "getFilesystemResources" {
+			return true
+		}
+		return d.Tasks.Supports(FilesystemOp(o.ID))
+	case GroupTask:
+		return d.Tasks != nil
+	case GroupStorage:
+		return d.Storage != nil
+	}
+	return false
+}
+
+// ServeHTTP runs, in order: the access log, the OpenAPI document, routing
+// (404/405), the 501 gate for unimplemented operations, bearer
+// authentication (401) for secured operations, request validation against
+// the schema (400), and finally the operation.
+func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	slot := &principalSlot{}
+	rw := &statusWriter{ResponseWriter: w}
+	ctx := context.WithValue(r.Context(), principalSlotKey{}, slot)
+	ctx = context.WithValue(ctx, originKey{}, h.origin(r))
+	r = r.WithContext(ctx)
+	defer func() {
+		who := "-"
+		if slot.p != nil {
+			who = slot.p.LocalUser
+		}
+		attrs := []any{
+			"method", r.Method,
+			"path", r.URL.Path,
+			"status", rw.code(),
+			"principal", who,
+			"duration_ms", float64(time.Since(start).Microseconds()) / 1000,
+		}
+		if slot.p != nil {
+			attrs = append(attrs, "provider", slot.p.Provider)
+		}
+		h.log.InfoContext(r.Context(), "access", attrs...)
+	}()
+	h.serve(rw, r, slot)
+}
+
+func (h *handler) serve(w http.ResponseWriter, r *http.Request, slot *principalSlot) {
+	if r.URL.Path == "/openapi.json" || r.URL.Path == APIPrefix+"/openapi.json" {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			h.writeProblem(w, r, NewError(http.StatusMethodNotAllowed, "%s is not allowed here.", r.Method))
+			return
+		}
+		h.serveOpenAPI(w, r)
+		return
+	}
+
+	op, status, allow := h.classifier.classify(r)
+	switch status {
+	case 0:
+	case http.StatusMethodNotAllowed:
+		if allow != "" {
+			w.Header().Set("Allow", allow)
+		}
+		h.writeProblem(w, r, NewError(status, "HTTP method %s is not allowed for this resource.", r.Method))
+		return
+	default:
+		h.writeProblem(w, r, NewError(http.StatusNotFound, "No such resource."))
+		return
+	}
+
+	if !h.enabled[op.ID] {
+		h.writeProblem(w, r, NotImplemented("", fmt.Sprintf("Operation %s is not implemented by this deployment.", op.ID)))
+		return
+	}
+
+	if op.Secured {
+		p, err := h.authenticate(r)
+		if err != nil {
+			h.writeProblem(w, r, err)
+			return
+		}
+		slot.p = &p
+		r = r.WithContext(principal.With(r.Context(), p))
+	}
+
+	if err := h.validator.validate(r, op); err != nil {
+		h.writeProblem(w, r, err)
+		return
+	}
+	h.api.ServeHTTP(w, r)
+}
+
+// authenticate verifies the request's bearer token.
+func (h *handler) authenticate(r *http.Request) (principal.Principal, *Error) {
+	authz := r.Header.Get("Authorization")
+	scheme, token, ok := strings.Cut(authz, " ")
+	token = strings.TrimSpace(token)
+	if authz == "" || !ok || !strings.EqualFold(scheme, "Bearer") || token == "" {
+		e := NewError(http.StatusUnauthorized, "Bearer token is missing or invalid.")
+		e.Header = http.Header{"WWW-Authenticate": []string{`Bearer`}}
+		return principal.Principal{}, e
+	}
+	var errs []error
+	for _, a := range h.deps.Authenticators {
+		p, err := a.Authenticate(r.Context(), token)
+		if err == nil {
+			if p.LocalUser == "" {
+				errs = append(errs, errors.New("authenticator returned no local user"))
+				continue
+			}
+			return p, nil
+		}
+		errs = append(errs, err)
+	}
+	if len(errs) > 0 {
+		h.log.DebugContext(r.Context(), "bearer token refused", "path", r.URL.Path, "error", errors.Join(errs...))
+	}
+	e := NewError(http.StatusUnauthorized, "Bearer token is missing or invalid.")
+	e.Header = http.Header{"WWW-Authenticate": []string{`Bearer error="invalid_token"`}}
+	return principal.Principal{}, e
+}
+
+// origin is the URL clients reach the server at, without /api/v2.
+func (h *handler) origin(r *http.Request) string {
+	if h.deps.PublicURL != "" {
+		return strings.TrimRight(h.deps.PublicURL, "/")
+	}
+	first := func(v string) string {
+		v, _, _ = strings.Cut(v, ",")
+		return strings.TrimSpace(v)
+	}
+	host := first(r.Header.Get("X-Forwarded-Host"))
+	if host == "" {
+		host = r.Host
+	}
+	proto := first(r.Header.Get("X-Forwarded-Proto"))
+	if proto == "" {
+		proto = "http"
+		if r.TLS != nil {
+			proto = "https"
+		}
+	}
+	prefix := strings.TrimRight(first(r.Header.Get("X-Forwarded-Prefix")), "/")
+	return proto + "://" + host + prefix
+}
+
+// apiBase is the request's origin + /api/v2.
+func (h *handler) apiBase(ctx context.Context) string {
+	if o, ok := ctx.Value(originKey{}).(string); ok {
+		return o + APIPrefix
+	}
+	return strings.TrimRight(h.deps.PublicURL, "/") + APIPrefix
+}
+
+type originKey struct{}
+
+type principalSlotKey struct{}
+
+// principalSlot carries the authenticated principal back out to the
+// access log.
+type principalSlot struct{ p *principal.Principal }
+
+// callerFrom returns the authenticated caller; secured operations always
+// have one.
+func callerFrom(ctx context.Context) (principal.Principal, error) {
+	p, ok := principal.From(ctx)
+	if !ok {
+		return principal.Principal{}, NewError(http.StatusUnauthorized, "Bearer token is missing or invalid.")
+	}
+	return p, nil
+}
+
+// statusWriter records the status code written.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusWriter) WriteHeader(code int) {
+	if s.status == 0 {
+		s.status = code
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusWriter) Write(b []byte) (int, error) {
+	if s.status == 0 {
+		s.status = http.StatusOK
+	}
+	return s.ResponseWriter.Write(b)
+}
+
+func (s *statusWriter) code() int {
+	if s.status == 0 {
+		return http.StatusOK
+	}
+	return s.status
+}
+
+// Unwrap lets http.ResponseController reach the underlying writer.
+func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
