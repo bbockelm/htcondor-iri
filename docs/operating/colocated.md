@@ -18,14 +18,20 @@ In the co-located topology (`IRI_TOPOLOGY = COLOCATED`, the default) the server 
 
 ## Configure
 
-Put this in `/etc/condor/config.d/90-htcondor-iri.conf`. The package's `60-htcondor-iri.conf` already sets `IRI`, `IRI_ARGS` and `IRI_LOG` to these values:
+Put this in `/etc/condor/config.d/90-htcondor-iri.conf`. The package's `60-htcondor-iri.conf` already sets `IRI`, `IRI_ARGS`, `DC_DAEMON_LIST`, `IRI_ADDRESS_FILE`, `IRI_LOG` and `IRI_AUDIT_LOG` to these values:
 
 ```
 # Started by condor_master. Its standard error is /dev/null, so it logs to IRI_LOG.
 DAEMON_LIST = $(DAEMON_LIST) IRI
+DC_DAEMON_LIST = +IRI
 IRI = /usr/sbin/htcondor-iri
 IRI_ARGS = serve
-IRI_LOG = $(LOG)/IriLog
+IRI_ADDRESS_FILE = $(LOG)/.iri_address
+IRI_LOG = $(LOG)/iri/IriLog
+IRI_AUDIT_LOG = $(LOG)/iri/IriAuditLog
+# The server's collector ad is sent as htcondor-iri; the collector takes
+# ads other than the standard daemons' at DAEMON.
+COLLECTOR.ALLOW_DAEMON = $(ALLOW_DAEMON) htcondor-iri@$(UID_DOMAIN)
 
 IRI_BACKEND = AP
 IRI_LISTEN = :443
@@ -87,7 +93,8 @@ sudo condor_reconfig
 `condor_reconfig` makes the master start `IRI`. Then:
 
 ```sh
-sudo tail /var/log/condor/IriLog      # look for "listening" and "gave up root"
+sudo tail /var/log/condor/iri/IriLog  # look for "listening" and "gave up root"
+condor_status -any -constraint 'MyType == "IRI"' -af Name IriScheddReachable
 curl -s https://iri.example.org/api/v2/facility
 curl -s https://iri.example.org/api/v2/status/resources
 curl -s -H "Authorization: Bearer $(cat ~/.iri-token)" https://iri.example.org/api/v2/account/whoami
@@ -97,12 +104,56 @@ Then run a client tool as a user would ([Client tools](../using/clients.md)): a 
 
 ## How the server runs
 
-- It starts as root, reads the signing key, the TLS key pair and `IRI_LOG`, binds `IRI_LISTEN`, and then runs as `htcondor-iri` (`IRI_SERVICE_USER`) for good, with no way back to root. `IRI_DROP_PRIVILEGES = false` keeps it root.
+- It starts as root and, in this order, prepares `$(LOG)/iri` for its log and audit journal, reads the signing key and the TLS key pair, binds `IRI_LISTEN`, and then runs as `htcondor-iri` (`IRI_SERVICE_USER`) for good, with no way back to root. `IRI_DROP_PRIVILEGES = false` keeps it root.
 - For each request it signs a short-lived IDTOKEN for `<user>@$(UID_DOMAIN)` and talks to the schedd with it, so the job's `Owner` and every permission check come from the schedd.
 - Filesystem operations run as local-universe jobs owned by the user, executing `/usr/sbin/htcondor-iri fsop <op>` on the AP. The server itself opens no user files.
-- It is not a DaemonCore daemon. The master restarts it when it exits. `condor_off -daemon IRI` and `condor_on -daemon IRI` stop and start it; `condor_restart -daemon IRI` does not work.
-- It reads its configuration once, at start. `condor_reconfig` does not change a running server; stop and start it instead. A new signing key or TLS certificate also takes effect at the next start.
-- `IRI_LOG` is opened for appending, so `logrotate` with `copytruncate` works.
+
+### Under condor_master
+
+The server is a DaemonCore daemon (`DC_DAEMON_LIST = +IRI`):
+
+- `condor_master` hands it a command socket through the shared port (`USE_SHARED_PORT = true`, the default) and a family session, which needs a crypto method both understand: `SEC_DEFAULT_CRYPTO_METHODS` includes `AES`, as it does by default. The server tells the master when it is ready and sends keepalives; a server that stops answering is restarted.
+- `condor_off -daemon IRI`, `condor_on -daemon IRI` and `condor_restart -daemon IRI` stop, start and restart it. The tools find it through `IRI_ADDRESS_FILE`.
+- `condor_reconfig` rereads the configuration without a restart: log levels (`IRI_DEBUG`), authentication providers and their mapfiles, the facility, site and resource descriptions, account and project settings, request limits and `IRI_TRUSTED_PROXIES` take effect at once. The settings marked *restart* in the [configuration reference](configuration.md) keep their running values; the log names each one changed, and the daemon ad lists them in `IriRestartNeeded`. A new signing key or TLS certificate also takes effect at the next start. Files the server rereads must be readable by `htcondor-iri`.
+- The log, `IRI_LOG`, rotates at `MAX_IRI_LOG` like other daemons' logs.
+
+### Daemon ad
+
+Every `UPDATE_INTERVAL` the server sends an ad with `MyType = "IRI"` to the collectors in `COLLECTOR_HOST`, as `htcondor-iri@$(UID_DOMAIN)`; the collector takes it with the `COLLECTOR.ALLOW_DAEMON` line above. Besides the usual daemon attributes (`Name`, `Machine`, `MyAddress`, `CondorVersion`) it carries:
+
+| Attribute | Meaning |
+|---|---|
+| `IriVersion`, `IriBackend`, `IriTopology` | The server's version, `IRI_BACKEND` and `IRI_TOPOLOGY`. |
+| `IriPublicURL`, `IriListenAddress`, `IriFacilityID`, `IriSchedd` | Where the API is and what it serves. |
+| `IriRequests`, `IriServerErrors`, `IriAuthRefused` | Requests since start, those answered `5xx`, and those refused `401`. |
+| `IriScheddReachable`, `IriScheddError` | Whether the schedd answered the last probe (every minute). |
+| `IriHTCondorDBDiscovered`, `IriHTCondorDBReachable`, `IriHTCondorDBError` | What the server last saw of htcondordb. |
+| `IriRestartNeeded` | Changed settings that wait for a restart. |
+
+`IRI_ADVERTISE = false` sends no ad.
+
+### Audit journal
+
+The server keeps an audit journal, `IRI_AUDIT_LOG`: one hash-chained record per line, rotated at `MAX_IRI_AUDIT_LOG`. Besides HTCondor's own records for its command socket, it records:
+
+| Type | When |
+|---|---|
+| `app.iri.job.submit`, `app.iri.job.update`, `app.iri.job.cancel` | Every job submit, update and cancel. A submit answered from an earlier one with the same `Idempotency-Key` has `Reason = "idempotent_replay"`. |
+| `app.iri.task.submit`, `app.iri.task.delete` | Every filesystem task submitted or deleted. |
+| `app.iri.auth.refused` | A request refused `401`, with the reason (`expired`, `revoked`, `missing_token`, ...). Refusals from one host for one reason are recorded once a minute, the next record counting the others in `Details.Repeats`. |
+| `app.token.issued` | Off-host: a new token the issuer signs for a user (`Details.Jti`, `Details.Expires`); a token reused from its cache is not recorded again. |
+| `app.iri.issuer.key` | An issuer key made by the server or by `htcondor-iri issuer init` or `rotate`. |
+| `app.iri.incident`, `app.iri.event` | A change made with `htcondor-iri incident` or `event`. |
+| `app.iri.privileges.dropped` | The server gave up root. |
+
+A request's records carry the caller's local account (`Actor`), the authentication provider, the token's issuer and subject, the client's address and the request id the server returned in `X-Request-Id`; never a token. The `incident`, `event` and `issuer` commands send their records to the running server, which records them with the identity they authenticated as (`Actor`) and the account they ran as (`OnBehalfOf`); run them as root, or as an account in `ALLOW_ADMINISTRATOR`. When the server is not running they say so and make the change anyway.
+
+Read the journal with golang-htcondor's `htcondor-audit`, from the file or from the running server (`AUDIT_READ`, at `DAEMON` level):
+
+```sh
+sudo htcondor-audit verify /var/log/condor/iri/IriAuditLog*
+sudo htcondor-audit cat -remote "$(head -1 /var/log/condor/.iri_address)"
+```
 
 ## Filesystem resources
 

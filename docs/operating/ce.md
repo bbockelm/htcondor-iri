@@ -15,9 +15,12 @@ The server reads the CE's configuration, so its knobs go in `/etc/condor-ce/conf
 
 ```
 DAEMON_LIST = $(DAEMON_LIST), IRI
+DC_DAEMON_LIST = +IRI
 IRI = /usr/sbin/htcondor-iri
 IRI_ARGS = serve
-IRI_LOG = $(LOG)/IriLog
+IRI_ADDRESS_FILE = $(LOG)/.iri_address
+IRI_LOG = $(LOG)/iri/IriLog
+IRI_AUDIT_LOG = $(LOG)/iri/IriAuditLog
 
 IRI_BACKEND = CE
 IRI_LISTEN = :443

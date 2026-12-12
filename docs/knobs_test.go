@@ -83,9 +83,15 @@ func documented(t *testing.T) map[string]bool {
 }
 
 // notReadByTheServer are IRI_* names the reference documents that
-// condor_master reads, not htcondor-iri.
+// condor_master or golang-htcondor's daemon, logging and audit packages
+// read, not htcondor-iri's configuration readers.
 var notReadByTheServer = map[string]bool{
-	"IRI_ARGS": true,
+	"IRI_ARGS":            true,
+	"IRI_DEBUG":           true,
+	"IRI_AUDIT_LOG":       true,
+	"IRI_ADDRESS_FILE":    true,
+	"IRI_NAME":            true,
+	"IRI_UPDATE_INTERVAL": true,
 }
 
 // TestConfigurationReference: the reference documents every IRI_* knob the

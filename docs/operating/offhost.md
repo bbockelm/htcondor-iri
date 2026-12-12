@@ -65,7 +65,8 @@ IRI_AUTH_cilogon_MAPFILE = /etc/htcondor-iri/cilogon.map
 - `IRI_SCHEDD_NAME` names the schedd; its host part, `ap.example.org`, is the `aud` of the issuer's tokens (`IRI_ISSUER_AUDIENCE`).
 - The TLS key pair must be readable by `htcondor-iri`.
 - The issuer's URL is `IRI_PUBLIC_URL` followed by `/issuer` unless `IRI_ISSUER_URL` says otherwise. It must be `https`, and the AP must trust its certificate: the AP's SciTokens library fetches the issuer's keys over HTTPS only. Serve TLS from the server itself, as above, or from a proxy in front of it ([Behind a reverse proxy](configuration.md#behind-a-reverse-proxy)).
-- The package's systemd unit grants the server `CAP_NET_BIND_SERVICE` and no other capability, so it can listen on port 443 as `htcondor-iri`.
+- The package's systemd unit grants the server `CAP_NET_BIND_SERVICE` and no other capability, so it can listen on port 443 as `htcondor-iri`. The server gives the capability up once its sockets are bound, so the commands it runs do not inherit it.
+- The server keeps its audit journal in `$(LOG)/iri/IriAuditLog` (by default `/var/lib/htcondor-iri/log/iri/`) and records the tokens it issues there ([Co-located: audit journal](colocated.md#audit-journal)). `systemctl reload htcondor-iri` rereads the configuration as `condor_reconfig` does co-located.
 
 ### Create the issuer
 

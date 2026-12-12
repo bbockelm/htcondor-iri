@@ -1,6 +1,6 @@
 # Configuration reference
 
-htcondor-iri reads its settings from HTCondor configuration: the AP's when co-located, the CE's (`/etc/condor-ce/config.d/`) on an HTCondor-CE, and `/etc/htcondor-iri/condor_config` with `/etc/htcondor-iri/config.d/` off-host. `condor_config_val` reads the same values, and `htcondor-iri config check` validates them and names every knob at fault. The server reads its configuration once, at start.
+htcondor-iri reads its settings from HTCondor configuration: the AP's when co-located, the CE's (`/etc/condor-ce/config.d/`) on an HTCondor-CE, and `/etc/htcondor-iri/condor_config` with `/etc/htcondor-iri/config.d/` off-host. `condor_config_val` reads the same values, and `htcondor-iri config check` validates them and names every knob at fault. The server reads its configuration at start and again on `condor_reconfig` (or `SIGHUP`); the knobs marked *restart* below take effect only at the next start.
 
 Names in the list knobs (`IRI_COMPUTE_RESOURCES`, `IRI_FILESYSTEMS`, `IRI_AUTH_PROVIDERS`) become part of other knob names, written `<name>` below; they may hold letters, digits and `_`, and are compared without regard to case. Lists are separated by spaces or commas. Times are in seconds.
 
@@ -8,30 +8,44 @@ Names in the list knobs (`IRI_COMPUTE_RESOURCES`, `IRI_FILESYSTEMS`, `IRI_AUTH_P
 
 | Knob | Default | Meaning |
 |---|---|---|
-| `IRI_BACKEND` | `AP` | `AP` (an Access Point) or `CE` (an HTCondor-CE). |
-| `IRI_TOPOLOGY` | `COLOCATED` | `COLOCATED`: on the schedd's host, under its `condor_master`. `REMOTE`: on a host of its own ([Off-host](offhost.md)). |
-| `IRI_SCHEDD_NAME` | | The schedd's name, located through the collector. Empty: the collector's only, or local, schedd. `REMOTE` needs this or `IRI_SCHEDD_ADDRESS`. |
-| `IRI_SCHEDD_ADDRESS` | | The schedd's address (a sinful string); the collector is not asked. |
-| `IRI_HTCONDORDB_ADDRESS` | | htcondordb's address. Empty: located through the collector. |
-| `IRI_SERVICE_USER` | `htcondor-iri` | The server's own local account: the account it runs as after start, and its identity toward htcondordb, which owns the incident and event tables. |
-| `IRI_DROP_PRIVILEGES` | `true` | Started as root on Linux, the server reads what needs root and then runs as `IRI_SERVICE_USER` for good. `false` keeps root. |
-| `IRI_LOG` | | The file the server appends its log to, such as `$(LOG)/IriLog`. Empty: standard error, which `condor_master` sends to `/dev/null`. |
-| `IRI_STATE_DIR` | `/var/lib/htcondor-iri` | Off-host: where the issuer's keystore, `issuer.json`, lives. |
-| `IRI_STATUS_STORE` | `htcondordb` | Where incidents and events are kept: `htcondordb`, or `memory` (lost on restart; for development). |
+| `IRI_BACKEND` | `AP` | `AP` (an Access Point) or `CE` (an HTCondor-CE). *Restart.* |
+| `IRI_TOPOLOGY` | `COLOCATED` | `COLOCATED`: on the schedd's host, under its `condor_master`. `REMOTE`: on a host of its own ([Off-host](offhost.md)). *Restart.* |
+| `IRI_SCHEDD_NAME` | | The schedd's name, located through the collector. Empty: the collector's only, or local, schedd. `REMOTE` needs this or `IRI_SCHEDD_ADDRESS`. *Restart.* |
+| `IRI_SCHEDD_ADDRESS` | | The schedd's address (a sinful string); the collector is not asked. *Restart.* |
+| `IRI_HTCONDORDB_ADDRESS` | | htcondordb's address. Empty: located through the collector. *Restart.* |
+| `IRI_SERVICE_USER` | `htcondor-iri` | The server's own local account: the account it runs as after start, and its identity toward htcondordb, which owns the incident and event tables. *Restart.* |
+| `IRI_DROP_PRIVILEGES` | `true` | Started as root on Linux, the server reads what needs root and then runs as `IRI_SERVICE_USER` for good. `false` keeps root. *Restart.* |
+| `IRI_STATE_DIR` | `/var/lib/htcondor-iri` | Off-host: where the issuer's keystore, `issuer.json`, lives. *Restart.* |
+| `IRI_STATUS_STORE` | `htcondordb` | Where incidents and events are kept: `htcondordb`, or `memory` (lost on restart; for development). *Restart.* |
+
+## Daemon
+
+The server is an HTCondor daemon with the subsystem name `IRI`. These knobs follow HTCondor's per-daemon conventions; `MAX_IRI_LOG`, `MAX_NUM_IRI_LOG`, `MAX_IRI_AUDIT_LOG`, `MAX_NUM_IRI_AUDIT_LOG`, `AUDIT_FLUSH_INTERVAL`, `AUDIT_LOG_COMPRESS` and `UPDATE_INTERVAL` apply as they do to other daemons.
+
+| Knob | Default | Meaning |
+|---|---|---|
+| `IRI_LOG` | | The server's log, such as `$(LOG)/iri/IriLog`. Under `condor_master` it is in a directory the server's account can write, as the log rotates there; the server creates a missing one. Empty: standard error, which `condor_master` sends to `/dev/null`. *Restart.* |
+| `IRI_DEBUG` | | Log levels, as for other daemons: a level (`D_FULLDEBUG`, `D_ALWAYS`) or per-destination levels. |
+| `IRI_AUDIT_LOG` | `$(LOG)/iri/IriAuditLog` | The audit journal ([Co-located: audit journal](colocated.md#audit-journal)). Defined but empty turns it off. *Restart.* |
+| `IRI_ADDRESS_FILE` | `$(LOG)/.iri_address` | Where the server writes its command address. HTCondor's tools (`condor_restart -daemon IRI`) find the server only when this knob is set; the `incident`, `event` and `issuer` commands read the default too. |
+| `IRI_COMMAND_LISTEN` | `127.0.0.1:0` | Where the command socket listens when `condor_master` does not hand one over and no shared port server takes it. *Restart.* |
+| `IRI_ADVERTISE` | `true` | Send the server's daemon ad (`MyType` `IRI`) to the collectors in `COLLECTOR_HOST`. *Restart.* |
+| `IRI_NAME` | `iri@<host>` | The ad's `Name`. |
+| `IRI_UPDATE_INTERVAL` | `UPDATE_INTERVAL` | Seconds between ads. |
 
 ## HTTP
 
 | Knob | Default | Meaning |
 |---|---|---|
-| `IRI_LISTEN` | `:8443` | The address the server listens on, such as `:443`. A port below 1024 works when the server starts as root (under `condor_master`) and under the package's `htcondor-iri.service`, which grants `CAP_NET_BIND_SERVICE`. |
+| `IRI_LISTEN` | `:8443` | The address the server listens on, such as `:443`. A port below 1024 works when the server starts as root (under `condor_master`) and under the package's `htcondor-iri.service`, which grants `CAP_NET_BIND_SERVICE`. *Restart.* |
 | `IRI_PUBLIC_URL` | | The URL clients reach the server at, without `/api/v2`, such as `https://iri.example.org`. It appears in links and in the OpenAPI document. Empty: derived from each request ([Behind a reverse proxy](#behind-a-reverse-proxy)). |
 | `IRI_TRUSTED_PROXIES` | | IP addresses and CIDR networks, such as `127.0.0.1, 10.0.0.0/8`. With `IRI_PUBLIC_URL` empty, a request from one of them takes its URL from the `X-Forwarded-Host`, `X-Forwarded-Proto` and `X-Forwarded-Prefix` headers. Requests from any other address ignore those headers. |
-| `IRI_TLS_CERTIFICATE_FILE` | | PEM certificate chain. With `IRI_TLS_KEY_FILE`, the server serves HTTPS; set both or neither. |
-| `IRI_TLS_KEY_FILE` | | PEM private key. Read before the server gives up root. |
+| `IRI_TLS_CERTIFICATE_FILE` | | PEM certificate chain. With `IRI_TLS_KEY_FILE`, the server serves HTTPS; set both or neither. *Restart.* |
+| `IRI_TLS_KEY_FILE` | | PEM private key. Read before the server gives up root. *Restart.* |
 | `IRI_MAX_REQUEST_BYTES` | `1048576` | The largest JSON request body; a larger one answers `422`. An upload is bounded by `IRI_TASK_UPLOAD_SIZE_LIMIT` instead. |
-| `IRI_HTTP_READ_TIMEOUT` | `300` | Time to read a whole request, body included. |
-| `IRI_HTTP_WRITE_TIMEOUT` | `300` | Time from the end of a request's headers to the end of its answer. |
-| `IRI_HTTP_IDLE_TIMEOUT` | `120` | How long a kept-alive connection waits for its next request. |
+| `IRI_HTTP_READ_TIMEOUT` | `300` | Time to read a whole request, body included. *Restart.* |
+| `IRI_HTTP_WRITE_TIMEOUT` | `300` | Time from the end of a request's headers to the end of its answer. *Restart.* |
+| `IRI_HTTP_IDLE_TIMEOUT` | `120` | How long a kept-alive connection waits for its next request. *Restart.* |
 
 ### Behind a reverse proxy
 

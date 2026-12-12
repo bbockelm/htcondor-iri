@@ -2,7 +2,7 @@
 
 ## Where to look
 
-- The server's log: `IRI_LOG` (co-located, such as `/var/log/condor/IriLog`) or `journalctl -u htcondor-iri` (off-host). Each request is one `access` line with its method, path, status, local user and duration. `serve -debug` adds debug lines, among them why a token was refused.
+- The server's log: `IRI_LOG` (co-located, such as `/var/log/condor/iri/IriLog`) or `journalctl -u htcondor-iri` (off-host). Each request is one `access` line with its method, path, status, local user and duration. `serve -debug` adds debug lines, among them why a token was refused.
 - `htcondor-iri config check` (off-host and on a CE, with the server's `CONDOR_CONFIG`): the configuration as the server reads it, the resources and their ids, and warnings.
 - The schedd's log with `SCHEDD_DEBUG = D_COMMAND`: each command with the identity it authenticated as.
 - `condor_q -constraint 'IriJob || IriTask'` and `condor_history` for the jobs and tasks the server submitted.
@@ -15,7 +15,10 @@
 | `all three are needed to mint IDTOKENs` | Co-located: `SEC_PASSWORD_DIRECTORY`, `TRUST_DOMAIN` or `UID_DOMAIN` is not set. |
 | `cannot give up root` | `IRI_SERVICE_USER` (default `htcondor-iri`) does not exist. |
 | `cannot listen` | `IRI_LISTEN` is in use, the TLS files cannot be read, or (`permission denied`) its port is below 1024 and the server started neither as root nor with `CAP_NET_BIND_SERVICE`. |
-| Nothing in `IRI_LOG`, and `condor_master` restarts `IRI` every few seconds | `IRI_LOG` is unset or not writable, so the error went to `/dev/null`; run `sudo htcondor-iri serve` by hand to see it. |
+| Nothing in `IRI_LOG`, and `condor_master` restarts `IRI` every few seconds | `IRI_LOG` is unset, so the error went to `/dev/null`; run `sudo htcondor-iri serve` by hand to see it. |
+| `is not writable by htcondor-iri` | `IRI_LOG` or `IRI_AUDIT_LOG` is in a directory the server's account cannot write, such as `$(LOG)` itself; use `$(LOG)/iri/`, which the server creates. |
+| `collector advertise failed ... DENIED` in `IRI_LOG` | The collector does not take the server's ad; add `COLLECTOR.ALLOW_DAEMON = $(ALLOW_DAEMON) htcondor-iri@$(UID_DOMAIN)`, or set `IRI_ADVERTISE = false`. |
+| `condor_restart -daemon IRI` says `Can't find address for local IRI` | `IRI_ADDRESS_FILE` is not set. |
 | `SciTokens issuer setup failed` | Off-host: the keystore cannot be opened with the host's signing keys, or the signing algorithm cannot be presented by this build. |
 | `IRI_ACCOUNT_SOURCE = htcondor needs htcondordb` | htcondordb cannot be found; set `COLLECTOR_HOST` or `IRI_HTCONDORDB_ADDRESS`. |
 

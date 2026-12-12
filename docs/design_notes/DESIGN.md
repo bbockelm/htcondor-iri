@@ -229,11 +229,13 @@ The incident and event subcommands write the htcondordb tables over dbrpc, authe
 
 ```
 DAEMON_LIST = $(DAEMON_LIST) IRI
+DC_DAEMON_LIST = +IRI
 IRI = /usr/sbin/htcondor-iri
 IRI_ARGS = serve
 ```
 
-- It is not a DaemonCore daemon and is not in `DC_DAEMON_LIST`. The master starts it and restarts it when it exits; `condor_off -daemon IRI` and `condor_on -daemon IRI` stop and start it. (`condor_restart -daemon IRI` does not work: it sends the shutdown command to the daemon itself, which has no command socket.) With `condor_master` its standard error is `/dev/null`, so it logs to `IRI_LOG`. htcondor-api's `HTTP_API` daemon runs on ap2001 the same way.
+- It is a DaemonCore daemon built on golang-htcondor's `daemon` package (subsystem `IRI`): a command socket handed over by the master through the shared port, `DC_SET_READY` and keepalives, `condor_off`/`condor_on`/`condor_restart -daemon IRI`, `condor_reconfig` applied live except for the settings that need a restart, a collector ad (`MyType = "IRI"`), and an audit journal served over `AUDIT_READ`. With `condor_master` its standard error is `/dev/null`, so it logs to `IRI_LOG`.
+- It does not use the `daemon` package's privilege handling, which keeps root as the saved uid so a thread can read credentials later. The server reads the signing key, the TLS key pair and binds its sockets as root, then gives up root for good (`internal/privdrop`) before the `daemon` package starts; the files it writes afterwards (log, audit journal) live in `$(LOG)/iri/`, owned by `IRI_SERVICE_USER`.
 - It reads the schedd's own configuration. On a CE the CE's `condor_master` starts it and the knobs go in `/etc/condor-ce/config.d/`.
 - Acting as the user: IDTOKENs signed with the host's own signing key (section 4.2). The server already runs with the host's privileges, so this adds no trust.
 - CE route checks run `condor_ce_job_router_info` directly, and `account/slurm` runs `sacctmgr` and `sshare` directly.

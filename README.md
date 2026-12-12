@@ -40,9 +40,11 @@ The server runs on the AP, `ap.example.org`, started by its `condor_master`. You
 
    ```
    DAEMON_LIST = $(DAEMON_LIST) IRI
+   DC_DAEMON_LIST = +IRI
    IRI = /usr/sbin/htcondor-iri
    IRI_ARGS = serve
-   IRI_LOG = $(LOG)/IriLog
+   IRI_ADDRESS_FILE = $(LOG)/.iri_address
+   IRI_LOG = $(LOG)/iri/IriLog
 
    IRI_LISTEN = :443
    IRI_PUBLIC_URL = https://iri.example.org
@@ -77,7 +79,7 @@ The server runs on the AP, `ap.example.org`, started by its `condor_master`. You
    ```sh
    sudo htcondor-iri config check
    sudo condor_reconfig
-   sudo tail /var/log/condor/IriLog
+   sudo tail /var/log/condor/iri/IriLog
    ```
 
 4. Verify with curl:
