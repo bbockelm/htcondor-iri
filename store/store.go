@@ -30,6 +30,14 @@ const (
 	EventsTable    = "iri_events"
 )
 
+// OwnedTables are htcondordb's tables only the server's identity may
+// write: each needs HTCONDORDB_TABLE_<NAME>_OWNER on htcondordb's host.
+var OwnedTables = []string{IncidentsTable, EventsTable, ServiceTable,
+	"iri_allocations", "iri_allocation_changes", "iri_usage_ledger", "iri_usage_running"}
+
+// OwnerKnob is the htcondordb knob that gives table to one identity.
+func OwnerKnob(table string) string { return "HTCONDORDB_TABLE_" + strings.ToUpper(table) + "_OWNER" }
+
 // ClassAd attribute names of the stored ads.
 const (
 	attrMyType       = "MyType"

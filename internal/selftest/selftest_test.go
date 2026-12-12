@@ -17,6 +17,7 @@ import (
 
 	"github.com/bbockelm/htcondor-iri/backend/cecompute"
 	"github.com/bbockelm/htcondor-iri/internal/config"
+	"github.com/bbockelm/htcondor-iri/store"
 )
 
 // params is a config.Params from a map, matched without case.
@@ -104,10 +105,10 @@ func (f *fakeSchedd) ConfigVal(_ context.Context, name string) (string, bool, er
 func goodSchedd() *fakeSchedd {
 	return &fakeSchedd{
 		user: "condor@example.org", name: "ap.example.org", version: "$CondorVersion: 25.0.0 $",
-		vals: map[string]string{
+		vals: ownerVals(map[string]string{
 			"SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY": "1",
 			"START_LOCAL_UNIVERSE":             docStartLocal,
-		},
+		}),
 	}
 }
 
@@ -651,5 +652,51 @@ func TestReportOutput(t *testing.T) {
 	}
 	if len(doc.Results) != 4 || doc.Summary["fail"] != 1 || doc.Summary["total"] != 4 || doc.Results[2].Fix != "do that" {
 		t.Errorf("JSON: %s", buf.String())
+	}
+}
+
+// ownerVals adds UID_DOMAIN and every iri_* table's owner, condor's.
+func ownerVals(m map[string]string) map[string]string {
+	m["UID_DOMAIN"] = "example.org"
+	for _, t := range store.OwnedTables {
+		m[store.OwnerKnob(t)] = "condor@example.org"
+	}
+	return m
+}
+
+func TestTableOwners(t *testing.T) {
+	cases := []struct {
+		name   string
+		mod    func(*fakeSchedd)
+		status Status
+		sub    string
+	}{
+		{"owned", func(*fakeSchedd) {}, Pass, "the 7 iri_* tables are owned by condor@example.org"},
+		{"service table not owned", func(f *fakeSchedd) { delete(f.vals, "HTCONDORDB_TABLE_IRI_SERVICE_OWNER") }, Fail, "iri_service"},
+		{"another owner", func(f *fakeSchedd) { f.vals["HTCONDORDB_TABLE_IRI_EVENTS_OWNER"] = "alice@example.org" }, Fail, "alice@example.org"},
+		{"cannot ask", func(f *fakeSchedd) { f.valErr = errors.New("DENIED") }, Warn, "could not ask"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := goodSchedd()
+			c.mod(s)
+			e := noHost(load(t, knobs()))
+			e.Schedd = s
+			e.defaults()
+			r := &Report{}
+			checkTableOwners(context.Background(), r, &e)
+			res := want(t, r, "htcondordb", "table-owners", c.status, c.sub)
+			if c.status != Pass && !strings.Contains(res.Fix, "HTCONDORDB_TABLE_") && c.name != "another owner" {
+				t.Errorf("fix %q does not give the knob lines", res.Fix)
+			}
+		})
+	}
+	// Without a schedd: the lines to add.
+	e := noHost(load(t, knobs()))
+	e.defaults()
+	r := &Report{}
+	checkTableOwners(context.Background(), r, &e)
+	if res := want(t, r, "htcondordb", "table-owners", Warn, "cannot be asked"); !strings.Contains(res.Fix, "HTCONDORDB_TABLE_IRI_SERVICE_OWNER = condor@$(UID_DOMAIN)") {
+		t.Errorf("fix %q", res.Fix)
 	}
 }

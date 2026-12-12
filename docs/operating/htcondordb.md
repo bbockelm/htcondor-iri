@@ -43,6 +43,8 @@ HTCONDORDB_TABLE_IRI_USAGE_LEDGER_OWNER = condor@$(UID_DOMAIN)
 HTCONDORDB_TABLE_IRI_USAGE_RUNNING_OWNER = condor@$(UID_DOMAIN)
 ```
 
+`HTCONDORDB_TABLE_IRI_SERVICE_OWNER` is new in this release, for the service mode ([Admin actions](admin-actions.md#upgrading)); a host whose configuration does not come from the package needs the line added. `htcondor-iri self-test` checks that every table above is owned by the server's identity, and prints the lines that are missing.
+
 The owner knobs only restrict: the server's identity (`IRI_SERVICE_USER`: `condor` co-located, `htcondor-iri` off-host) still needs `WRITE` authorization through `ALLOW_WRITE`. Incidents and events appear on the public status page, the service mode decides whether changes are accepted, and allocations decide which jobs are accepted. `htcondor-iri` here is `IRI_SERVICE_USER`; to change it, set the knobs in a file of your own after the package's.
 
 A job's state reaches the job queue log, which htcondordb follows, within 5 seconds; for those seconds the server reads the old state. This shortens it to 1 second, at the cost of more frequent writes by the schedd:
