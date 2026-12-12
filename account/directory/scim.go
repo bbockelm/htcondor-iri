@@ -214,10 +214,12 @@ type scimUser struct {
 
 type scimExt struct {
 	DisableReason string `json:"disableReason"`
-	APs           []struct {
+	// APs: each AP's entry, {"name", "active", "disableReason"}.
+	APs []struct {
+		Name          string `json:"name"`
 		Schedd        string `json:"schedd"`
-		Enabled       *bool  `json:"enabled"`
 		Active        *bool  `json:"active"`
+		Enabled       *bool  `json:"enabled"`
 		DisableReason string `json:"disableReason"`
 	} `json:"aps"`
 }
@@ -267,7 +269,10 @@ func (c *HTTPClient) page(ctx context.Context, u string) ([]SCIMUser, int, error
 			if json.Unmarshal(r.Ext, &e) == nil {
 				u.DisableReason = e.DisableReason
 				for _, ap := range e.APs {
-					if ap.Schedd == "" {
+					if ap.Name == "" {
+						ap.Name = ap.Schedd
+					}
+					if ap.Name == "" {
 						continue
 					}
 					if u.APs == nil {
@@ -275,12 +280,12 @@ func (c *HTTPClient) page(ctx context.Context, u string) ([]SCIMUser, int, error
 					}
 					enabled := true
 					switch {
-					case ap.Enabled != nil:
-						enabled = *ap.Enabled
 					case ap.Active != nil:
 						enabled = *ap.Active
+					case ap.Enabled != nil:
+						enabled = *ap.Enabled
 					}
-					u.APs[ap.Schedd] = APState{Enabled: enabled, DisableReason: ap.DisableReason}
+					u.APs[ap.Name] = APState{Enabled: enabled, DisableReason: ap.DisableReason}
 				}
 			}
 		}

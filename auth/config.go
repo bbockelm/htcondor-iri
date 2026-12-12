@@ -604,7 +604,9 @@ func build(lookup Lookup, name string, o options, reserved identity.Reserved) (I
 // noLinks maps nothing.
 type noLinks struct{}
 
-func (noLinks) LinkedUser(context.Context, string, string) (string, bool, error) { return "", false, nil }
+func (noLinks) LinkedUser(context.Context, string, string) (string, bool, error) {
+	return "", false, nil
+}
 
 // linkSettings reads a provider's IRI_AUTH_<p>_LINK* knobs.
 func linkSettings(k *knobs, name, typ, issuer string) LinkSettings {

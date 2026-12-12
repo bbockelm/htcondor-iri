@@ -263,7 +263,7 @@ func fakeSCIM(t *testing.T, recs *records, multiAP map[string]map[string]bool) *
 			if aps, ok := multiAP[name]; ok {
 				var list []map[string]any
 				for ap, en := range aps {
-					list = append(list, map[string]any{"schedd": ap, "enabled": en, "disableReason": rec.DisableReason})
+					list = append(list, map[string]any{"name": ap, "active": en, "disableReason": rec.DisableReason})
 					active = active || en
 				}
 				ext["aps"] = list
