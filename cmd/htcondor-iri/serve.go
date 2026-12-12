@@ -78,6 +78,8 @@ func runServe(args []string, _, stderr io.Writer) int {
 	}
 
 	conn := newConditionalConn(cfg, remote)
+	lim := buildLimits(cfg, log)
+	lim.attach(conn)
 	if conn.err != nil {
 		log.Warn("no schedd connection", "error", conn.err)
 	}
@@ -127,6 +129,7 @@ func runServe(args []string, _, stderr io.Writer) int {
 	if iss != nil {
 		handler = iss.Mount(handler)
 	}
+	handler = lim.wrap(handler, cfg, iss, log)
 
 	// Everything that needs root has been read: the signing key (into
 	// conn's minter), the web client secret, the TLS key pair and IRI_LOG
@@ -147,6 +150,7 @@ func runServe(args []string, _, stderr io.Writer) int {
 	defer stop()
 	defer survivesHangup(log)()
 	startBackground(ctx)
+	go lim.report(ctx, log)
 	if err := serve(ctx, cfg, ln, tlsCfg, handler, log); err != nil {
 		log.Error("server failed", "error", err)
 		return 1
@@ -206,11 +210,14 @@ func survivesHangup(log *slog.Logger) func() {
 // bindListener binds cfg.Listen and loads the TLS key pair, if any, so that
 // neither is read after the server gives up root.
 func bindListener(cfg *config.Config) (net.Listener, *tls.Config, error) {
+	if err := cfg.TLSError(); err != nil {
+		return nil, nil, err
+	}
 	var tlsCfg *tls.Config
 	if cfg.TLSCertFile != "" {
 		cert, err := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
 		if err != nil {
-			return nil, nil, fmt.Errorf("IRI_TLS_CERTIFICATE_FILE/IRI_TLS_KEY_FILE: %w", err)
+			return nil, nil, fmt.Errorf("%s: %w", cfg.TLSSource, err)
 		}
 		tlsCfg = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
 	}

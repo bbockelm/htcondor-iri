@@ -55,6 +55,13 @@ func newIssuer(cfg *config.Config, keys issuer.Keys) (*issuer.Issuer, error) {
 // issuer (the condor.Credentials for this topology) and a function that
 // closes the keystore.
 func remoteIssuer(ctx context.Context, cfg *config.Config, log *slog.Logger) (*issuer.Issuer, func(), error) {
+	hostKey, err := ensureHostSigningKey(ctx, cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	if hostKey != "" {
+		log.Warn("generated this host's signing key, which seals the issuer's keys; back it up", "path", hostKey)
+	}
 	ks, err := openKeystore(ctx, cfg)
 	if err != nil {
 		return nil, nil, err
@@ -112,8 +119,9 @@ const issuerUsage = `usage: htcondor-iri issuer <command> [-config FILE] [flags]
 
 The off-host (IRI_TOPOLOGY = REMOTE) SciTokens issuer.
 
-  init            create the keystore and its first key (serve also does this),
-                  then print the schedd host's configuration
+  init            create the keystore and its first keys (serve also does this),
+                  and this host's signing key if it has none; then print the
+                  schedd host's configuration
   list            list the keys and their state (pending, active, retiring)
   rotate [-now]   add a key; it is published at once and starts signing after
                   IRI_ISSUER_KEY_LEAD (default 15 minutes), so every schedd has
@@ -166,6 +174,15 @@ func runIssuer(args []string, stdout, stderr io.Writer) int {
 	}
 
 	ctx := context.Background()
+	if sub == "init" {
+		hostKey, err := ensureHostSigningKey(ctx, cfg)
+		if err != nil {
+			return fail(err)
+		}
+		if hostKey != "" {
+			fmt.Fprintf(stdout, "# generated this host's signing key %s; back it up\n", hostKey)
+		}
+	}
 	ks, err := openKeystore(ctx, cfg)
 	if err != nil {
 		return fail(err)
@@ -300,6 +317,7 @@ CERTIFICATE_MAPFILE = /etc/condor/condor_mapfile
 	if cfg.Issuer.Audience != issuer.AnyAudience {
 		fmt.Fprintf(w, "SCITOKENS_SERVER_AUDIENCE = $(SCITOKENS_SERVER_AUDIENCE) %s\n", cfg.Issuer.Audience)
 	}
+	fmt.Fprint(w, tableOwners(cfg))
 	fmt.Fprintf(w, `#
 # 2. The CERTIFICATE_MAPFILE line: tokens from this issuer map to the
 #    local account their subject names. The name field is a regular
@@ -346,10 +364,10 @@ func printCEConfig(w io.Writer, cfg *config.Config, mapfileOnly bool) {
 		fmt.Fprintf(w, "SCITOKENS_SERVER_AUDIENCE = $(SCITOKENS_SERVER_AUDIENCE) %s\n", cfg.Issuer.Audience)
 	}
 	fmt.Fprintf(w, `HTCONDORDB.SEC_DEFAULT_AUTHENTICATION_METHODS = $(SEC_DEFAULT_AUTHENTICATION_METHODS), SCITOKENS
-HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = %[1]s@$(UID_DOMAIN)
-HTCONDORDB_TABLE_IRI_EVENTS_OWNER = %[1]s@$(UID_DOMAIN)
-SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY = 1
-%[2]s
+%[1]s%[2]s
+# Optional: job states reach htcondordb within 1 second rather than 5, at
+# the cost of more frequent writes by the schedd.
+#SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY = 1
 #
 # 2. The mapfile line, in a file of its own in /etc/condor-ce/mapfiles.d/
 #    (e.g. 50-htcondor-iri.conf): tokens from this issuer map to the CE
@@ -366,5 +384,26 @@ SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY = 1
 #
 # 5. %[5]s is installed on the CE: task and route-check jobs
 #    run it there as the user.
-`, cfg.Issuer.ServiceUser, ceStartLocalUniverse(cfg.Tasks.Executable), line, cfg.Issuer.URL, cfg.Tasks.Executable)
+`, tableOwners(cfg), ceStartLocalUniverse(cfg.Tasks.Executable), line, cfg.Issuer.URL, cfg.Tasks.Executable)
+}
+
+// ownedTables are htcondordb's tables only the server's identity writes.
+var ownedTables = []string{"iri_incidents", "iri_events", "iri_allocations", "iri_allocation_changes", "iri_usage_ledger", "iri_usage_running"}
+
+// packagedServiceUser is the account the package's 60-htcondor-iri.conf
+// gives htcondordb's iri_* tables to.
+const packagedServiceUser = "htcondor-iri"
+
+// tableOwners is the configuration that gives htcondordb's iri_* tables to
+// the server's identity when it is not the one the package's
+// 60-htcondor-iri.conf names, and nothing when it is.
+func tableOwners(cfg *config.Config) string {
+	if cfg.Issuer.ServiceUser == packagedServiceUser {
+		return ""
+	}
+	var b strings.Builder
+	for _, t := range ownedTables {
+		fmt.Fprintf(&b, "HTCONDORDB_TABLE_%s_OWNER = %s@$(UID_DOMAIN)\n", strings.ToUpper(t), cfg.Issuer.ServiceUser)
+	}
+	return b.String()
 }

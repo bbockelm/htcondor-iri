@@ -11,7 +11,7 @@ With `IRI_ACCOUNT_SOURCE = htcondor`, each project's compute allocation and the 
 | `iri_usage_ledger` | Finished job charged to a project (key `job:<GlobalJobId>`), and adjustment; plus the reconciler's checkpoint. |
 | `iri_usage_running` | Job in the queue that has used time so far (running, or run before and now idle, held or completed), or that reserves time (`Reserved`). Rewritten on every pass. |
 
-Every ledger ad carries `Project`, `Owner`, `NodeHours`, `CoreHours`, `JobHours` and `ChargedAt`. Only the server's identity may write the tables; add their owner knobs on the schedd's host with the others ([htcondordb](htcondordb.md#settings-on-the-schedds-host)):
+Every ledger ad carries `Project`, `Owner`, `NodeHours`, `CoreHours`, `JobHours` and `ChargedAt`. Only the server's identity may write the tables. The package's `60-htcondor-iri.conf` sets their owner knobs on the schedd's host, with the others ([htcondordb](htcondordb.md#settings-on-the-schedds-host)):
 
 ```
 HTCONDORDB_TABLE_IRI_ALLOCATIONS_OWNER = htcondor-iri@$(UID_DOMAIN)

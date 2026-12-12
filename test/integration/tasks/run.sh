@@ -56,6 +56,11 @@ cat >"$slot/config.d/tasks.conf" <<'EOF'
 IRI_FACILITY_NAME = IRI test AP
 IRI_FACILITY_SHORT_NAME = iriap
 IRI_LISTEN = 0.0.0.0:8443
+# Plain HTTP: the tests do not use the AP's HTCondor host certificate.
+IRI_TLS_CERTIFICATE_FILE =
+IRI_TLS_KEY_FILE =
+# run.sh sends standard error to the log file itself.
+IRI_LOG =
 IRI_FILESYSTEMS = home
 IRI_FILESYSTEM_home_ROOT = /home
 IRI_FILESYSTEM_home_LOGICAL_NAME = home
@@ -103,8 +108,7 @@ log "server $base, issuer $issuer"
 
 export IRI_BASE_URL=$base IRI_ISSUER_URL=$issuer IRI_CONTAINER=$ctr IRI_RESULTS=$work/latency.json
 rc=0
-(cd "$repo" && go test -tags iriintegration -count=1 -timeout 20m -v ./test/integration/tasks/ "$@") 2>&1 | tee "$work/go-test.log" || rc=$?
-rc=${PIPESTATUS[0]:-$rc}
+(cd "$repo" && go test -tags iriintegration -count=1 -timeout 20m -v ./test/integration/tasks/ "$@") 2>&1 | tee "$work/go-test.log" || rc=${PIPESTATUS[0]}
 
 if [[ "${GENERATED:-0}" == 1 ]]; then
 	token=$(curl -fsS -X POST -H 'Content-Type: application/json' \

@@ -74,7 +74,7 @@ To run beside another copy of the environment, give the containers, network and 
 
 ```sh
 export COMPOSE_PROJECT_NAME=iri-mine COMPOSE_FILE=compose.yaml:/path/to/override.yaml
-export IRI_AP_CONTAINER=iri-mine-ap
+export IRI_AP_CONTAINER=iri-mine-ap IRI_AP_REMOTE_CONTAINER=iri-mine-remote
 test/env/ap/env.sh up
 ```
 

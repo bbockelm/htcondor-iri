@@ -15,5 +15,12 @@ export default defineConfig({
     baseURL: process.env.BASE_URL,
     trace: 'retain-on-failure',
   },
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  // PLAYWRIGHT_BROWSERS (default chromium) picks the browsers, comma
+  // separated: chromium, webkit, firefox. The demo's test runs chromium
+  // and webkit.
+  projects: (process.env.PLAYWRIGHT_BROWSERS || 'chromium').split(',').map((name) => {
+    const device = ({ chromium: 'Desktop Chrome', webkit: 'Desktop Safari', firefox: 'Desktop Firefox' } as Record<string, string>)[name];
+    if (!device) throw new Error(`PLAYWRIGHT_BROWSERS: unknown browser ${name}`);
+    return { name, use: { ...devices[device] } };
+  }),
 });

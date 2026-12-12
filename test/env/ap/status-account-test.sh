@@ -74,6 +74,11 @@ dxi bash -c "cat > $CONF" <<EOF
 IRI_BACKEND = AP
 IRI_TOPOLOGY = COLOCATED
 IRI_LISTEN = 127.0.0.1:$PORT
+# Plain HTTP: the tests do not use the host's HTCondor host certificate.
+IRI_TLS_CERTIFICATE_FILE =
+IRI_TLS_KEY_FILE =
+# The script sends standard error to serve.log itself.
+IRI_LOG =
 IRI_FACILITY_NAME = IRI AP test facility
 IRI_FACILITY_SHORT_NAME = iriap
 IRI_SITE_NAME = Test site

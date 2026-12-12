@@ -114,6 +114,7 @@ var problemTypes = map[int]string{
 	http.StatusMethodNotAllowed:    "method-not-allowed",
 	http.StatusConflict:            "conflict",
 	http.StatusUnprocessableEntity: "unprocessable-entity",
+	http.StatusTooManyRequests:     "too-many-requests",
 	http.StatusInternalServerError: "internal-error",
 	http.StatusNotImplemented:      "not-implemented",
 	http.StatusServiceUnavailable:  "service-unavailable",
@@ -134,6 +135,10 @@ func asError(err error) *Error {
 func (h *handler) writeProblem(w http.ResponseWriter, r *http.Request, e *Error) {
 	if big := overLimit(r); big != nil {
 		e = big
+	}
+	busy := busyProblem(e)
+	if busy != nil {
+		e = busy
 	}
 	base := h.origin(r)
 	slug := problemTypes[e.Status]
@@ -161,7 +166,8 @@ func (h *handler) writeProblem(w http.ResponseWriter, r *http.Request, e *Error)
 	if e.Status == http.StatusUnauthorized && w.Header().Get("WWW-Authenticate") == "" {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 	}
-	if e.Status >= 500 && e.Err != nil {
+	// A busy schedd or htcondordb is logged by its gate, a line now and then.
+	if e.Status >= 500 && e.Err != nil && busy == nil {
 		h.log.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "status", e.Status, "error", e.Err)
 	}
 	w.Header().Set("Content-Type", "application/problem+json")

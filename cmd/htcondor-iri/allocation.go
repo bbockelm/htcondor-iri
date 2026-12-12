@@ -19,6 +19,7 @@ import (
 	htcacct "github.com/bbockelm/htcondor-iri/account/htcondor"
 	"github.com/bbockelm/htcondor-iri/condor"
 	"github.com/bbockelm/htcondor-iri/internal/config"
+	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 	"github.com/bbockelm/htcondor-iri/store"
 )
 
@@ -42,6 +43,8 @@ func runInBackground(f func(ctx context.Context)) {
 func startBackground(ctx context.Context) {
 	backgroundMu.Lock()
 	defer backgroundMu.Unlock()
+	// Background work takes the outgoing limits' background lane.
+	ctx = ratelimit.Background(ctx)
 	for _, f := range background {
 		go f(ctx)
 	}
@@ -52,10 +55,12 @@ func startBackground(ctx context.Context) {
 
 // allocationTables are the allocation tables, the mirror of the schedd's
 // queue and history, and the history's log, all reached through conn's
-// htcondordb locator: the client every backend uses.
+// htcondordb locator and its outgoing limit: the client every backend
+// uses.
 func allocationTables(cfg *config.Config, conn *condor.Conn) (*allocation.Store, allocation.Mirror, allocation.HistoryLog) {
-	return allocation.NewStore(store.Mirror{Locator: conn.Mirror()}, cfg.Facility.ID),
-		htcacct.LocatorMirror{Locator: conn.Mirror()}, htcacct.LocatorLog{Locator: conn.Mirror()}
+	return allocation.NewStore(store.Mirror{Locator: conn.Mirror(), Gate: conn.MirrorGate()}, cfg.Facility.ID),
+		htcacct.LocatorMirror{Locator: conn.Mirror(), Gate: conn.MirrorGate()},
+		htcacct.LocatorLog{Locator: conn.Mirror(), Gate: conn.MirrorGate()}
 }
 
 // reconcilerOptions are the reconciler's settings from cfg.

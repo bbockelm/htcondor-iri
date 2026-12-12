@@ -18,6 +18,7 @@ import (
 	"github.com/htcondor/golang-htcondor/config"
 	"github.com/htcondor/golang-htcondor/webapi/dbmirror"
 
+	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 	"github.com/bbockelm/htcondor-iri/issuer"
 )
 
@@ -47,6 +48,9 @@ type Conn struct {
 
 	scheddName string
 
+	// Gates around schedd and htcondordb calls; nil lets every call through.
+	scheddGate, mirrorGate *ratelimit.Gate
+
 	mu sync.Mutex
 }
 
@@ -68,6 +72,9 @@ type Options struct {
 	// HTCondorDBAddress, when set, is htcondordb's address; otherwise it
 	// is located through the collector.
 	HTCondorDBAddress string
+	// ScheddGate and MirrorGate bound the calls made to the schedd and to
+	// htcondordb (see EnterSchedd and MirrorGate). nil: no bound.
+	ScheddGate, MirrorGate *ratelimit.Gate
 }
 
 // New returns a Conn. It does not contact anything; the schedd is located
@@ -79,7 +86,7 @@ func New(o Options) (*Conn, error) {
 	if o.Config == nil {
 		return nil, errors.New("condor: Config is required")
 	}
-	c := &Conn{cfg: o.Config, creds: o.Credentials, coll: o.Collector}
+	c := &Conn{cfg: o.Config, creds: o.Credentials, coll: o.Collector, scheddGate: o.ScheddGate, mirrorGate: o.MirrorGate}
 	if c.coll == nil {
 		host, _ := o.Config.Get("COLLECTOR_HOST")
 		if host == "" && o.ScheddAddress == "" {
@@ -126,6 +133,24 @@ func (c *Conn) Schedd(ctx context.Context) (*htcondor.Schedd, error) {
 	c.schedd = htcondor.NewSchedd(loc.Name, loc.Address)
 	return c.schedd, nil
 }
+
+// SetGates sets the gates New takes as ScheddGate and MirrorGate. Call it
+// before the Conn is used.
+func (c *Conn) SetGates(schedd, mirror *ratelimit.Gate) {
+	c.scheddGate, c.mirrorGate = schedd, mirror
+}
+
+// EnterSchedd waits for room for one schedd operation (a submit, query,
+// action or file transfer, however many commands it takes) and returns
+// the function that ends it. Backends call it around every operation on
+// a user's behalf; a refusal is a *ratelimit.BusyError.
+func (c *Conn) EnterSchedd(ctx context.Context) (done func(), err error) {
+	return c.scheddGate.Enter(ctx)
+}
+
+// MirrorGate is the gate around htcondordb calls: whoever reads through
+// Mirror enters it for each read. nil: no bound.
+func (c *Conn) MirrorGate() *ratelimit.Gate { return c.mirrorGate }
 
 // Collector returns the collector the schedd and htcondordb are located
 // through, or nil when the schedd is reached by address alone.

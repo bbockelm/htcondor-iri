@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bbockelm/htcondor-iri/api"
+	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 	"github.com/bbockelm/htcondor-iri/principal"
 )
 
@@ -72,6 +73,7 @@ type handler struct {
 	api        http.Handler
 	maxRequest int64
 	maxUpload  int64
+	sample     *ratelimit.Sampler // the refusal log's
 }
 
 // New returns the IRI v2 handler. It serves every operation under
@@ -89,7 +91,7 @@ func New(d Deps) http.Handler {
 }
 
 func newHandler(d Deps) (*handler, error) {
-	h := &handler{deps: d, log: d.Logger, maxRequest: d.MaxRequestBytes, maxUpload: d.MaxUploadBytes}
+	h := &handler{deps: d, log: d.Logger, maxRequest: d.MaxRequestBytes, maxUpload: d.MaxUploadBytes, sample: newRefusalSampler()}
 	if h.log == nil {
 		h.log = slog.Default()
 	}
@@ -197,9 +199,10 @@ func (h *handler) implemented(o operation) bool {
 
 // ServeHTTP runs, in order: the access log, the OpenAPI document, routing
 // (404/405), the 501 gate for unimplemented operations, bearer
-// authentication (401) for secured operations, the request body's size
-// limit (422), request validation against the schema (400), and finally
-// the operation.
+// authentication (401) for secured operations, the client's rate limit
+// (429, when Throttle is in front), the request body's size limit (422),
+// request validation against the schema (400), the write rate limit for
+// costly operations (429), and finally the operation.
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	slot := &principalSlot{}
@@ -275,6 +278,13 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, slot *principalS
 		}
 		slot.p = &p
 		r = r.WithContext(principal.With(r.Context(), p))
+		if ref := ratelimit.Admit(r.Context(), p.LocalUser); ref != nil {
+			h.refuse(w, r, ref)
+			return
+		}
+	} else if ref := ratelimit.AdmitAddress(r.Context()); ref != nil {
+		h.refuse(w, r, ref)
+		return
 	}
 	if tooLarge != nil {
 		h.writeProblem(w, r, tooLarge)
@@ -284,6 +294,12 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, slot *principalS
 	if err := h.validator.validate(r, op); err != nil {
 		h.writeProblem(w, r, err)
 		return
+	}
+	if costly(op) {
+		if ref := ratelimit.AdmitWrite(r.Context()); ref != nil {
+			h.refuse(w, r, ref)
+			return
+		}
 	}
 	h.api.ServeHTTP(w, r)
 }
@@ -361,13 +377,7 @@ func (h *handler) fromTrustedProxy(r *http.Request) bool {
 	if err != nil {
 		return false
 	}
-	a := ap.Addr().Unmap().WithZone("")
-	for _, p := range h.deps.TrustedProxies {
-		if p.Contains(a) {
-			return true
-		}
-	}
-	return false
+	return trusted(h.deps.TrustedProxies, ap.Addr().Unmap().WithZone(""))
 }
 
 // lastValue is the last comma-separated value of the header: the one the

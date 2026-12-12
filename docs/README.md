@@ -12,6 +12,7 @@ For people and programs that call the API.
 - [Jobs](using/jobs.md): submit, status, list, update, cancel, and how a JobSpec becomes an HTCondor job.
 - [Filesystem tasks](using/filesystem.md): ls, upload, download and the other operations, and how their results come back.
 - [Limits and errors](using/errors.md): status codes, error bodies, size limits and `Idempotency-Key`.
+- [Demo mode](using/demo.md): `htcondor-iri demo`, a throwaway Access Point with the server and demo users on your own machine.
 
 ## Operating a deployment
 

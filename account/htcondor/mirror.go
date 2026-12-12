@@ -10,6 +10,7 @@ import (
 	"github.com/htcondor/golang-htcondor/webapi/dbmirror"
 
 	"github.com/bbockelm/htcondor-iri/account/allocation"
+	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 )
 
 // LocatorMirror is a Mirror, and an allocation.Mirror, over the server's
@@ -17,10 +18,17 @@ import (
 // reaches htcondordb through.
 type LocatorMirror struct {
 	Locator *dbmirror.Locator
+	// Gate bounds the calls to htcondordb; nil: no bound.
+	Gate *ratelimit.Gate
 }
 
 // Query implements Mirror.
 func (m LocatorMirror) Query(ctx context.Context, table, constraint string, attrs []string, limit int) ([]*classad.ClassAd, error) {
+	done, err := m.Gate.Enter(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	dbc, release, _, err := m.Locator.Client(ctx)
 	if err != nil {
 		return nil, err
@@ -45,6 +53,11 @@ func (m LocatorMirror) Query(ctx context.Context, table, constraint string, attr
 // ordering is done by htcondordb, so a page of the history costs one
 // bounded read.
 func (m LocatorMirror) Ascending(ctx context.Context, table, constraint string, attrs []string, orderAttr string, limit int) ([]*classad.ClassAd, error) {
+	done, err := m.Gate.Enter(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	dbc, release, _, err := m.Locator.Client(ctx)
 	if err != nil {
 		return nil, err
@@ -81,6 +94,9 @@ func parseRow(r string) (*classad.ClassAd, error) {
 // holds starts with a reset event and replays from the oldest record.
 type LocatorLog struct {
 	Locator *dbmirror.Locator
+	// Gate bounds the calls to htcondordb; a read holds one call for as
+	// long as it streams. nil: no bound.
+	Gate *ratelimit.Gate
 	// Idle ends a read that has seen no event for this long, as caught
 	// up; for a server that does not send the synced event. Default 30 s.
 	Idle time.Duration
@@ -96,6 +112,11 @@ const (
 
 // Head implements allocation.HistoryLog.
 func (l LocatorLog) Head(ctx context.Context) ([]byte, error) {
+	done, err := l.Gate.Enter(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	dbc, release, _, err := l.Locator.Client(ctx)
 	if err != nil {
 		return nil, err
@@ -107,6 +128,11 @@ func (l LocatorLog) Head(ctx context.Context) ([]byte, error) {
 // Read implements allocation.HistoryLog.
 func (l LocatorLog) Read(ctx context.Context, cursor []byte, maxRecords int) (allocation.LogPage, error) {
 	var page allocation.LogPage
+	done, err := l.Gate.Enter(ctx)
+	if err != nil {
+		return page, err
+	}
+	defer done()
 	dbc, release, _, err := l.Locator.Client(ctx)
 	if err != nil {
 		return page, err

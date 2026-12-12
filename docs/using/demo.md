@@ -1,0 +1,107 @@
+# Demo mode
+
+`htcondor-iri demo` runs a throwaway Access Point on your own machine: a personal HTCondor pool with htcondordb, htcondor-iri co-located on it with its web interface, and a small OpenID Connect provider with fixed demo users. Use it to try the web interface and IRI clients. It is not a deployment.
+
+## Requirements
+
+- macOS or Linux, as an ordinary user. The demo refuses to run as root.
+- HTCondor on `PATH`: `condor_master` and, beside it, `condor_collector`, `condor_negotiator`, `condor_schedd`, `condor_startd`, `condor_shadow` and `condor_starter`; `condor_submit` and the other tools. For an HTCondor build tree:
+
+  ```sh
+  export PATH=<build>/release_dir/sbin:<build>/release_dir/bin:$PATH
+  ```
+
+- htcondordb. `make htcondordb` builds `bin/htcondordb` at the version the tests use. The demo looks for `htcondordb` on `PATH`, then beside `htcondor-iri`; `-htcondordb` names it.
+- For the web pages, a binary built with `make build` (Node.js 20 or later). A `make build-noweb` binary serves the API and login, without pages.
+
+## Start
+
+```sh
+make build htcondordb
+bin/htcondor-iri demo -dir ~/iri-demo -seed
+```
+
+`make demo DEMO_ARGS="-dir ~/iri-demo -seed"` does the same. The demo is ready in about 20 seconds and prints its URLs, the users and their password, and commands to get a token.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-dir` | a new temporary directory, removed on exit | The demo's state. Kept across runs. |
+| `-port` | the last run's, else `8743` | The loopback port of `http://localhost:<port>`. |
+| `-users` | the last run's, else `alice,bob` | The demo users, comma-separated. |
+| `-admin` | the last run's, else the first user | The user who sees the web interface's admin views. |
+| `-seed` | off | Once ready, submit three jobs and three filesystem tasks for each user through the API. |
+| `-htcondordb` | on `PATH`, else beside `htcondor-iri` | The htcondordb binary. |
+
+## What runs
+
+- `condor_master`, started from `<dir>/condor_config`, with a collector, negotiator, schedd, startd (two partitionable slots sharing 4 CPUs and 4 GB), htcondordb in ScheddSync mode, and htcondor-iri as the daemon `IRI`.
+- Every daemon listens on `127.0.0.1` only.
+- One port serves everything at `http://localhost:8743`: the demo's OIDC provider under `/idp`, and htcondor-iri (the API under `/api/v2`, the web interface, the documentation) for every other path.
+- Everything runs as you. The schedd sees the demo user: a job submitted as alice has `Owner = alice` and runs under your account.
+- The facility is `HTCondor Demo`. The compute resource is `pool`; the filesystem resources are `home` (`<dir>/fs/home`, each user's home `<dir>/fs/home/<user>`) and `scratch` (`<dir>/fs/scratch`).
+- The account source is `htcondor`: each user has the projects `<user>-project` and `demo`.
+
+The demo serves plain `http` on loopback, so clients need no CA certificate. The server sets its usual session and login cookies, `__Host-iri_session` and `__Host-iri_login`, which are `Secure`; Safari keeps no `Secure` cookie over `http`. Between the browser and the server, the demo's front end renames them to `iri-demo-iri_session` and `iri-demo-iri_login` without `Secure`, and back.
+
+## Logging in
+
+The demo users share one password, generated at the first start, kept in `<dir>/idp/password`, and printed in the banner.
+
+- Browser: open `http://localhost:8743/`, select **Log in**, choose a user and enter the password.
+- Command line: a token for alice, valid for 12 hours:
+
+  ```sh
+  export IRI_TOKEN=$(bin/htcondor-iri demo token -dir ~/iri-demo -user alice)
+  ```
+
+  or from the provider's password grant:
+
+  ```sh
+  curl -s -d grant_type=password -d client_id=htcondor-iri-cli \
+       -d username=alice -d password=<password> http://localhost:8743/idp/token
+  ```
+
+The provider's discovery document is `http://localhost:8743/idp/.well-known/openid-configuration`. It supports the authorization code flow with PKCE (`S256`) for the client `htcondor-iri-web`, whose redirect URI is `http://localhost:8743/login/callback`, and the password grant for `htcondor-iri-cli`. Access tokens carry the audience `http://localhost:8743`; the server maps them to accounts through `<dir>/idp/users.map`. The provider exists only inside `htcondor-iri demo`: no configuration knob starts it in `htcondor-iri serve`.
+
+## Using it
+
+```sh
+curl -s -H "Authorization: Bearer $IRI_TOKEN" http://localhost:8743/api/v2/account/whoami
+```
+
+The [client tools](clients.md) work with `http://localhost:8743` as the server's URL and `$IRI_TOKEN` as the token. Job directories and filesystem paths are under `<dir>/fs/home/<user>`.
+
+HTCondor's tools reach the demo's pool with its configuration:
+
+```sh
+export CONDOR_CONFIG=~/iri-demo/condor_config
+condor_q -all
+condor_history -limit 5 -af ClusterId Owner ExitCode
+```
+
+## Configuration
+
+The demo writes `<dir>/condor_config` at every start. Of other HTCondor configuration:
+
+- `CONDOR_CONFIG` and `_CONDOR_*` settings in the environment are not passed on; the demo names the ones it drops.
+- `~/.condor/user_config` is not read.
+- Files in `<dir>/config.d` are read last and win over the demo's settings, for example `NUM_CPUS = 8`. Restart the demo to apply them.
+
+## Logs
+
+`<dir>/log` holds every daemon's log: `IriLog` (htcondor-iri), `MasterLog`, `SchedLog`, `StartLog`, `NegotiatorLog`, `CollectorLog`, `HtcondordbLog`, and `master.out` (the master's own output). When the demo does not become ready it prints the end of `IriLog` and `MasterLog`.
+
+## Stopping, restarting and resetting
+
+- Ctrl-C, `SIGTERM` or `SIGHUP` stops htcondor-iri, the daemons and `condor_master`, then the demo.
+- Running `htcondor-iri demo -dir <dir>` again restarts the same Access Point: the job queue and history, htcondordb, the users, the password, the signing keys and the port are kept.
+- One demo runs in a directory at a time.
+- If the demo is killed (`SIGKILL`), the next start in the same directory first stops what it left running. On Linux `condor_master` also stops on its own when the demo dies.
+- Without `-dir` the temporary directory is removed when the demo stops.
+- To reset, stop the demo and remove the directory: `rm -rf ~/iri-demo`.
+
+## Testing the demo
+
+`make test-demo` builds the binaries and runs `TestDemo` in `internal/demo` with HTCondor from `PATH`: it starts `demo -seed`, gets a token for alice, submits a job through the API and checks that it completes with `Owner = alice`, runs a filesystem task, checks that bob cannot read alice's job, kills the demo, restarts it and finds the job in the history, stops it with `SIGTERM` and checks that no process is left. With `IRI_DEMO_BROWSER=1`, which `make test-demo` sets, it also runs the Playwright test `web/e2e/demo.spec.ts` in Chromium and WebKit (`IRI_DEMO_BROWSERS`, default `chromium,webkit`; `cd web && npx playwright install chromium webkit`): logging in through the demo's sign-in page, a user's own seeded activity, the admin views and the documentation. Without `condor_master` on `PATH` the test is skipped.
+
+`test/demo/run.sh` runs `TestDemo`, without the browsers, on Linux: in the AP test image's HTCondor, as an ordinary user. CI runs it as the `demo` suite of the full integration runs.

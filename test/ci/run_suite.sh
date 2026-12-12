@@ -17,6 +17,7 @@
 #   ce-compute-condor     test/integration/ce/run.sh condor
 #   offhost-ce-condor     test/offhost/ce/run.sh condor
 #   offhost-ce-slurm      test/offhost/ce/run.sh slurm
+#   demo                test/demo/run.sh (TestDemo on Linux, as an ordinary user)
 #
 # The exit status is the suite's own. Its results and logs are copied to
 # OUT (default .cache/ci/SUITE), leaving out tokens, keys and binaries.
@@ -127,6 +128,9 @@ offhost-ce-condor | offhost-ce-slurm)
 	ce=${suite#offhost-ce-}
 	"$root/test/offhost/ce/run.sh" "$ce" || rc=$?
 	gather "$root/.cache/offhost/ce-$ce"
+	;;
+demo)
+	OUT=$out "$root/test/demo/run.sh" || rc=$?
 	;;
 *)
 	echo "unknown suite $suite" >&2

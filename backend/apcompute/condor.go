@@ -12,6 +12,7 @@ import (
 	"github.com/htcondor/golang-htcondor/webapi/dbmirror"
 
 	"github.com/bbockelm/htcondor-iri/condor"
+	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 )
 
 // Action is a job action the backend takes on one job.
@@ -65,7 +66,7 @@ const historyScanLimit = 10000
 func FromConn(conn *condor.Conn) (Schedd, Mirror) {
 	s := &connSchedd{conn: conn}
 	if loc := conn.Mirror(); loc != nil {
-		return s, &locatorMirror{loc: loc}
+		return s, &locatorMirror{loc: loc, gate: conn.MirrorGate()}
 	}
 	return s, nil
 }
@@ -74,8 +75,19 @@ type connSchedd struct {
 	conn *condor.Conn
 }
 
-func (c *connSchedd) schedd(ctx context.Context) (*htcondor.Schedd, error) {
-	return c.conn.Schedd(ctx)
+// schedd waits for room for one schedd operation (EnterSchedd) and
+// returns the schedd and the function that ends the operation.
+func (c *connSchedd) schedd(ctx context.Context) (*htcondor.Schedd, func(), error) {
+	done, err := c.conn.EnterSchedd(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	s, err := c.conn.Schedd(ctx)
+	if err != nil {
+		done()
+		return nil, nil, err
+	}
+	return s, done, nil
 }
 
 // Name is the located schedd's name. It waits at most a moment for a
@@ -91,10 +103,11 @@ func (c *connSchedd) Name() string {
 }
 
 func (c *connSchedd) Submit(ctx context.Context, file string) (int, error) {
-	s, err := c.schedd(ctx)
+	s, done, err := c.schedd(ctx)
 	if err != nil {
 		return 0, err
 	}
+	defer done()
 	id, err := s.Submit(ctx, file)
 	if err != nil {
 		return 0, err
@@ -103,10 +116,11 @@ func (c *connSchedd) Submit(ctx context.Context, file string) (int, error) {
 }
 
 func (c *connSchedd) Query(ctx context.Context, constraint string, attrs []string, limit int, withClusterAds bool) ([]*classad.ClassAd, error) {
-	s, err := c.schedd(ctx)
+	s, done, err := c.schedd(ctx)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 	opts := &htcondor.QueryOptions{Limit: limit, Projection: attrs}
 	if withClusterAds {
 		opts.FetchOpts = htcondor.FetchIncludeClusterAd
@@ -116,28 +130,31 @@ func (c *connSchedd) Query(ctx context.Context, constraint string, attrs []strin
 }
 
 func (c *connSchedd) History(ctx context.Context, constraint string, attrs []string, limit int) ([]*classad.ClassAd, error) {
-	s, err := c.schedd(ctx)
+	s, done, err := c.schedd(ctx)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 	return s.QueryHistoryWithOptions(ctx, constraint, &htcondor.HistoryQueryOptions{
 		Limit: limit, Projection: attrs, ScanLimit: historyScanLimit, Backwards: true,
 	})
 }
 
 func (c *connSchedd) Edit(ctx context.Context, cluster, proc int, attrs map[string]string) error {
-	s, err := c.schedd(ctx)
+	s, done, err := c.schedd(ctx)
 	if err != nil {
 		return err
 	}
+	defer done()
 	return s.EditJob(ctx, cluster, proc, attrs, nil)
 }
 
 func (c *connSchedd) Act(ctx context.Context, action Action, id, reason string) (ActionResult, error) {
-	s, err := c.schedd(ctx)
+	s, done, err := c.schedd(ctx)
 	if err != nil {
 		return htcondor.AR_ERROR, err
 	}
+	defer done()
 	ja := htcondor.JA_REMOVE_JOBS
 	if action == ActRelease {
 		ja = htcondor.JA_RELEASE_JOBS
@@ -160,12 +177,18 @@ func (c *connSchedd) Act(ctx context.Context, action Action, id, reason string) 
 }
 
 type locatorMirror struct {
-	loc *dbmirror.Locator
+	loc  *dbmirror.Locator
+	gate *ratelimit.Gate
 }
 
 // Newest reads the k rows of one table with the largest orderAttr, newest
 // first, ordered by htcondordb (TopK).
 func (m *locatorMirror) Newest(ctx context.Context, table, constraint string, attrs []string, orderAttr string, k int) ([]*classad.ClassAd, error) {
+	done, err := m.gate.Enter(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	dbc, release, _, err := m.loc.Client(ctx)
 	if err != nil {
 		return nil, err
@@ -181,6 +204,11 @@ func (m *locatorMirror) Newest(ctx context.Context, table, constraint string, at
 // Query reads rows from one table. Both tables answer QueryRawProject in
 // the old ClassAd syntax.
 func (m *locatorMirror) Query(ctx context.Context, table, constraint string, attrs []string, limit int) ([]*classad.ClassAd, error) {
+	done, err := m.gate.Enter(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	dbc, release, _, err := m.loc.Client(ctx)
 	if err != nil {
 		return nil, err

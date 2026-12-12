@@ -95,6 +95,11 @@ MAP
     chmod 600 "$dir/web-secret"
     cat >"$dir/condor_config" <<CONF
 IRI_LISTEN = 127.0.0.1:$web_port
+# Plain HTTP: the test does not use the host's HTCondor certificate.
+IRI_TLS_CERTIFICATE_FILE =
+IRI_TLS_KEY_FILE =
+# Standard error goes to the server log the script reads.
+IRI_LOG =
 IRI_PUBLIC_URL = $BASE_URL
 IRI_FACILITY_NAME = Web Test Facility
 IRI_FACILITY_SHORT_NAME = webtest

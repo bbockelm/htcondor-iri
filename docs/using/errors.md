@@ -28,7 +28,8 @@ An error answers with `Content-Type: application/problem+json` (RFC 9457):
 | `409` | An update of a job that is no longer queued, or a request with an `Idempotency-Key` still being processed (`Retry-After` says when to retry) |
 | `422` | A value the deployment refuses: a path outside every filesystem root, an account that is not one of your projects, an unknown queue or custom attribute, a body over the size limit, or an `Idempotency-Key` reused with a different request |
 | `501` | Something the deployment does not do: an operation (such as `chown`), or a JobSpec field it cannot honor (such as `launcher` or `node_count` above 1 on an Access Point). The detail names it |
-| `503` | The schedd or htcondordb cannot be reached right now; retry later |
+| `429` | Too many requests from your account or address; `Retry-After` gives the seconds to wait |
+| `503` | The schedd or htcondordb cannot be reached right now, or the server or the schedd is too busy; retry later, after `Retry-After` seconds when it is present |
 
 The OpenAPI document at `/api/v2/openapi.json` leaves out the operations the deployment does not implement; calling one still answers `501`, not `404`.
 
@@ -37,6 +38,7 @@ The OpenAPI document at `/api/v2/openapi.json` leaves out the operations the dep
 - A JSON body may be at most 1 MiB (`IRI_MAX_REQUEST_BYTES`); an `upload` body at most the upload limit, 5 MiB by default.
 - A request must arrive in full within 300 seconds, and its answer is written within 300 seconds of its headers.
 - Filesystem operations have their own [size limits](filesystem.md#size-limits).
+- An account may send 20 requests a second on average, in bursts of up to 200. Job submits, updates and cancels, filesystem operations and task deletes count also toward 5 a second, in bursts of up to 50. A request over a limit answers `429`.
 
 The values above are the defaults; a facility may change them.
 
