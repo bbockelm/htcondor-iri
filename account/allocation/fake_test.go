@@ -40,6 +40,11 @@ type fakeMirror struct {
 	mu      sync.Mutex
 	tables  map[string][]*classad.ClassAd
 	queries int
+	// loose makes queries of the jobs table answer every row, whatever
+	// the constraint: a mirror the caller must not trust.
+	loose bool
+	// jobsConstraints records the constraints of jobs-table queries.
+	jobsConstraints []string
 }
 
 func newFakeMirror() *fakeMirror {
@@ -72,12 +77,19 @@ func (m *fakeMirror) match(table, constraint string) ([]*classad.ClassAd, error)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.queries++
+	if table == TableJobs {
+		m.jobsConstraints = append(m.jobsConstraints, constraint)
+	}
 	expr, err := classad.ParseExpr(constraint)
 	if err != nil {
 		return nil, err
 	}
 	var out []*classad.ClassAd
 	for _, a := range m.tables[table] {
+		if m.loose && table == TableJobs {
+			out = append(out, a)
+			continue
+		}
 		if b, err := expr.Eval(a).BoolValue(); err == nil && b {
 			out = append(out, a)
 		}

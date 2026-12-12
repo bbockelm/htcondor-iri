@@ -12,11 +12,13 @@
 #   - IRI_ALLOCATION_ENFORCEMENT = deny: an API submit to a project with
 #     nothing left answers 403; after a credit, a job whose duration fits
 #     is accepted and one whose duration does not is refused.
-#   - IRI_ALLOCATION_HOLD_IDLE_JOBS: a pass holds an idle condor_submit job
-#     of the exhausted project, and releases it after the credit.
-#   - An idle job declaring a duration reserves node-hours: /account and
-#     `allocation usage` show it, and an API submit that would fit without
-#     it is refused.
+#   - IRI_ALLOCATION_HOLD_IDLE_JOBS: a pass holds an idle IRI-submitted job
+#     of the exhausted project, and releases it after the credit; bob's idle
+#     condor_submit jobs of the same project stay idle, never held.
+#   - An idle IRI-submitted job declaring a duration reserves node-hours:
+#     /account and `allocation usage` show it, and an API submit that would
+#     fit without it is refused. A condor_submit job with a duration
+#     reserves nothing.
 #   - A project with no allocation in force is refused under deny.
 #
 # The server's own passes are an hour apart; every pass the checks depend
@@ -156,6 +158,17 @@ done
 n=$(sql "SELECT Id FROM iri_allocations WHERE Project == \"Forged$run\"")
 if [[ $n == 0 ]]; then ok "no forged allocation stored"; else bad "no forged allocation stored" "$n"; fi
 
+call GET "$ALICE" /compute/resources
+RID=$(py "d[0]['id']")
+spec() { echo "{\"executable\": \"/bin/true\", \"directory\": \"/home/alice\", \"attributes\": {\"account\": \"$P\"${1:+, \"duration\": $1}}}"; }
+# stuck [DURATION]: an API job asking for 1 TiB of memory: it never matches.
+stuck() { echo "{\"executable\": \"/bin/true\", \"directory\": \"/home/alice\", \"resources\": {\"memory\": 1099511627776}, \"attributes\": {\"account\": \"$P\"${1:+, \"duration\": $1}}}"; }
+# While $P still has node-hours, alice queues an API job that stays idle.
+call POST "$ALICE" "/compute/job/$RID" "$(stuck)"
+IDLE=$(py "d.get('id', '')")
+IDLEC=${IDLE%.*}
+if [[ $CODE == 200 && -n $IDLE ]]; then ok "an API job of $P that stays idle: $IDLE"; else bad "an API job of $P that stays idle" "$CODE $BODY"; fi
+
 # --- jobs ----------------------------------------------------------------------
 dxi bash -c "cat > $DIR/p.sub; chmod 644 $DIR/p.sub" <<EOF
 executable = /bin/sleep
@@ -219,18 +232,20 @@ else bad "$Q running usage" "$CODE $BODY"; fi
 call GET "$ALICE" "/account/projects/$Q/project_allocations"
 if [[ $CODE == 404 ]]; then ok "alice cannot read $Q (404)"; else bad "alice reads $Q" "$CODE"; fi
 
-# --- jobs submitted outside the API: held while nothing is left --------------
+# --- holding while nothing is left: API jobs only ---------------------------
 dx su bob -c "cd /tmp && condor_submit -terse -a 'requirements = false' $DIR/p.sub" >/dev/null
-idle() { [[ $(sql "SELECT ClusterId FROM jobs WHERE ProjectName == \"$P\" && JobStatus == 1") == 2 ]]; }
-if poll idle; then ok "bob's 2 idle $P jobs in the mirror"; else bad "bob's idle jobs in the mirror"; fi
+# The first pass after $P ran out (above) may already have held alice's
+# API job; bob's jobs are new.
+idle() { [[ $(sql "SELECT ClusterId FROM jobs WHERE ProjectName == \"$P\" && Owner == \"bob\" && JobStatus == 1") == 2 ]]; }
+if poll idle; then ok "bob's 2 idle condor_submit jobs of $P in the mirror"; else bad "idle $P jobs in the mirror" "$(dx htcondordb-cli -format json -e "SELECT ClusterId, ProcId, Owner, JobStatus FROM jobs WHERE ProjectName == \"$P\"")"; fi
 alloc reconcile-now >/dev/null 2>&1
-held() { [[ $(dx condor_q -allusers -const "ProjectName == \"$P\" && JobStatus == 5 && regexp(\"^htcondor-iri: project $P has not enough of its allocation left\", HoldReason)" -af ClusterId | wc -l) -eq 2 ]]; }
-if poll held; then ok "a pass held bob's 2 idle jobs of $P"; else bad "a pass held bob's idle jobs" "$(dx condor_q -allusers -const "ProjectName == \"$P\"" -af JobStatus HoldReason)"; fi
+held() { [[ $(dx condor_q -allusers -const "ClusterId == $IDLEC && JobStatus == 5 && regexp(\"^htcondor-iri: project $P has not enough of its allocation left\", HoldReason)" -af ClusterId | wc -l) -eq 1 ]]; }
+if poll held; then ok "a pass held alice's idle API job of $P"; else bad "a pass held alice's API job" "$(dx condor_q -allusers -const "ProjectName == \"$P\"" -af ClusterId JobStatus HoldReason)"; fi
+# never [STATUS]: bob's 2 condor_submit jobs are idle and were never held.
+never() { [[ $(dx condor_q -allusers -const "ProjectName == \"$P\" && Owner == \"bob\" && JobStatus == 1 && (NumHolds =?= undefined || NumHolds == 0)" -af ClusterId | wc -l) -eq 2 ]]; }
+if never; then ok "bob's 2 condor_submit jobs of the exhausted $P left idle"; else bad "bob's condor_submit jobs left idle" "$(dx condor_q -allusers -const "ProjectName == \"$P\"" -af Owner JobStatus NumHolds HoldReason)"; fi
 
 # --- the API under deny -----------------------------------------------------------
-call GET "$ALICE" /compute/resources
-RID=$(py "d[0]['id']")
-spec() { echo "{\"executable\": \"/bin/true\", \"directory\": \"/home/alice\", \"attributes\": {\"account\": \"$P\"${1:+, \"duration\": $1}}}"; }
 call POST "$ALICE" "/compute/job/$RID" "$(spec)"
 if [[ $CODE == 403 && $BODY == *"$P"* ]]; then ok "submit with nothing left: 403"; else bad "submit with nothing left" "$CODE $BODY"; fi
 call POST "$ALICE" "/compute/job/$RID" "$(spec 600)"
@@ -252,26 +267,34 @@ call POST "$ALICE" "/compute/job/$RID" "$(spec 36000)"
 if [[ $CODE == 403 && $BODY == *"may use 10"* ]]; then ok "submit of 10 h after the credit: 403"; else bad "submit of 10 h after the credit" "$CODE $BODY"; fi
 
 alloc reconcile-now >/dev/null 2>&1
-released() { [[ $(dx condor_q -allusers -const "ProjectName == \"$P\" && Owner == \"bob\" && JobStatus == 1" -af ClusterId | wc -l) -eq 2 ]]; }
-if poll released; then ok "the next pass released bob's 2 jobs"; else bad "bob's jobs released" "$(dx condor_q -allusers -const "ProjectName == \"$P\"" -af Owner JobStatus HoldReason)"; fi
+released() { [[ $(dx condor_q -allusers -const "ClusterId == $IDLEC && JobStatus == 1" -af ClusterId | wc -l) -eq 1 ]]; }
+if poll released; then ok "the next pass released alice's API job"; else bad "alice's API job released" "$(dx condor_q -allusers -const "ProjectName == \"$P\"" -af ClusterId JobStatus HoldReason)"; fi
+if never; then ok "bob's 2 condor_submit jobs still idle, never held"; else bad "bob's condor_submit jobs never held" "$(dx condor_q -allusers -const "ProjectName == \"$P\"" -af Owner JobStatus NumHolds)"; fi
 
 # --- reservations ----------------------------------------------------------------
-# bob queues a job declaring 30 min: it reserves 0.5 of the ~1 node-hour left.
+# bob's condor_submit job declaring 30 min reserves nothing; alice's API
+# job declaring 30 min that cannot match reserves 0.5 of the ~1 left.
 dx su bob -c "cd /tmp && condor_submit -terse $DIR/r.sub" >/dev/null
-reserving() { [[ $(sql "SELECT ClusterId FROM jobs WHERE ProjectName == \"$P\" && Owner == \"bob\" && AllowedExecuteDuration == 1800 && JobStatus == 1") == 1 ]]; }
-if poll reserving; then ok "bob's 30 min job idle in the mirror"; else bad "bob's 30 min job idle in the mirror"; fi
+call POST "$ALICE" "/compute/job/$RID" "$(stuck 1800)"
+if [[ $CODE == 200 ]]; then ok "alice's API job declaring 30 min accepted"; else bad "alice's API job declaring 30 min" "$CODE $BODY"; fi
+reserving() { [[ $(sql "SELECT ClusterId FROM jobs WHERE ProjectName == \"$P\" && AllowedExecuteDuration == 1800 && JobStatus == 1") == 2 ]]; }
+if poll reserving; then ok "bob's and alice's 30 min jobs idle in the mirror"; else bad "the 30 min jobs idle in the mirror"; fi
 alloc reconcile-now >/dev/null 2>&1
 call GET "$BOB" "/account/projects/$P/project_allocations/$AID/user_allocations"
+if [[ $CODE == 200 && $(py "d[0]['entries'][0]['attributes']['reserved'], d[0]['entries'][0]['attributes']['reserved_jobs']") == "0 0" ]]; then
+    ok "bob's condor_submit job with a duration reserves nothing"
+else bad "bob's condor_submit reservation" "$CODE $BODY"; fi
+call GET "$ALICE" "/account/projects/$P/project_allocations/$AID/user_allocations"
 if [[ $CODE == 200 && $(py "d[0]['entries'][0]['attributes']['reserved'], d[0]['entries'][0]['attributes']['reserved_jobs']") == "0.5 1" ]]; then
-    ok "bob's user allocation: 0.5 reserved by 1 job"
-else bad "bob's reservation" "$CODE $BODY"; fi
+    ok "alice's user allocation: 0.5 reserved by her API job"
+else bad "alice's reservation" "$CODE $BODY"; fi
 call GET "$ALICE" "/account/projects/$P/project_allocations"
 if [[ $CODE == 200 ]] && python3 -c "import sys; r=float(sys.argv[1]); sys.exit(not (0 < r < 0.5))" "$(py "d[0]['entries'][0]['attributes']['remaining']")"; then
     ok "$P: remaining under 0.5 after the reservation"
 else bad "$P remaining after the reservation" "$CODE $BODY"; fi
-out=$(alloc usage -project "$P" -user bob 2>&1)
-if [[ $out == *"0.5 reserved by 1 queued jobs"* ]]; then ok "allocation usage shows bob's reservation"; else bad "allocation usage reservation" "$out"; fi
-# 30 min would fit in the ~1 left without bob's reservation; with it, not.
+out=$(alloc usage -project "$P" -user alice 2>&1)
+if [[ $out == *"0.5 reserved by 1 queued jobs"* ]]; then ok "allocation usage shows alice's reservation"; else bad "allocation usage reservation" "$out"; fi
+# 30 min would fit in the ~1 left without the reservation; with it, not.
 call POST "$ALICE" "/compute/job/$RID" "$(spec 1800)"
 if [[ $CODE == 403 && $BODY == *"reserved by its queued jobs"* ]]; then ok "submit of 30 min with 0.5 reserved: 403"; else bad "submit of 30 min with 0.5 reserved" "$CODE $BODY"; fi
 call POST "$ALICE" "/compute/job/$RID" "$(spec 300)"
@@ -297,4 +320,4 @@ if [[ $(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(len(d), 2 
 else bad "allocation list" "$out"; fi
 
 echo "allocation: $pass passed, $fail failed"
-((fail == 0 && pass == 37))
+((fail == 0 && pass == 42))

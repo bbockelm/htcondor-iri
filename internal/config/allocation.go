@@ -21,9 +21,9 @@ type Allocations struct {
 	Overdraft        float64
 	OverdraftPercent float64
 	// HoldIdleJobs (IRI_ALLOCATION_HOLD_IDLE_JOBS, default false): after
-	// each reconciler pass, the idle jobs of a project that has used its
-	// allocation and overdraft are held, however they were submitted, and
-	// released once it has node-hours again.
+	// each reconciler pass, idle jobs submitted through the API that what
+	// their project has left does not cover are held, and released once it
+	// does. Jobs submitted any other way are never held or released.
 	HoldIdleJobs bool
 	// ReconcileInterval (IRI_ALLOCATION_RECONCILE_INTERVAL, seconds,
 	// default 300) is the time between reconciler passes.

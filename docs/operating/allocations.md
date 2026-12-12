@@ -30,7 +30,7 @@ What a project has left is its allocation, plus the overdraft, less its usage, l
 - Node-hours are wall hours, each job counting as one node; with `IRI_ACCOUNT_CORES_PER_NODE` set, wall hours × `RequestCpus` ÷ cores per node.
 - A job is charged to the project in its `IRI_ACCOUNT_ATTRIBUTE` (default `ProjectName`). Filesystem task jobs and jobs without the attribute are not charged. Project names compare without regard to case.
 - A finished job is charged at its `EnteredHistoryTime`.
-- An idle job, or one its user held, that declares a wall-time limit (`allowed_execute_duration`; `attributes.duration` through the API) reserves the node-hours that limit can use at its size. A job without a limit reserves nothing. Jobs the server held for their allocation reserve nothing while held.
+- A job submitted through the API (`IriJob = true`), idle or held by its user, with `attributes.duration` reserves the node-hours that duration can use at its size. A job without a duration reserves nothing, and so does every job submitted another way, whatever `allowed_execute_duration` it sets. Jobs the server held for their allocation reserve nothing while held.
 
 ## The reconciler
 
@@ -65,7 +65,7 @@ A job for a project with no allocation in force is refused under `deny` and acce
 
 Under `warn` the job or update is accepted, its `status.meta_data` carries `allocation_warning` and, for a project with an allocation, `allocation` (`limit`, `used`, `reserved`, `remaining`, `cost`), and the server logs it. Under `deny` it answers `403` (title `Allocation exceeded` or `No allocation`), and `503` when the tables cannot be read. A job with no `attributes.account` is not checked.
 
-Jobs submitted to the schedd directly are not checked at submit. With `IRI_ALLOCATION_HOLD_IDLE_JOBS = true`, after each pass the server takes each project's idle jobs and the jobs it held, oldest first, and admits each that fits what is left after the jobs before it: a job with a limit when its reservation fits, one without when anything is left. It holds the idle jobs that do not fit, with the hold reason `htcondor-iri: project <project> has not enough of its allocation left for this job`, and releases the held ones that do. Running jobs are left to finish. It acts as each job's owner. Jobs it held for a project that no longer has an allocation in force are released.
+Jobs submitted to the schedd directly are not checked, held, released or changed by the server; only their usage is charged. With `IRI_ALLOCATION_HOLD_IDLE_JOBS = true`, after each pass the server takes each project's idle jobs submitted through the API and the jobs it held, oldest first, and admits each that fits what is left after the jobs before it: a job with a limit when its reservation fits, one without when anything is left. It holds the idle jobs that do not fit, with the hold reason `htcondor-iri: project <project> has not enough of its allocation left for this job`, and releases the held ones that do. Running jobs are left to finish. It acts as each job's owner. Jobs it held for a project that no longer has an allocation in force are released.
 
 ## Configuration import
 

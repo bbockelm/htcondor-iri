@@ -63,7 +63,7 @@ func memoryAllocations(t *testing.T, history ...string) *allocation.Store {
 	st := allocation.NewStore(store.NewMemory(), "fac")
 	var m histMirror
 	// bob's idle job: 2 h on one node reserved.
-	q, err := classad.Parse(`[GlobalJobId = "ap#3.0#1"; ClusterId = 3; ProcId = 0; Owner = "bob"; ProjectName = "Physics"; JobStatus = 1; AllowedExecuteDuration = 7200; RequestCpus = 1; RemoteWallClockTime = 0]`)
+	q, err := classad.Parse(`[GlobalJobId = "ap#3.0#1"; ClusterId = 3; ProcId = 0; Owner = "bob"; ProjectName = "Physics"; JobStatus = 1; AllowedExecuteDuration = 7200; RequestCpus = 1; RemoteWallClockTime = 0; IriJob = true]`)
 	if err != nil {
 		t.Fatal(err)
 	}

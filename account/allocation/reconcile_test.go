@@ -26,7 +26,14 @@ func running(t *testing.T, id int, owner, project string, prior, cpus int, start
 // idleJob is an idle job declaring duration seconds (0: none) on cpus.
 func idleJob(t *testing.T, id int, owner, project string, duration, cpus int, qdate time.Time) *classad.ClassAd {
 	return mustAd(t, fmt.Sprintf(`[GlobalJobId = "ap#%d.0#1"; ClusterId = %d; ProcId = 0; QDate = %d; Owner = %q; ProjectName = %q;
-		RemoteWallClockTime = 0; RequestCpus = %d; JobStatus = 1; AllowedExecuteDuration = %d]`, id, id, qdate.Unix(), owner, project, cpus, duration))
+		RemoteWallClockTime = 0; RequestCpus = %d; JobStatus = 1; AllowedExecuteDuration = %d; IriJob = true]`, id, id, qdate.Unix(), owner, project, cpus, duration))
+}
+
+// plainIdleJob is idleJob submitted with condor_submit: no IriJob.
+func plainIdleJob(t *testing.T, id int, owner, project string, duration, cpus int, qdate time.Time) *classad.ClassAd {
+	ad := idleJob(t, id, owner, project, duration, cpus, qdate)
+	ad.Delete("IriJob")
+	return ad
 }
 
 func TestReconcileIdempotent(t *testing.T) {
@@ -135,27 +142,35 @@ func TestReconcileReservations(t *testing.T) {
 		// No duration: nothing reserved.
 		idleJob(t, 2, "alice", "ProjA", 0, 4, t0),
 		// Held by its user: still reserves (1 h, 2 cores: 1).
-		mustAd(t, `[GlobalJobId = "ap#3.0#1"; ClusterId = 3; Owner = "bob"; ProjectName = "ProjA"; JobStatus = 5; HoldReason = "via condor_hold"; AllowedExecuteDuration = 3600; RequestCpus = 2]`),
+		mustAd(t, `[GlobalJobId = "ap#3.0#1"; ClusterId = 3; Owner = "bob"; ProjectName = "ProjA"; JobStatus = 5; HoldReason = "via condor_hold"; AllowedExecuteDuration = 3600; RequestCpus = 2; IriJob = true]`),
 		// Held by the enforcer: reserves nothing while held.
-		mustAd(t, `[GlobalJobId = "ap#4.0#1"; ClusterId = 4; Owner = "bob"; ProjectName = "ProjA"; JobStatus = 5; HoldReason = "`+HoldReason("ProjA")+` (by user bob)"; AllowedExecuteDuration = 36000; RequestCpus = 2]`),
+		mustAd(t, `[GlobalJobId = "ap#4.0#1"; ClusterId = 4; Owner = "bob"; ProjectName = "ProjA"; JobStatus = 5; HoldReason = "`+HoldReason("ProjA")+` (by user bob)"; AllowedExecuteDuration = 36000; RequestCpus = 2; IriJob = true]`),
+		// Submitted with condor_submit: a duration reserves nothing, idle
+		// or held, and a task job reserves nothing either.
+		plainIdleJob(t, 6, "carol", "ProjA", 36000, 8, t0),
+		mustAd(t, `[GlobalJobId = "ap#7.0#1"; ClusterId = 7; Owner = "carol"; ProjectName = "ProjA"; JobStatus = 5; HoldReason = "mine"; AllowedExecuteDuration = 36000; RequestCpus = 8]`),
+		mustAd(t, `[GlobalJobId = "ap#8.0#1"; ClusterId = 8; Owner = "carol"; ProjectName = "ProjA"; JobStatus = 1; AllowedExecuteDuration = 36000; RequestCpus = 8; IriJob = true; IriTask = true]`),
+		// A condor_submit job that ran 10 min and is idle again: its
+		// usage counts (10 min x 6 cores / 2 = 0.5), its duration does not.
+		mustAd(t, `[GlobalJobId = "ap#9.0#1"; ClusterId = 9; Owner = "carol"; ProjectName = "ProjA"; JobStatus = 1; RemoteWallClockTime = 600; AllowedExecuteDuration = 36000; RequestCpus = 6]`),
 		// Running: its time so far counts as usage, not reservation.
 		mustAd(t, fmt.Sprintf(`[GlobalJobId = "ap#5.0#1"; ClusterId = 5; Owner = "bob"; ProjectName = "ProjA"; JobStatus = 2; JobCurrentStartDate = %d; AllowedExecuteDuration = 36000; RequestCpus = 2; RemoteWallClockTime = 0]`, t0.Add(-time.Hour).Unix())),
 	)
 	r := e.reconciler(ReconcilerOptions{Rule: Rule{CoresPerNode: 2}})
-	if res := e.pass(r); res.Queue != 3 {
-		t.Errorf("queue %d; want 3 rows (two reserving, one running)", res.Queue)
+	if res := e.pass(r); res.Queue != 4 {
+		t.Errorf("queue %d; want 4 rows (two reserving, one running, one evicted)", res.Queue)
 	}
 	u := e.usage("ProjA", "")
-	if !near(u.Reserved, 5) || u.ReservedJobs != 2 || !near(u.NodeHours, 1) || !near(u.Committed(), 6) {
-		t.Errorf("usage %+v; want 5 reserved by 2 jobs, 1 used", u)
+	if !near(u.Reserved, 5) || u.ReservedJobs != 2 || !near(u.NodeHours, 1.5) || !near(u.Committed(), 6.5) {
+		t.Errorf("usage %+v; want 5 reserved by 2 API jobs, 1.5 used", u)
 	}
 	// Job 1 starts: its reservation becomes usage.
 	e.mirror.remove(TableJobs, "ap#1.0#1")
 	e.mirror.add(TableJobs, running(t, 1, "alice", "ProjA", 0, 4, t0))
 	e.clock.Add(30 * time.Minute)
 	e.pass(r)
-	if u := e.usage("ProjA", ""); !near(u.Reserved, 1) || !near(u.NodeHours, 1.5+1) {
-		t.Errorf("after the start %+v; want 1 reserved, 2.5 used", u)
+	if u := e.usage("ProjA", ""); !near(u.Reserved, 1) || !near(u.NodeHours, 1.5+1+0.5) {
+		t.Errorf("after the start %+v; want 1 reserved, 3 used", u)
 	}
 }
 
