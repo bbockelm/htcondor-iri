@@ -18,13 +18,15 @@ HTCONDORDB_REF=${HTCONDORDB_REF:-}
 # run a second copy of the environment beside the first.
 AP_CONTAINER=${IRI_AP_CONTAINER:-iri-ap-ap}
 
-# Write .build/htcondordb/ for the Dockerfile: `version`, and with
-# HTCONDORDB_REF a snapshot of that ref's committed tree as source.tar.gz.
+# Write .build/htcondordb/ for the Dockerfile: `version` and
+# test/lib/htcondordb-release.sh, and with HTCONDORDB_REF a snapshot of that
+# ref's committed tree as source.tar.gz.
 snapshot() {
     local d=$here/.build/htcondordb
     mkdir -p .build/firsttests iri
     rm -rf "$d" "$here/.build/htcondordb.tar.gz"
     mkdir -p "$d"
+    cp "$here/../../lib/htcondordb-release.sh" "$d/"
     if [[ -z $HTCONDORDB_REF ]]; then
         "$here/../../deps/version.sh" github.com/htcondor/htcondordb > "$d/version"
         echo "htcondordb: release $(cat "$d/version")"

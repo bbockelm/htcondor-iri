@@ -11,14 +11,14 @@
 # first.
 
 # --- htcondordb -----------------------------------------------------------------
-# .cache/htcondordb/version alone: the release tarball of that version for the
-# image's architecture, from github.com/htcondor/htcondordb, checked against
-# the release's SHA256SUMS.txt. With .cache/htcondordb/source.tar.gz
-# (prepare.sh with HTCONDORDB_REF): built from that source. Runs on the build
-# host.
+# By default the release tarball of .cache/htcondordb/version for the image's
+# architecture, through test/lib/htcondordb-release.sh (prepare.sh copies it
+# in), which checks it against the release's SHA256SUMS.txt. With
+# .cache/htcondordb/source.tar.gz (prepare.sh with HTCONDORDB_REF): built
+# from that source. Runs on the build host.
 FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS htcondordb
 ARG TARGETOS TARGETARCH
-RUN apk --no-cache add ca-certificates curl git
+RUN apk --no-cache add bash ca-certificates curl git
 COPY .cache/htcondordb/ /in/
 ENV GOWORK=off CGO_ENABLED=0 GOFLAGS=-mod=mod
 RUN --mount=type=cache,target=/root/go/pkg/mod \
@@ -33,15 +33,8 @@ if [ -f /in/source.tar.gz ]; then
     GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags "-s -w" -o /out/ ./cmd/htcondordb ./cmd/htcondordb-cli
     exit 0
 fi
-name=htcondordb_${version}_linux_$TARGETARCH
-mkdir /dl
-cd /dl
-curl -fsSL --retry 5 -O "https://github.com/htcondor/htcondordb/releases/download/$version/SHA256SUMS.txt"
-curl -fsSL --retry 5 -O "https://github.com/htcondor/htcondordb/releases/download/$version/$name.tar.gz"
-grep -q "  $name.tar.gz\$" SHA256SUMS.txt || { echo "htcondordb $version: no $name.tar.gz in SHA256SUMS.txt" >&2; exit 1; }
-grep "  $name.tar.gz\$" SHA256SUMS.txt | sha256sum -c -
-tar -xzof "$name.tar.gz"
-mv "$name/htcondordb" "$name/htcondordb-cli" /out/
+bin=$(HTCONDORDB_CACHE=/dl bash /in/htcondordb-release.sh "$TARGETOS" "$TARGETARCH" "$version")
+install -m 0755 "$bin" "$bin-cli" /out/
 EOF
 
 # --- common CE base -------------------------------------------------------------

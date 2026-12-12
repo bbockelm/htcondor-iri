@@ -7,7 +7,6 @@
 #   firsttests          test/firsttests/ap/run.sh (env.sh up/down around it)
 #   status-account      test/env/ap/status-account-test.sh (env.sh up/down around it)
 #   allocation          test/env/ap/allocation-test.sh (env.sh up/down around it)
-#   compute             test/integration/compute/run.sh
 #   tasks               test/integration/tasks/run.sh
 #   offhost             test/offhost/ap/run.sh
 #   clients             test/reference/baseline.sh, then test/integration/clients/run.sh
@@ -17,7 +16,9 @@
 #   ce-compute-condor     test/integration/ce/run.sh condor
 #   offhost-ce-condor     test/offhost/ce/run.sh condor
 #   offhost-ce-slurm      test/offhost/ce/run.sh slurm
-#   demo                test/demo/run.sh (TestDemo on Linux, as an ordinary user)
+#
+# The tier-1 suites (test/tier1/packages, go test against a personal
+# HTCondor) are not here: test/tier1/run.sh runs them.
 #
 # The exit status is the suite's own. Its results and logs are copied to
 # OUT (default .cache/ci/SUITE), leaving out tokens, keys and binaries.
@@ -91,10 +92,6 @@ allocation)
 	ap_logs "${IRI_AP_CONTAINER:-iri-ap-ap}"
 	"$apenv" down >/dev/null 2>&1 || true
 	;;
-compute)
-	"$root/test/integration/compute/run.sh" || rc=$?
-	gather "$root/.cache/integration/compute"
-	;;
 tasks)
 	"$root/test/integration/tasks/run.sh" || rc=$?
 	gather "$root/.cache/integration/tasks"
@@ -127,9 +124,6 @@ offhost-ce-condor | offhost-ce-slurm)
 	ce=${suite#offhost-ce-}
 	"$root/test/offhost/ce/run.sh" "$ce" || rc=$?
 	gather "$root/.cache/offhost/ce-$ce"
-	;;
-demo)
-	OUT=$out "$root/test/demo/run.sh" || rc=$?
 	;;
 *)
 	echo "unknown suite $suite" >&2

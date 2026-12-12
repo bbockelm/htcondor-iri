@@ -14,21 +14,17 @@
 ARG HTCONDOR_IMAGE
 
 # --- htcondordb, from its GitHub release, checked against SHA256SUMS.txt ---
+# (test/lib/htcondordb-release.sh)
 FROM --platform=$BUILDPLATFORM ${HTCONDOR_IMAGE} AS htcondordb
 ARG TARGETOS
 ARG TARGETARCH
 ARG HTCONDORDB_VERSION
+COPY test/lib/htcondordb-release.sh /tmp/htcondordb-release.sh
 RUN set -eu; \
     test -n "${HTCONDORDB_VERSION}"; \
-    name="htcondordb_${HTCONDORDB_VERSION}_${TARGETOS}_${TARGETARCH}"; \
-    url="https://github.com/htcondor/htcondordb/releases/download/${HTCONDORDB_VERSION}"; \
-    mkdir -p /tmp/h /out; cd /tmp/h; \
-    curl -fsSL --retry 5 -o "${name}.tar.gz" "${url}/${name}.tar.gz"; \
-    curl -fsSL --retry 5 -o SHA256SUMS.txt "${url}/SHA256SUMS.txt"; \
-    test "$(grep -c "  ${name}.tar.gz\$" SHA256SUMS.txt)" = 1; \
-    grep "  ${name}.tar.gz\$" SHA256SUMS.txt | sha256sum -c -; \
-    tar -xzf "${name}.tar.gz"; \
-    install -m 0755 "${name}/htcondordb" "${name}/htcondordb-cli" /out/
+    bin=$(HTCONDORDB_CACHE=/tmp/h bash /tmp/htcondordb-release.sh "${TARGETOS}" "${TARGETARCH}" "${HTCONDORDB_VERSION}"); \
+    mkdir -p /out; \
+    install -m 0755 "${bin}" "${bin}-cli" /out/
 
 # --- the demo ---
 FROM ${HTCONDOR_IMAGE}

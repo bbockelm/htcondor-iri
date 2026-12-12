@@ -28,7 +28,7 @@ GOTAGS   := embed_web
 # Server to validate with `make conformance`.
 IRI_BASE_URL ?= http://localhost:8443
 
-.PHONY: all help build build-bin build-noweb web web-install test-web htcondordb demo test-demo test test-race lint fmt vet spec generate conformance dist-bin tarballs sboms packages checksums release-artifacts images image-server image-demo test-images clean
+.PHONY: all help build build-bin build-noweb web web-install test-web htcondordb demo test-demo test-integration test-integration-linux test test-race lint fmt vet spec generate conformance dist-bin tarballs sboms packages checksums release-artifacts images image-server image-demo test-images clean
 
 all: build
 
@@ -61,15 +61,26 @@ test-web: web ## Browser tests of the web interface (Playwright, headless Chromi
 
 # htcondordb at the version test/deps/go.mod requires, for `htcondor-iri demo`:
 # the release binaries for this host, checked against the release's
-# SHA256SUMS.txt (HTCONDORDB_REF=<ref> builds that ref of HTCONDORDB_REPO).
+# SHA256SUMS.txt (test/lib/htcondordb-release.sh).
 htcondordb: ## Download bin/htcondordb, the release test/deps pins (for the demo)
-	test/deps/htcondordb.sh bin
+	@bin=$$(test/lib/htcondordb-release.sh $$($(GO) env GOHOSTOS) $$($(GO) env GOHOSTARCH)) && \
+		mkdir -p bin && install -m 0755 "$$bin" "$$bin-cli" bin/ && echo "bin/htcondordb: $$bin"
 
 demo: build htcondordb ## Run `htcondor-iri demo` (HTCondor's sbin and bin on PATH; DEMO_ARGS for flags)
 	$(BIN) demo $(DEMO_ARGS)
 
 test-demo: build htcondordb ## The demo end to end, and its browser login test (HTCondor on PATH)
 	IRI_DEMO_BROWSER=1 IRI_DEMO_BINARY=$(CURDIR)/$(BIN) IRI_DEMO_HTCONDORDB=$(CURDIR)/bin/htcondordb $(GO) test -count=1 -run TestDemo -v ./internal/demo/
+
+# Tier-1 integration tests: go test against a personal HTCondor, no Docker.
+TIER1_PKGS := $(shell grep '^\./' test/tier1/packages)
+
+test-integration: ## Tier-1 integration tests (test/tier1/packages): HTCondor on PATH; htcondordb from IRI_TEST_HTCONDORDB, PATH or bin/
+	IRI_REQUIRE_CONDOR=1 IRI_TEST_HTCONDORDB="$${IRI_TEST_HTCONDORDB:-$$(command -v htcondordb || echo $(CURDIR)/bin/htcondordb)}" \
+		$(GO) test -count=1 -v $(TIER1_PKGS)
+
+test-integration-linux: ## The tier-1 tests on Linux, in the AP test image as an ordinary user (Docker), as CI runs them
+	test/tier1/run.sh
 
 test: ## Unit tests
 	$(GO) test ./...

@@ -105,6 +105,8 @@ type configParams struct {
 	Users         []string
 	Admin         string
 	WebClientID   string
+	// Extra is appended at the end (Options.Config).
+	Extra string
 }
 
 // configTemplate is the demo's whole HTCondor configuration. No other
@@ -238,7 +240,10 @@ IRI_WEB_PROVIDER = demo
 IRI_WEB_CLIENT_ID = {{.WebClientID}}
 IRI_WEB_SCOPES = openid profile email
 IRI_WEB_ADMINS = {{.Admin}}
-`))
+{{if .Extra}}
+# --- the caller's additions (Options.Config) ---
+{{.Extra}}
+{{end}}`))
 
 func writeConfig(path string, p configParams) error {
 	var sb strings.Builder
