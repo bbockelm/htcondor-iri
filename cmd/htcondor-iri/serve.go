@@ -210,11 +210,14 @@ func survivesHangup(log *slog.Logger) func() {
 // bindListener binds cfg.Listen and loads the TLS key pair, if any, so that
 // neither is read after the server gives up root.
 func bindListener(cfg *config.Config) (net.Listener, *tls.Config, error) {
+	if err := cfg.TLSError(); err != nil {
+		return nil, nil, err
+	}
 	var tlsCfg *tls.Config
 	if cfg.TLSCertFile != "" {
 		cert, err := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
 		if err != nil {
-			return nil, nil, fmt.Errorf("IRI_TLS_CERTIFICATE_FILE/IRI_TLS_KEY_FILE: %w", err)
+			return nil, nil, fmt.Errorf("%s: %w", cfg.TLSSource, err)
 		}
 		tlsCfg = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
 	}

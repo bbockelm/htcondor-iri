@@ -68,6 +68,11 @@ cat >"$IRI_SLOT_DIR/config.d/webui.conf" <<EOF
 IRI_FACILITY_NAME = Web Test Facility
 IRI_FACILITY_SHORT_NAME = webtest
 IRI_LISTEN = 0.0.0.0:$WEBUI_WEB_PORT
+# Plain HTTP: the test does not use the host's HTCondor certificate.
+IRI_TLS_CERTIFICATE_FILE =
+IRI_TLS_KEY_FILE =
+# The script sends standard error to the log file itself.
+IRI_LOG =
 IRI_PUBLIC_URL = $base
 IRI_COMPUTE_RESOURCES = pool
 IRI_FILESYSTEMS = home

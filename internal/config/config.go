@@ -153,10 +153,18 @@ type Config struct {
 	// request reached when PublicURL is empty, and whose X-Forwarded-For
 	// names the client the rate limits count. Empty: none.
 	TrustedProxies []netip.Prefix
-	// TLSCertFile and TLSKeyFile (IRI_TLS_CERTIFICATE_FILE,
-	// IRI_TLS_KEY_FILE) enable HTTPS on the listener. Both or neither.
+	// TLSCertFile and TLSKeyFile are the key pair the listener serves
+	// HTTPS with: the first readable pair of IRI_TLS_CERTIFICATE_FILE and
+	// IRI_TLS_KEY_FILE, which default to the host's HTCondor certificate
+	// (AUTH_SSL_SERVER_CERTFILE, AUTH_SSL_SERVER_KEYFILE). Empty: plain
+	// HTTP.
 	TLSCertFile string
 	TLSKeyFile  string
+	// TLSSource names the knobs the pair came from, for messages.
+	TLSSource string
+	// TLSProblem is set when pairs are named but none is readable; the
+	// server then refuses to listen (TLSError).
+	TLSProblem string
 	// HTTP bounds the requests the listener accepts (IRI_MAX_REQUEST_BYTES,
 	// IRI_HTTP_*_TIMEOUT).
 	HTTP HTTP
@@ -216,10 +224,10 @@ type Config struct {
 
 	StateDir string // IRI_STATE_DIR, default /var/lib/htcondor-iri
 
-	// LogFile (IRI_LOG) is the file serve appends its log to, e.g.
-	// $(LOG)/IriLog. Empty: standard error. condor_master starts the
-	// server with standard error on /dev/null, so a co-located server
-	// needs it.
+	// LogFile (IRI_LOG) is the file serve appends its log to. Co-located,
+	// where condor_master starts the server with standard error on
+	// /dev/null, it defaults to $(LOG)/IriLog; off-host, to nothing.
+	// Empty: standard error.
 	LogFile string
 
 	// CE holds the CE-mode knobs (IRI_CE_*).
@@ -314,11 +322,7 @@ func FromParams(p Params) (*Config, error) {
 		r.httpURL("IRI_PUBLIC_URL", c.PublicURL)
 	}
 	c.TrustedProxies = r.prefixes("IRI_TRUSTED_PROXIES")
-	c.TLSCertFile = r.str("IRI_TLS_CERTIFICATE_FILE", "")
-	c.TLSKeyFile = r.str("IRI_TLS_KEY_FILE", "")
-	if (c.TLSCertFile == "") != (c.TLSKeyFile == "") {
-		r.errf("IRI_TLS_CERTIFICATE_FILE", "IRI_TLS_CERTIFICATE_FILE and IRI_TLS_KEY_FILE must be set together")
-	}
+	r.readTLS(c)
 	c.HTTP = r.http()
 	c.Limits = r.limits()
 
@@ -496,7 +500,7 @@ func FromParams(p Params) (*Config, error) {
 	if !filepath.IsAbs(c.StateDir) {
 		r.errf("IRI_STATE_DIR", "%q is not an absolute path", c.StateDir)
 	}
-	c.LogFile = r.str("IRI_LOG", "")
+	c.LogFile = r.logFile(c.Topology)
 	if c.LogFile != "" && !filepath.IsAbs(c.LogFile) {
 		r.errf("IRI_LOG", "%q is not an absolute path", c.LogFile)
 	}
@@ -511,6 +515,19 @@ func FromParams(p Params) (*Config, error) {
 		return nil, &Error{Problems: r.errs}
 	}
 	return c, nil
+}
+
+// logFile reads IRI_LOG. Unset, a co-located server logs to
+// $(LOG)/IriLog, beside the other daemons' logs; set to nothing, to
+// standard error.
+func (r *reader) logFile(t Topology) string {
+	if v, ok := r.raw("IRI_LOG"); ok {
+		return v
+	}
+	if log, _ := r.raw("LOG"); t == TopologyColocated && log != "" {
+		return filepath.Join(log, "IriLog")
+	}
+	return ""
 }
 
 // Error lists every problem found in the configuration.
