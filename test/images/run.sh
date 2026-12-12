@@ -257,7 +257,9 @@ test_demo() {
 		# shellcheck disable=SC2016 # expands in bash -c
 		check "the Playwright demo login test passes in Chromium" \
 			bash -c 'cd "$1/web" && BASE_URL="$2" DEMO_PASSWORD="$3" DEMO_USER=bob DEMO_ADMIN=alice PLAYWRIGHT_BROWSERS=chromium \
-				npx playwright test e2e/demo.spec.ts --reporter=line >"$4/playwright.txt" 2>&1 && grep -q "4 passed" "$4/playwright.txt"' \
+				npx playwright test e2e/demo.spec.ts --reporter=line >"$4/playwright.txt" 2>&1 &&
+				grep -Eq "^ *[1-9][0-9]* passed" "$4/playwright.txt" &&
+				! grep -Eq "[0-9]+ (failed|flaky|skipped|did not run)" "$4/playwright.txt"' \
 			_ "$root" "$base" "$pw" "$out"
 	fi
 
