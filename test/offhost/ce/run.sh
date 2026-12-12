@@ -119,22 +119,23 @@ fi
 # The CE's CA, for the IRI host's SCITOKENS handshake.
 docker exec "$CE" cat /etc/grid-security/certificates/ca.pem > "$OFFHOST_DIR/certs/ce-ca.pem"
 # The CE: the test CA in its system trust store (the SciTokens library and
-# htcondordb fetch the issuer's keys with it), and the binary its task and
-# route-check jobs run.
+# htcondordb fetch the issuer's keys with it), and what the package puts
+# there: the binary its task and route-check jobs run, and
+# 60-htcondor-iri.conf (htcondordb's iri_* tables owned by htcondor-iri).
 docker cp "$OFFHOST_DIR/htcondor-iri" "$CE:/usr/sbin/htcondor-iri"
+docker exec -i "$CE" bash -c 'cat > /etc/condor-ce/config.d/60-htcondor-iri.conf' < "$root/packaging/condor-ce/60-htcondor-iri.conf"
 docker exec "$CE" bash -ec '
 chown root:root /usr/sbin/htcondor-iri; chmod 0755 /usr/sbin/htcondor-iri
 cp /opt/offhost/certs/ca.crt /etc/pki/ca-trust/source/anchors/iri-offhost-test-ca.crt
 update-ca-trust
 for u in alice bob; do su $u -c "mkdir -p ~/iri-offhost"; done'
 
-# The IRI host: its service account, its own signing key, and the test
-# issuer for API callers.
+# The IRI host: its service account, the package's empty
+# SEC_PASSWORD_DIRECTORY (issuer init creates the signing key in it), and
+# the test issuer for API callers.
 docker exec "$REMOTE" bash -ec '
 getent passwd htcondor-iri >/dev/null || useradd -r -m -d /var/lib/htcondor-iri -s /sbin/nologin htcondor-iri
 install -d -o htcondor-iri -g htcondor-iri -m 0700 /var/lib/condor-remote /var/lib/condor-remote/passwords.d /var/lib/htcondor-iri/state
-test -s /var/lib/condor-remote/passwords.d/POOL || head -c 48 /dev/urandom > /var/lib/condor-remote/passwords.d/POOL
-chown htcondor-iri: /var/lib/condor-remote/passwords.d/POOL; chmod 0600 /var/lib/condor-remote/passwords.d/POOL
 install -m 0755 /opt/offhost/htcondor-iri /usr/sbin/htcondor-iri
 install -d -m 0755 /etc/iri
 setsid /opt/offhost/iri-test-issuer serve -listen 127.0.0.1:8900 -keys /etc/iri/issuer-keys.json >/var/log/iri-issuer.log 2>&1 </dev/null &'

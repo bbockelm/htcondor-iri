@@ -41,7 +41,7 @@ bin/htcondor-iri demo -dir ~/iri-demo -seed
 - The facility is `HTCondor Demo`. The compute resource is `pool`; the filesystem resources are `home` (`<dir>/fs/home`, each user's home `<dir>/fs/home/<user>`) and `scratch` (`<dir>/fs/scratch`).
 - The account source is `htcondor`: each user has the projects `<user>-project` and `demo`.
 
-The demo serves plain `http` on loopback. The web interface accepts `http` for `localhost`, and clients need no CA certificate.
+The demo serves plain `http` on loopback, so clients need no CA certificate. The server sets its usual session and login cookies, `__Host-iri_session` and `__Host-iri_login`, which are `Secure`; Safari keeps no `Secure` cookie over `http`. Between the browser and the server, the demo's front end renames them to `iri-demo-iri_session` and `iri-demo-iri_login` without `Secure`, and back.
 
 ## Logging in
 
@@ -102,4 +102,6 @@ The demo writes `<dir>/condor_config` at every start. Of other HTCondor configur
 
 ## Testing the demo
 
-`make test-demo` builds the binaries and runs `TestDemo` in `internal/demo` with HTCondor from `PATH`: it starts `demo -seed`, gets a token for alice, submits a job through the API and checks that it completes with `Owner = alice`, runs a filesystem task, checks that bob cannot read alice's job, kills the demo, restarts it and finds the job in the history, stops it with `SIGTERM` and checks that no process is left. With `IRI_DEMO_BROWSER=1`, which `make test-demo` sets, it also runs the Playwright test `web/e2e/demo.spec.ts`: logging in through the demo's sign-in page, a user's own seeded activity, the admin views and the documentation. Without `condor_master` on `PATH` the test is skipped.
+`make test-demo` builds the binaries and runs `TestDemo` in `internal/demo` with HTCondor from `PATH`: it starts `demo -seed`, gets a token for alice, submits a job through the API and checks that it completes with `Owner = alice`, runs a filesystem task, checks that bob cannot read alice's job, kills the demo, restarts it and finds the job in the history, stops it with `SIGTERM` and checks that no process is left. With `IRI_DEMO_BROWSER=1`, which `make test-demo` sets, it also runs the Playwright test `web/e2e/demo.spec.ts` in Chromium and WebKit (`IRI_DEMO_BROWSERS`, default `chromium,webkit`; `cd web && npx playwright install chromium webkit`): logging in through the demo's sign-in page, a user's own seeded activity, the admin views and the documentation. Without `condor_master` on `PATH` the test is skipped.
+
+`test/demo/run.sh` runs `TestDemo`, without the browsers, on Linux: in the AP test image's HTCondor, as an ordinary user. CI runs it as the `demo` suite of the full integration runs.

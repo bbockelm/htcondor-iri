@@ -25,7 +25,8 @@ func checkIssuer(ctx context.Context, r *Report, e *Env) {
 	} else {
 		keys, err := e.IssuerKeys(ctx)
 		if err != nil {
-			r.Fail(g, "keys", "run as root, so the keystore in IRI_STATE_DIR can be opened with this host's signing keys", "keystore: %v", err)
+			r.Fail(g, "keys", "run htcondor-iri issuer init, which creates the host's signing key and the keystore; "+
+				"or run as the account that can read the keystore in IRI_STATE_DIR and this host's signing keys", "keystore: %v", err)
 		} else {
 			now := e.Now()
 			for _, alg := range is.Algorithms() {

@@ -12,7 +12,8 @@ LOCAL_CONFIG_DIR = /etc/htcondor-iri/config.d
 use security:recommended
 
 # The issuer keystore's key-encryption keys: this host's own signing keys,
-# readable by the htcondor-iri account.
+# readable by the htcondor-iri account. `htcondor-iri issuer init` or the
+# server's first start creates POOL here when the directory is empty.
 SEC_PASSWORD_DIRECTORY = /etc/htcondor-iri/passwords.d
 
 IRI_TOPOLOGY = REMOTE
@@ -24,3 +25,9 @@ IRI_TOPOLOGY = REMOTE
 # The address to listen on; :8443 when unset. htcondor-iri.service lets the
 # server bind port 443.
 #IRI_LISTEN = :443
+# The TLS key pair, readable by htcondor-iri. Unset, the server uses this
+# host's HTCondor certificate (AUTH_SSL_SERVER_CERTFILE, AUTH_SSL_SERVER_KEYFILE)
+# if htcondor-iri can read it, and refuses to start if it cannot. Both set
+# to nothing: plain HTTP, for a TLS proxy in front.
+#IRI_TLS_CERTIFICATE_FILE = /etc/htcondor-iri/tls.crt
+#IRI_TLS_KEY_FILE = /etc/htcondor-iri/tls.key

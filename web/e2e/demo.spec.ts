@@ -20,6 +20,13 @@ test.beforeAll(() => {
 // The seeded jobs reach htcondordb, and the activity pages, within seconds.
 test.describe.configure({ timeout: 180_000 });
 
+/**
+ * Waits until the page has no request in flight. Leaving a page while
+ * Next.js prefetches its links aborts them, and WebKit reports each aborted
+ * fetch as a page error ("... due to access control checks").
+ */
+const settled = (page: Page) => page.waitForLoadState('networkidle');
+
 /** Logs in as who through the demo's sign-in page; ends on /activity. */
 async function login(page: Page, who: string) {
   await page.goto('/');
@@ -41,7 +48,7 @@ test('a wrong password is refused at the sign-in page', async ({ page }) => {
   await page.locator('#sign-in').click();
   await expect(page.locator('#error')).toContainText('wrong password');
   await expect(page).toHaveURL(new RegExp('^' + escapeRE(base) + '/idp/authorize'));
-  expect((await page.context().cookies(base)).find((c) => c.name === '__Host-iri_session')).toBeUndefined();
+  expect((await page.context().cookies(base)).filter((c) => /iri_session$/.test(c.name))).toEqual([]);
   await shot(page, 'demo-01-wrong-password');
   expect(problems).toEqual([]);
 });
@@ -50,7 +57,13 @@ test('a demo user logs in and sees only her own seeded jobs and tasks', async ({
   const problems = watch(page);
   await login(page, user);
   await expect(page.locator('header nav')).not.toContainText('Admin');
+  // The demo's front end hands out the server's __Host- session cookie as
+  // iri-demo-iri_session, without Secure: plain http on localhost.
+  const session = (await page.context().cookies(base)).find((c) => c.name === 'iri-demo-iri_session');
+  expect(session?.httpOnly).toBe(true);
+  expect(session?.secure).toBe(false);
   await expect(async () => {
+    await settled(page);
     await page.reload();
     await expect(page.locator('main')).toContainText('seed-hello', { timeout: 1_000 });
     await expect(page.locator('main')).toContainText('seed-sleeper', { timeout: 1_000 });
@@ -65,10 +78,12 @@ test('the demo admin sees every user', async ({ page }) => {
   const problems = watch(page);
   await login(page, admin);
   await expect(page.locator('header nav')).toContainText('Admin');
+  await settled(page);
   await page.goto('/admin');
   await expect(page.locator('#health')).toContainText('schedd');
   await expect(page.locator('#health')).toContainText('htcondordb');
   await expect(async () => {
+    await settled(page);
     await page.reload();
     await expect(page.locator(`#users tr[data-user="${admin}"]`)).toBeVisible({ timeout: 1_000 });
     await expect(page.locator(`#users tr[data-user="${user}"]`)).toBeVisible({ timeout: 1_000 });

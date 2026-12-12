@@ -26,19 +26,26 @@ func checkTLS(ctx context.Context, r *Report, e *Env) {
 			host, port = u.Hostname(), u.Port()
 		}
 	}
+	if err := cfg.TLSError(); err != nil {
+		r.Fail(g, "certificate", "name a readable certificate and key in IRI_TLS_CERTIFICATE_FILE and IRI_TLS_KEY_FILE, "+
+			"or set both to nothing to serve plain HTTP behind a TLS proxy", "%v", err)
+		return
+	}
 	if cfg.TLSCertFile != "" {
+		// cfg.TLSSource names the knobs the pair came from: IRI_TLS_* or,
+		// when those are unset, the host's AUTH_SSL_SERVER_*.
 		pair, err := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
 		if err != nil {
-			r.Fail(g, "certificate", "IRI_TLS_CERTIFICATE_FILE and IRI_TLS_KEY_FILE must be a matching PEM certificate chain and key, readable by root",
+			r.Fail(g, "certificate", cfg.TLSSource+" must be a matching PEM certificate chain and key, readable by root",
 				"%v", err)
 			return
 		}
 		chain, err := parseChain(pair.Certificate)
 		if err != nil {
-			r.Fail(g, "certificate", "IRI_TLS_CERTIFICATE_FILE must hold PEM certificates", "%v", err)
+			r.Fail(g, "certificate", cfg.TLSSource+" must hold PEM certificates", "%v", err)
 			return
 		}
-		checkChain(r, e, "IRI_TLS_CERTIFICATE_FILE", chain, host)
+		checkChain(r, e, cfg.TLSCertFile, chain, host)
 		return
 	}
 	if pub == nil || pub.Scheme != "https" {

@@ -406,7 +406,7 @@ func freePort() (int, error) {
 
 // frontHandler serves the provider under IssuerPath and passes every
 // other request to htcondor-iri at backend, keeping the Host the client
-// used.
+// used, with the web interface's cookies renamed (demoCookies).
 func frontHandler(provider http.Handler, backend *url.URL, dir string) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle(IssuerPath+"/", http.StripPrefix(IssuerPath, provider))
@@ -414,12 +414,66 @@ func frontHandler(provider http.Handler, backend *url.URL, dir string) http.Hand
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(backend)
 			r.Out.Host = r.In.Host
+			cookiesToServer(r.Out)
 		},
+		ModifyResponse: cookiesToBrowser,
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 			http.Error(w, fmt.Sprintf("htcondor-iri is not answering (%v); see %s", err, filepath.Join(dir, "log", "IriLog")), http.StatusBadGateway)
 		},
 	})
 	return mux
+}
+
+// The web interface's cookies are __Host- cookies, which must be Secure.
+// The demo serves plain http on localhost, where WebKit (Safari) neither
+// stores nor sends Secure cookies. Between the browser and the server the
+// front end renames each __Host-<name> cookie to demoCookiePrefix+<name>
+// without Secure, and back on the way in. The server is unchanged: it
+// sets and reads __Host- cookies as in any deployment.
+const (
+	hostCookiePrefix = "__Host-"
+	demoCookiePrefix = "iri-demo-"
+)
+
+// cookiesToServer renames the browser's demo cookies to the server's
+// names, and drops any __Host- cookie the browser sent itself.
+func cookiesToServer(r *http.Request) {
+	cookies := r.Cookies()
+	if len(cookies) == 0 {
+		return
+	}
+	r.Header.Del("Cookie")
+	for _, c := range cookies {
+		switch {
+		case strings.HasPrefix(c.Name, hostCookiePrefix):
+			continue
+		case strings.HasPrefix(c.Name, demoCookiePrefix):
+			c.Name = hostCookiePrefix + strings.TrimPrefix(c.Name, demoCookiePrefix)
+		}
+		r.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value})
+	}
+}
+
+// cookiesToBrowser renames the server's __Host- cookies to demo cookies
+// without Secure; their other attributes are kept.
+func cookiesToBrowser(resp *http.Response) error {
+	set := resp.Header.Values("Set-Cookie")
+	if len(set) == 0 {
+		return nil
+	}
+	resp.Header.Del("Set-Cookie")
+	for _, line := range set {
+		c, err := http.ParseSetCookie(line)
+		if err != nil || !strings.HasPrefix(c.Name, hostCookiePrefix) {
+			resp.Header.Add("Set-Cookie", line)
+			continue
+		}
+		c.Name = demoCookiePrefix + strings.TrimPrefix(c.Name, hostCookiePrefix)
+		c.Secure = false
+		c.Raw = ""
+		resp.Header.Add("Set-Cookie", c.String())
+	}
+	return nil
 }
 
 // logTails prints the end of the logs that explain most failures to start.

@@ -21,16 +21,16 @@ The package installs:
 |---|---|
 | `/usr/sbin/htcondor-iri` | The binary. |
 | `htcondor-iri` | The system account the server runs as, home `/var/lib/htcondor-iri`. |
-| `/etc/condor/config.d/60-htcondor-iri.conf` | Co-located on an AP: `IRI`, `IRI_ARGS` and `IRI_LOG`, with the `DAEMON_LIST` line commented out. |
+| `/etc/condor/config.d/60-htcondor-iri.conf` | On an AP: `IRI` and `IRI_ARGS`, with the `DAEMON_LIST` line commented out, and the owners of htcondordb's `iri_incidents` and `iri_events` tables. |
 | `/etc/condor-ce/config.d/60-htcondor-iri.conf` | The same for an HTCondor-CE. |
 | `/etc/condor-ce/config.d/61-htcondor-iri-idtokens.conf` | Commented out: lets the CE's schedd and htcondordb accept the server's IDTOKENs. |
 | `/etc/condor-ce/config.d/62-htcondor-iri-offhost.conf` | Commented out: what a CE adds for a server on a host of its own ([Off-host](offhost.md#on-the-ce)). |
 | `/usr/lib/systemd/system/htcondor-iri.service` | Off-host: runs `htcondor-iri serve` as `htcondor-iri` with `CONDOR_CONFIG=/etc/htcondor-iri/condor_config`. |
 | `/etc/htcondor-iri/condor_config` | Off-host: the server's HTCondor configuration. It sets `IRI_TOPOLOGY = REMOTE` and reads `/etc/htcondor-iri/config.d/`. |
-| `/etc/htcondor-iri/passwords.d/` | Off-host: the host's signing keys (`SEC_PASSWORD_DIRECTORY`). |
+| `/etc/htcondor-iri/passwords.d/` | Off-host: the host's signing keys (`SEC_PASSWORD_DIRECTORY`), empty until `htcondor-iri issuer init` or the server's first start creates `POOL`. |
 | `/var/lib/htcondor-iri/` | `IRI_STATE_DIR`'s default. |
 
-The configuration files are not replaced on upgrade.
+Installing the package starts nothing. The configuration files are not replaced on upgrade.
 
 ## Tarball
 
