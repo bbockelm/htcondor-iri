@@ -28,6 +28,7 @@ import (
 // the AP backend so one reader serves both modes.
 const (
 	AttrIriJob         = jobspec.AttrIriJob
+	AttrIriTestJob     = jobspec.AttrIriTestJob
 	AttrIriJobSpec     = jobspec.AttrIriJobSpec
 	AttrIriRequestHash = jobspec.AttrIriRequestHash
 	AttrIriResource    = jobspec.AttrIriResource
@@ -92,6 +93,9 @@ type TranslateOptions struct {
 	// CustomAttributes maps allowed custom_attributes keys to job
 	// attributes. Any other key is refused.
 	CustomAttributes map[string]string
+	// TestJob marks the job a test job (AttrIriTestJob): set for the web
+	// interface's test jobs (iri.IsTestJob), never from the JobSpec.
+	TestJob bool
 }
 
 // Translation is a JobSpec turned into a CE source job.
@@ -347,6 +351,9 @@ func Translate(spec api.JobSpec, o TranslateOptions) (*Translation, error) {
 	t.Attrs["Arguments"] = argsV2(launchArgs)
 	t.Attrs["Environment"] = ScriptEnv + "=" + enc
 	t.Attrs[AttrIriJob] = true
+	if o.TestJob {
+		t.Attrs[AttrIriTestJob] = true
+	}
 	t.Attrs[AttrIriJobSpec] = EncodeSpec(spec)
 	t.Attrs[AttrIriRequestHash] = t.Hash
 	t.Attrs[AttrIriResource] = o.ResourceID

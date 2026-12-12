@@ -163,6 +163,7 @@ func (c *Compute) Submit(ctx context.Context, p principal.Principal, resourceID 
 	t, err := Translate(spec, TranslateOptions{
 		ResourceID: res.ID, Queue: res.Queue, Roots: c.o.Roots, HomeDir: home,
 		Exclusive: c.o.Exclusive, MultiNode: c.o.MultiNode, CustomAttributes: c.o.CustomAttributes,
+		TestJob: iri.IsTestJob(ctx),
 	})
 	if err != nil {
 		return iri.JobResult{}, err

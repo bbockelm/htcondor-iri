@@ -59,11 +59,21 @@ export function ActivityTable({
                 <>
                   <code>{r.operation}</code> {r.path && <span className="mono">{r.path}</span>}
                   {r.resource && <span className="muted"> on {r.resource}</span>}
+                  {r.test && (
+                    <span className="state test-mark" title="A test job submitted from the web interface">
+                      test
+                    </span>
+                  )}
                 </>
               ) : (
                 <>
                   {r.name || <span className="muted">(no name)</span>}
                   {r.resource && <span className="muted"> on {r.resource}</span>}
+                  {r.test && (
+                    <span className="state test-mark" title="A test job submitted from the web interface">
+                      test
+                    </span>
+                  )}
                 </>
               )}
             </td>

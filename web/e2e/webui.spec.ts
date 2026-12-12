@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 import {
   alice,
@@ -231,6 +231,91 @@ test.describe('activity', () => {
     }
     // bob's own task is there.
     expect((await page.request.get('/web/api/activity/task/' + bobViewTask)).status()).toBe(200);
+    expect(problems).toEqual([]);
+  });
+});
+
+test.describe('test jobs', () => {
+  /** Submits a preset from the test page and returns the job's id. */
+  async function submitTest(page: Page, preset: string, param?: number, project?: string): Promise<string> {
+    await page.goto('/test-job');
+    await page.locator('#tj-preset').selectOption(preset);
+    if (param !== undefined) await page.locator('#tj-param').fill(String(param));
+    if (project) await page.locator('#tj-project').selectOption(project);
+    await page.locator('#tj-submit').click();
+    const title = page.locator('#tj-job h2 .mono');
+    await expect(title).toBeVisible();
+    return (await title.innerText()).trim();
+  }
+
+  test('a user submits a test job and follows it to its end @fixture', async ({ page }) => {
+    test.skip(!expectActivity, 'the fake compute backend runs in the fixture run');
+    const problems = watch(page);
+    await login(page, alice);
+    await expect(page.locator('header nav')).toContainText('Test a job');
+    await page.goto('/test-job');
+    await expect(page.locator('#tj-project option')).toHaveText(['(none)', 'alice-project', 'no-allocation']);
+    await shot(page, '17-test-job-form');
+    const id = await submitTest(page, 'exit', 3, 'alice-project');
+    // Followed live: queued, running, then failed with the code it exited with.
+    await expect(page.locator('#tj-job .state')).toHaveText('failed', { timeout: 20_000 });
+    await expect(page.locator('#tj-exit')).toHaveText('Exit code 3');
+    await expect(page.locator('#tj-cancel')).toHaveCount(0);
+    await shot(page, '18-test-job-finished');
+    // In the activity, marked as a test job.
+    await page.locator('#tj-activity').click();
+    await expect(page).toHaveURL(base + '/activity/job/' + id);
+    await expect(page.locator('#detail-title')).toContainText('Job ' + id);
+    await page.goto('/activity');
+    const row = page.locator('#jobs-history tr', { hasText: id });
+    await expect(row).toContainText('iri-test-exit');
+    await expect(row.locator('.test-mark')).toHaveText('test');
+    expect(problems).toEqual([]);
+  });
+
+  test("a refused test job shows the API's problem detail @fixture", async ({ page }) => {
+    test.skip(!expectActivity, 'the fake compute backend runs in the fixture run');
+    const problems = watch(page, failedFetch(403, 501));
+    await login(page, alice);
+    await page.goto('/test-job');
+    await page.locator('#tj-project').selectOption('no-allocation');
+    await page.locator('#tj-submit').click();
+    await expect(page.locator('#tj-error')).toHaveText('No allocation: Allocation: project no-allocation has no allocation for this resource.');
+    await expect(page.locator('#tj-job')).toHaveCount(0);
+    await shot(page, '19-test-job-refused');
+    expect(problems).toEqual([]);
+  });
+
+  test("another user can neither see nor cancel a user's test job; a POST without the CSRF token is refused @fixture", async ({ page, browser }) => {
+    test.skip(!expectActivity, 'the fake compute backend runs in the fixture run');
+    const problems = watch(page);
+    await login(page, alice);
+    const id = await submitTest(page, 'sleep', 300);
+    await expect(page.locator('#tj-job .state')).toHaveText('active', { timeout: 20_000 });
+    const res = await page.locator('#tj-resource').inputValue();
+    const status = `/web/api/test-jobs/${res}/${id}`;
+
+    const ctx = await browser.newContext();
+    const bobPage = await ctx.newPage();
+    await login(bobPage, bob);
+    const bcsrf = (await (await bobPage.request.get('/web/api/session')).json()).csrf_token;
+    expect((await bobPage.request.get(status)).status()).toBe(404);
+    expect((await bobPage.request.post(status + '/cancel', { headers: { 'X-CSRF-Token': bcsrf } })).status()).toBe(404);
+    await bobPage.goto('/activity');
+    await expect(bobPage.locator('main')).not.toContainText(id);
+    await ctx.close();
+    expect(((await (await page.request.get(status)).json()).status.state)).toBe('active');
+
+    // Without the CSRF token: refused, and nothing submitted.
+    const before = (await (await page.request.get('/web/api/activity')).json()).rows.length;
+    const r = await page.request.post('/web/api/test-jobs', { data: { resource: res, preset: 'hello' } });
+    expect(r.status()).toBe(403);
+    expect((await page.request.post(status + '/cancel')).status()).toBe(403);
+    expect((await (await page.request.get('/web/api/activity')).json()).rows.length).toBe(before);
+
+    // alice cancels it from the page.
+    await page.locator('#tj-cancel').click();
+    await expect(page.locator('#tj-job .state')).toHaveText('canceled', { timeout: 20_000 });
     expect(problems).toEqual([]);
   });
 });

@@ -21,6 +21,7 @@ export function Nav() {
       <nav>
         {link('/', 'Home')}
         {session && link('/activity', 'My activity')}
+        {session && link('/test-job', 'Test a job')}
         {session?.admin && link('/admin', 'Admin')}
         {link('/docs', 'Documentation')}
         {link('/api-reference', 'API reference')}

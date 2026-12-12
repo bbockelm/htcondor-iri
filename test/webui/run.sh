@@ -120,6 +120,9 @@ IRI_WEB_ADMINS = ops
 CONF
     case $name in
     fixture)
+        # A compute resource for the fixture server's in-memory backend
+        # (test jobs); serve, with no schedd, has none.
+        echo "IRI_COMPUTE_RESOURCES = pool" >>"$dir/condor_config"
         "$tmp/iri-webui-fixtureserver" -config "$dir/condor_config" -fixture "$here/fixture.json" >"$tmp/$name-server.log" 2>&1 &
         EXPECT_ACTIVITY=1
         ;;

@@ -69,6 +69,8 @@ type Row struct {
 	Finished  int64  `json:"finished,omitempty"`  // CompletionDate, else when it left the queue
 	Updated   int64  `json:"updated,omitempty"`   // EnteredCurrentStatus
 	InQueue   bool   `json:"in_queue"`
+	// Test: a test job submitted from the web interface.
+	Test bool `json:"test,omitempty"`
 }
 
 // Failed reports whether the row ended badly or needs attention.
@@ -78,7 +80,7 @@ func (r Row) Failed() bool { return r.State == "failed" || r.State == "held" }
 var rowAttrs = func() []string {
 	set := append(slices.Clone(jobspec.StatusAttrs), tasks.Attrs()...)
 	set = append(set, "JobBatchName", "JobStartDate", jobspec.AttrIriResource, "RoutedFromJobId", tasks.AttrTask,
-		tasks.AttrDeleted, historyOrderAttr, "EnteredCurrentStatus", "CompletionDate")
+		tasks.AttrDeleted, historyOrderAttr, "EnteredCurrentStatus", "CompletionDate", jobspec.AttrIriTestJob)
 	slices.Sort(set)
 	return slices.Compact(set)
 }()
@@ -309,6 +311,7 @@ func (a *activity) row(ad *classad.ClassAd, inQueue bool, now time.Time) (Row, b
 		Updated:   num("EnteredCurrentStatus"),
 		InQueue:   inQueue,
 	}
+	r.Test, _ = ad.EvaluateAttrBool(jobspec.AttrIriTestJob)
 	if !inQueue {
 		r.Finished = cmp.Or(num("CompletionDate"), num("EnteredHistoryTime"))
 	}

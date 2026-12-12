@@ -23,6 +23,7 @@ import (
 // Job attributes htcondor-iri sets on every job it submits.
 const (
 	AttrIriJob         = "IriJob"         // true
+	AttrIriTestJob     = "IriTestJob"     // true on a test job from the web interface
 	AttrIriJobSpec     = "IriJobSpec"     // the JobSpec as JSON, base64
 	AttrIriRequestHash = "IriRequestHash" // RequestHash of the submit
 	AttrIriResource    = "IriResource"    // the compute resource id
@@ -75,6 +76,9 @@ type Options struct {
 	// CustomAttributes maps allowed custom_attributes keys to job
 	// attributes.
 	CustomAttributes map[string]string
+	// TestJob marks the job a test job (AttrIriTestJob): set for the web
+	// interface's test jobs (iri.IsTestJob), never from the JobSpec.
+	TestJob bool
 }
 
 // Submission is a translated JobSpec.
@@ -163,6 +167,9 @@ func Translate(spec api.JobSpec, o Options) (*Submission, error) {
 	sub := &Submission{Exact: t.exact, Notes: t.notes, Hash: RequestHash(o.ResourceID, spec), Request: t.req,
 		Account: t.account, Duration: t.duration, Cpus: t.cpus}
 	t.attr(AttrIriJob, "true")
+	if o.TestJob {
+		t.attr(AttrIriTestJob, "true")
+	}
 	t.strAttr(AttrIriResource, o.ResourceID)
 	t.strAttr(AttrIriJobSpec, EncodeSpec(spec))
 	t.strAttr(AttrIriRequestHash, sub.Hash)

@@ -314,6 +314,9 @@ func (h *handler) authenticate(r *http.Request) (principal.Principal, *Error) {
 		e.Header = http.Header{"WWW-Authenticate": []string{`Bearer`}}
 		return principal.Principal{}, e
 	}
+	if p, ok := inProcessPrincipal(r.Context(), token); ok {
+		return p, nil
+	}
 	var errs []error
 	for _, a := range h.deps.Authenticators {
 		p, err := a.Authenticate(r.Context(), token)

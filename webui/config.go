@@ -45,7 +45,11 @@ func FromConfig(cfg *config.Config, chain *auth.Chain) (Options, error) {
 	}
 	var resources []Resource
 	for _, r := range cfg.Resources() {
-		resources = append(resources, Resource{ID: r.ID, Name: r.Name, Kind: r.Kind})
+		res := Resource{ID: r.ID, Name: r.Name, Kind: r.Kind}
+		// Only an HTCondor-CE's routes may pass multi-node jobs to a batch
+		// system; with IRI_CE_MULTINODE = auto the API decides per job.
+		res.MultiNode = r.Kind == config.KindCompute && cfg.Backend == config.BackendCE && cfg.CE.MultiNode != config.CEMultiNodeNo
+		resources = append(resources, res)
 	}
 	return Options{
 		PublicURL: cfg.PublicURL,

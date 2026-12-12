@@ -37,6 +37,8 @@ export interface Row {
   finished?: number;
   updated?: number;
   in_queue: boolean;
+  /** A test job submitted from the web interface. */
+  test?: boolean;
 }
 
 export interface ActivityResponse {

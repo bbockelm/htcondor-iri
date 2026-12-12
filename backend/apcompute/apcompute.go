@@ -783,6 +783,7 @@ func (b *Backend) translateOptions(ctx context.Context, p principal.Principal, s
 	o.ResourceID = b.o.ResourceID
 	o.User = p.LocalUser
 	o.Accounts = nil
+	o.TestJob = iri.IsTestJob(ctx)
 	if spec.Attributes == nil || spec.Attributes.Account == nil || *spec.Attributes.Account == "" {
 		return o, nil
 	}

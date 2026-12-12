@@ -101,3 +101,42 @@ test("the documentation shows the demo's own URL", async ({ page }) => {
   for (const c of ['iri.example.org', 'Example Facility']) expect(text).not.toContain(c);
   expect(problems).toEqual([]);
 });
+
+test('a test job runs on the demo pool as the user, shows in the activity, and is hers alone', async ({ page, browser }) => {
+  const problems = watch(page);
+  await login(page, user);
+  await settled(page);
+  await page.goto('/test-job');
+  await page.locator('#tj-preset').selectOption('hello');
+  await page.locator('#tj-submit').click();
+  const title = page.locator('#tj-job h2 .mono');
+  await expect(title).toBeVisible();
+  const id = (await title.innerText()).trim();
+  await expect(page.locator('#tj-job .state')).toHaveText('completed', { timeout: 150_000 });
+  await expect(page.locator('#tj-exit')).toHaveText('Exit code 0');
+  await shot(page, 'demo-04-test-job');
+  const res = await page.locator('#tj-resource').inputValue();
+  const status = `/web/api/test-jobs/${res}/${id}`;
+
+  // Without the CSRF token: refused.
+  expect((await page.request.post('/web/api/test-jobs', { data: { resource: res, preset: 'hello' } })).status()).toBe(403);
+
+  // The admin can see it in the admin views but not read or cancel it as herself.
+  const ctx = await browser.newContext();
+  const other = await ctx.newPage();
+  await login(other, admin);
+  await settled(other);
+  const csrf = (await (await other.request.get('/web/api/session')).json()).csrf_token;
+  expect((await other.request.get(status)).status()).toBe(404);
+  expect((await other.request.post(status + '/cancel', { headers: { 'X-CSRF-Token': csrf } })).status()).toBe(404);
+  await ctx.close();
+
+  // In her activity, marked as a test job, once htcondordb has it.
+  await expect(async () => {
+    await settled(page);
+    await page.goto('/activity');
+    const row = page.locator('tr', { hasText: id });
+    await expect(row.locator('.test-mark')).toHaveText('test', { timeout: 1_000 });
+  }).toPass({ intervals: [1_000, 2_000], timeout: 120_000 });
+  expect(problems).toEqual([]);
+});

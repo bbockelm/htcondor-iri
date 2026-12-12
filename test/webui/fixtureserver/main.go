@@ -1,7 +1,8 @@
 // Command iri-webui-fixtureserver serves the web interface and the IRI
 // API exactly as `htcondor-iri serve` builds them from an HTCondor
 // configuration (webui.FromConfig, auth.FromConfig, iri.New), with the
-// htcondordb mirror replaced by a fixture of job ads, so the browser tests
+// htcondordb mirror replaced by a fixture of job ads and the compute
+// backend by an in-memory one (test/webui/fakecompute), so the browser tests
 // see jobs and tasks of several users without a schedd. Like the real
 // mirror it answers every query with ads of every user; the web interface
 // must keep them apart. For tests only.
@@ -32,15 +33,23 @@ import (
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/iri"
 	"github.com/bbockelm/htcondor-iri/principal"
+	"github.com/bbockelm/htcondor-iri/test/webui/fakecompute"
 	"github.com/bbockelm/htcondor-iri/webui"
 )
 
 type fixture map[string][]string
 
+// mirror is the fixture's ads and the fake compute's jobs.
+type mirror struct {
+	fx      fixture
+	compute *fakecompute.Compute
+}
+
 // Query answers with every ad of the table, whatever the constraint.
-func (f fixture) Query(_ context.Context, table, _ string, _ []string, _ int) ([]*classad.ClassAd, error) {
-	out := make([]*classad.ClassAd, 0, len(f[table]))
-	for _, text := range f[table] {
+func (m mirror) Query(_ context.Context, table, _ string, _ []string, _ int) ([]*classad.ClassAd, error) {
+	texts := append(m.compute.Ads(table), m.fx[table]...)
+	out := make([]*classad.ClassAd, 0, len(texts))
+	for _, text := range texts {
 		ad, err := classad.ParseOld(text)
 		if err != nil {
 			return nil, fmt.Errorf("fixture %s: %w", table, err)
@@ -91,7 +100,8 @@ func run(cfgFile, fixFile string) error {
 	if err != nil {
 		return err
 	}
-	o.Mirror = fx
+	compute := fakecompute.New(1000)
+	o.Mirror = mirror{fx: fx, compute: compute}
 	o.Status = st
 	o.Health = func(context.Context) []webui.Check {
 		return []webui.Check{{Name: "schedd", Status: "up"}, {Name: "htcondordb", Status: "up", Detail: "fixture"}}
@@ -106,6 +116,8 @@ func run(cfgFile, fixFile string) error {
 		PublicURL:      cfg.PublicURL,
 		Authenticators: []principal.Authenticator{chain},
 		Status:         st,
+		Compute:        compute,
+		Account:        fakecompute.Account{},
 		Logger:         log,
 	})
 	srv := &http.Server{Addr: cfg.Listen, Handler: web.Mount(api), ReadHeaderTimeout: 10 * time.Second}

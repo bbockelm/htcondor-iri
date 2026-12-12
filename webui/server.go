@@ -75,6 +75,9 @@ type Resource struct {
 	ID   string
 	Name string
 	Kind string // compute, filesystem, service
+	// MultiNode: a compute resource that may run multi-node jobs (an
+	// HTCondor-CE whose routes may pass them).
+	MultiNode bool
 }
 
 // Server is the web interface's handler.
@@ -90,6 +93,9 @@ type Server struct {
 	act      *activity
 	pages    http.Handler
 	mux      *http.ServeMux
+	// api is the API handler Mount was given; test jobs call it.
+	api       http.Handler
+	testLimit testLimiter
 }
 
 // New returns the web interface.
@@ -159,6 +165,10 @@ func New(o Options) (*Server, error) {
 	mux.HandleFunc("GET /web/api/session", s.handleSession)
 	mux.HandleFunc("GET /web/api/activity", s.user(s.handleActivity))
 	mux.HandleFunc("GET /web/api/activity/{kind}/{id}", s.user(s.handleDetail))
+	mux.HandleFunc("GET /web/api/test-jobs/options", s.user(s.handleTestOptions))
+	mux.HandleFunc("POST /web/api/test-jobs", s.user(s.handleTestSubmit))
+	mux.HandleFunc("GET /web/api/test-jobs/{resource}/{job}", s.user(s.handleTestStatus))
+	mux.HandleFunc("POST /web/api/test-jobs/{resource}/{job}/cancel", s.user(s.handleTestCancel))
 	mux.HandleFunc("GET /web/api/admin/overview", s.admin(s.handleAdminOverview))
 	mux.HandleFunc("GET /web/api/admin/activity", s.admin(s.handleAdminActivity))
 	mux.HandleFunc("GET /web/api/docs", s.handleDocIndex)
@@ -181,7 +191,11 @@ func (s *Server) ChownSessions(uid, gid int) error { return s.sessions.chown(uid
 
 // Mount returns a handler that sends the IRI API's paths (/api/ and
 // /openapi.json) to api and every other path to the web interface.
+//
+// The web interface also calls api in-process, as the logged-in user, for
+// test jobs.
 func (s *Server) Mount(api http.Handler) http.Handler {
+	s.api = api
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/openapi.json" || r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
 			api.ServeHTTP(w, r)
