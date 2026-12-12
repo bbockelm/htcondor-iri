@@ -38,11 +38,6 @@ func probeAd(queue, owner string) (*classad.ClassAd, error) {
 func checkCE(ctx context.Context, r *Report, e *Env) {
 	const g = "ce"
 	cfg := e.Config
-	if cfg.Topology == config.TopologyRemote {
-		r.Fail(g, "topology", "run the server on the CE's host (IRI_TOPOLOGY = COLOCATED)",
-			"CE mode runs co-located only: the server cannot check the CE's routes from another host")
-		return
-	}
 	if e.Routes == nil {
 		r.Skip(g, "routes", "no route checker")
 		return
@@ -64,8 +59,11 @@ func checkCE(ctx context.Context, r *Report, e *Env) {
 		m, err := e.Routes.Match(tctx, ad)
 		cancel()
 		if err != nil {
-			r.Fail(g, "router-tool", fmt.Sprintf("run `%s -match-jobs -diagnostic` by hand; IRI_CE_JOB_ROUTER_INFO names the tool", tool),
-				"the route check does not work: %v", err)
+			fix := fmt.Sprintf("run `%s -match-jobs -diagnostic` by hand; IRI_CE_JOB_ROUTER_INFO names the tool", tool)
+			if cfg.Topology == config.TopologyRemote {
+				fix = "off-host the route check is a local-universe job on the CE: START_LOCAL_UNIVERSE must admit it (schedd/local-universe above)"
+			}
+			r.Fail(g, "router-tool", fix, "the route check does not work: %v", err)
 			return
 		}
 		if m.Route == "" {
@@ -94,6 +92,12 @@ func checkCE(ctx context.Context, r *Report, e *Env) {
 		keys = append(keys, t)
 	}
 	sort.Slice(keys, func(i, j int) bool { return keys[i].kind+keys[i].detail < keys[j].kind+keys[j].detail })
+	if cfg.Topology == config.TopologyRemote {
+		if len(keys) > 0 {
+			r.Skip(g, "batch-system", "off-host: the batch system's commands are on the CE's host; `self-test -e2e` runs a job through them")
+		}
+		return
+	}
 	for _, t := range keys {
 		switch t.kind {
 		case "slurm":

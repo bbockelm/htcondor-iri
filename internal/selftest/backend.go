@@ -111,6 +111,21 @@ queue
 `, exe), owner)
 }
 
+// routeCheckAd is the job ad of an off-host CE's route-check job.
+func routeCheckAd(exe, owner string) (*classad.ClassAd, error) {
+	return submitAd(fmt.Sprintf(`universe = local
+executable = %s
+transfer_executable = false
+arguments = ce-route match
+should_transfer_files = YES
+when_to_transfer_output = ON_EXIT
+transfer_input_files = job.ad
+transfer_output_files = route.json
+MY.IriRouteCheck = true
+queue
+`, exe), owner)
+}
+
 // otherLocalAd is a user's own local-universe job.
 func otherLocalAd(owner string) (*classad.ClassAd, error) {
 	return submitAd("universe = local\nexecutable = /bin/sh\narguments = -c id\nqueue\n", owner)
@@ -176,6 +191,10 @@ func checkLocalUniverse(ctx context.Context, r *Report, e *Env) {
 		return
 	}
 	ceFix := "set START_LOCAL_UNIVERSE as docs/operating/ce.md shows, with IRI_TASK_EXECUTABLE's path in it"
+	offCE := cfg.Backend == config.BackendCE && cfg.Topology == config.TopologyRemote
+	if offCE {
+		ceFix = "set START_LOCAL_UNIVERSE as docs/operating/offhost.md shows for a CE, with IRI_TASK_EXECUTABLE's path in it"
+	}
 	if !admitsTask {
 		// Does it admit the server's tasks at another path?
 		for _, p := range []string{"/usr/sbin/htcondor-iri", "/usr/bin/htcondor-iri", "/usr/local/sbin/htcondor-iri"} {
@@ -193,6 +212,18 @@ func checkLocalUniverse(ctx context.Context, r *Report, e *Env) {
 		r.Fail(g, "local-universe", ceFix, "START_LOCAL_UNIVERSE does not admit the server's task jobs (%s fsop <op>): %s", exe, expr)
 		return
 	}
+	if offCE {
+		rc, err := routeCheckAd(exe, cfg.ServiceUser)
+		if err != nil {
+			r.Warn(g, "local-universe", "", "could not build a route-check job ad: %v", err)
+			return
+		}
+		if ok, _ := evalStartLocal(expr, rc); !ok {
+			r.Fail(g, "local-universe", ceFix,
+				"START_LOCAL_UNIVERSE admits task jobs but not route-check jobs (%s ce-route match|route), so every submit fails: %s", exe, expr)
+			return
+		}
+	}
 	other, err := otherLocalAd("someuser")
 	if err != nil {
 		r.Warn(g, "local-universe", "", "could not build a job ad: %v", err)
@@ -201,7 +232,11 @@ func checkLocalUniverse(ctx context.Context, r *Report, e *Env) {
 	admitsOther, _ := evalStartLocal(expr, other)
 	switch {
 	case !admitsOther:
-		r.Pass(g, "local-universe", "START_LOCAL_UNIVERSE admits task jobs (%s fsop <op>) and refuses other local-universe jobs", exe)
+		what := "task jobs (" + exe + " fsop <op>)"
+		if offCE {
+			what = "task and route-check jobs (" + exe + " fsop <op>, ce-route match|route)"
+		}
+		r.Pass(g, "local-universe", "START_LOCAL_UNIVERSE admits %s and refuses other local-universe jobs", what)
 	case cfg.Backend == config.BackendCE:
 		r.Fail(g, "local-universe", ceFix,
 			"START_LOCAL_UNIVERSE admits any local-universe job, so anyone who can submit to the CE runs programs on the CE host: %s", expr)

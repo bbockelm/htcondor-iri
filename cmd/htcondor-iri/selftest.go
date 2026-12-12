@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -19,6 +20,7 @@ import (
 	htcconfig "github.com/htcondor/golang-htcondor/config"
 
 	"github.com/bbockelm/htcondor-iri/backend/cecompute"
+	"github.com/bbockelm/htcondor-iri/backend/tasks"
 	"github.com/bbockelm/htcondor-iri/condor"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/privdrop"
@@ -140,6 +142,14 @@ func setupSelfTestEnv(ctx context.Context, cfg *config.Config, env *selftest.Env
 			env.Schedd = selftest.ConnSchedd{Conn: conn}
 			if conn.Mirror() != nil {
 				env.Mirror = selftest.ConnMirror{Conn: conn}
+			}
+			if cfg.Backend == config.BackendCE && cfg.Topology == config.TopologyRemote {
+				// As serve does off-host: a route-check job on the CE.
+				env.Routes = &cecompute.TaskRouteChecker{
+					Queue:      tasks.NewCondorQueue(conn, slog.Default()),
+					Executable: cfg.Tasks.Executable,
+					Logger:     slog.Default(),
+				}
 			}
 		}
 	}

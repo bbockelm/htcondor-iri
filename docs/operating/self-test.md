@@ -11,7 +11,7 @@ sudo -u htcondor-iri CONDOR_CONFIG=/etc/htcondor-iri/condor_config htcondor-iri 
 htcondor-iri self-test -json                   # one JSON document: results, timeline, summary
 ```
 
-`-config FILE` reads another configuration than `CONDOR_CONFIG`. The self-test changes nothing on the host except with `-e2e`.
+`-config FILE` reads another configuration than `CONDOR_CONFIG`. The self-test changes nothing except with `-e2e`, and off-host in front of a CE, where each route check is a route-check job on the CE, as for every submit.
 
 ## Checks
 
@@ -24,9 +24,9 @@ htcondor-iri self-test -json                   # one JSON document: results, tim
 | `schedd` | `reachable`, `identity` | The schedd does not answer the server's credential at `READ`, or maps it to an account other than `IRI_SERVICE_USER`. |
 | `schedd` | `version` | The schedd's collector ad is not found. On success, its version. |
 | `schedd` | `flush-delay` | `SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY` is not `1` on the schedd. |
-| `schedd` | `local-universe` | `START_LOCAL_UNIVERSE` does not admit task jobs running `IRI_TASK_EXECUTABLE`; on a CE, also when it admits other local-universe jobs. |
+| `schedd` | `local-universe` | `START_LOCAL_UNIVERSE` does not admit task jobs running `IRI_TASK_EXECUTABLE`; off-host in front of a CE, route-check jobs too; on a CE, also when it admits other local-universe jobs. |
 | `htcondordb` | `reachable`, `mirror`, `lag` | htcondordb is not found or refuses the server; it does not mirror this schedd; it is more than 30 seconds behind. |
-| `ce` | `topology`, `router-tool`, `route` | CE mode off-host; `IRI_CE_JOB_ROUTER_INFO` does not run; no route accepts a job for a compute resource's queue. Each resource's route and target are listed. |
+| `ce` | `router-tool`, `route` | The route check does not run (`IRI_CE_JOB_ROUTER_INFO`; off-host, a route-check job on the CE); no route accepts a job for a compute resource's queue. Each resource's route and target are listed. |
 | `slurm` | `sbatch`, `squeue`, `scontrol`, `sacct`, `scancel`, `accounting` | For a route to BLAHP Slurm: a command is missing from `slurm_binpath` in `/etc/blah.config` (or `PATH`) or `--version` fails; `sacct` returns no accounting because Slurm accounting storage is disabled or slurmdbd cannot be reached. |
 | `condor` | `pool-schedd` | For a route to another HTCondor pool: its schedd is not in its collector. |
 | `filesystem` | `<name>` | A root does not exist or is not a directory; `/proc` or a mount point lies beneath it, which `os.Root` does not confine. |
@@ -39,7 +39,7 @@ htcondor-iri self-test -json                   # one JSON document: results, tim
 | `issuer` | `keys`, `jwks` | Off-host: the keystore has no published key for an algorithm in `IRI_ISSUER_ALGORITHM` or `IRI_ISSUER_STANDBY_ALGORITHMS`, or no active signing key; `IRI_ISSUER_URL` does not serve the keystore's keys. |
 | `issuer` | `schedd-trust` | Off-host: the schedd did not accept a token from this issuer. The `schedd` check presents one, so this fails when the schedd cannot fetch the issuer's keys or its `CERTIFICATE_MAPFILE` does not map the issuer; the fix gives the mapfile line. |
 
-Off-host, the filesystem checks are skipped: the roots are on the schedd's host, and `-e2e` reaches them there.
+Off-host, the filesystem and batch-system checks are skipped: the roots and the batch system's commands are on the schedd's host, and `-e2e` reaches them there.
 
 ## End to end
 

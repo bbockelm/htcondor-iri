@@ -114,6 +114,9 @@ func goodSchedd() *fakeSchedd {
 // docStartLocal is the expression docs/operating/ce.md gives.
 const docStartLocal = `TARGET.IriTask =?= true && TARGET.Cmd =?= "/usr/sbin/htcondor-iri" && TARGET.TransferExecutable =?= false && TARGET.Arguments =?= undefined && regexp("^fsop [a-z]+$", TARGET.Args ?: "")`
 
+// offhostStartLocal is the expression docs/operating/offhost.md gives a CE.
+const offhostStartLocal = `TARGET.Cmd =?= "/usr/sbin/htcondor-iri" && TARGET.TransferExecutable =?= false && TARGET.Arguments =?= undefined && ((TARGET.IriTask =?= true && regexp("^fsop [a-z]+$", TARGET.Args ?: "")) || (TARGET.IriRouteCheck =?= true && regexp("^ce-route (match|route)$", TARGET.Args ?: "")))`
+
 type fakeMirror struct {
 	info    dbmirror.Info
 	discErr error
@@ -265,12 +268,18 @@ func TestSchedd(t *testing.T) {
 		{"local: other path", "CE", func(f *fakeSchedd) {
 			f.vals["START_LOCAL_UNIVERSE"] = strings.ReplaceAll(docStartLocal, "/usr/sbin/", "/usr/bin/")
 		}, "local-universe", Fail, "IRI_TASK_EXECUTABLE is /usr/sbin/htcondor-iri"},
+		{"local: off-host CE, co-located expression", "CE-REMOTE", func(*fakeSchedd) {}, "local-universe", Fail, "not route-check jobs"},
+		{"local: off-host CE", "CE-REMOTE", func(f *fakeSchedd) { f.vals["START_LOCAL_UNIVERSE"] = offhostStartLocal }, "local-universe", Pass, "task and route-check jobs"},
 		{"local: does not parse", "AP", func(f *fakeSchedd) { f.vals["START_LOCAL_UNIVERSE"] = "TARGET.(" }, "local-universe", Fail, "does not parse"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			kv := []string{"IRI_BACKEND", c.backend}
-			if c.backend == "CE" {
+			if c.backend == "CE-REMOTE" {
+				kv = []string{"IRI_BACKEND", "CE", "IRI_TOPOLOGY", "REMOTE", "IRI_SCHEDD_NAME", "ce.example.net",
+					"IRI_ISSUER_URL", "https://iri.example.org/issuer", "IRI_ISSUER_AUDIENCE", "ANY"}
+			}
+			if strings.HasPrefix(c.backend, "CE") {
 				kv = append(kv, "IRI_COMPUTE_RESOURCES", "cpu", "IRI_COMPUTE_cpu_QUEUE", "batch")
 			}
 			f := goodSchedd()
@@ -518,13 +527,26 @@ func TestCERoutesAndSlurm(t *testing.T) {
 		want(t, r, "condor", "pool-schedd", Fail, "no such schedd")
 	})
 
-	t.Run("remote", func(t *testing.T) {
+	t.Run("off-host", func(t *testing.T) {
 		e := noHost(load(t, knobs("IRI_BACKEND", "CE", "IRI_TOPOLOGY", "REMOTE", "IRI_SCHEDD_NAME", "ce.example.net",
-			"IRI_ISSUER_URL", "https://iri.example.org/issuer", "IRI_ISSUER_AUDIENCE", "ANY")))
+			"IRI_ISSUER_URL", "https://iri.example.org/issuer", "IRI_ISSUER_AUDIENCE", "ANY",
+			"IRI_COMPUTE_RESOURCES", "ra", "IRI_COMPUTE_ra_QUEUE", "slurm")))
+		e.Routes = fakeRoutes{}
 		e.defaults()
 		r := &Report{}
 		checkCE(ctx, r, &e)
-		want(t, r, "ce", "topology", Fail, "co-located only")
+		want(t, r, "ce", "route", Pass, "BLAHP slurm")
+		want(t, r, "ce", "batch-system", Skip, "on the CE's host")
+		if len(r.Find("slurm", "sacct")) != 0 {
+			t.Errorf("off-host ran this host's Slurm commands:\n%s", text(r))
+		}
+		e.Routes = fakeRoutes{err: errors.New("held: START_LOCAL_UNIVERSE")}
+		r = &Report{}
+		checkCE(ctx, r, &e)
+		res := want(t, r, "ce", "router-tool", Fail, "held")
+		if !strings.Contains(res.Fix, "route check is a local-universe job") {
+			t.Errorf("fix: %q", res.Fix)
+		}
 	})
 }
 
