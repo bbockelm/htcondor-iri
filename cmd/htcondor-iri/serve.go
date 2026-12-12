@@ -62,6 +62,21 @@ func runServe(args []string, _, stderr io.Writer) int {
 		Logger:         log,
 	}
 
+	// Filesystem tasks, as local-universe jobs on the schedd.
+	if len(cfg.Filesystems) > 0 {
+		conn, err := condorConn(cfg, log)
+		if err != nil {
+			log.Error("schedd connection setup failed", "error", err)
+			return 1
+		}
+		if conn != nil {
+			if deps.Tasks, err = buildTasks(cfg, conn, log); err != nil {
+				log.Error("filesystem task setup failed", "error", err)
+				return 1
+			}
+		}
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := serve(ctx, cfg, iri.New(deps), log); err != nil {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -30,7 +31,7 @@ func TestUsage(t *testing.T) {
 }
 
 func TestStubs(t *testing.T) {
-	for _, c := range []string{"fsop", "incident", "event", "issuer"} {
+	for _, c := range []string{"incident", "event", "issuer"} {
 		code, _, errs := runCmd(c, "anything")
 		if code != 2 || !strings.Contains(errs, "not built yet") {
 			t.Errorf("%s: %d %q", c, code, errs)
@@ -65,5 +66,38 @@ func TestConfigCheck(t *testing.T) {
 	}
 	if code, _, _ := runCmd("config"); code != 2 {
 		t.Errorf("config without check: %d", code)
+	}
+}
+
+// TestFsop runs the fsop subcommand as a task job does: request.json in the
+// working directory, result.json written beside it, the exit code per the
+// fsop contract.
+func TestFsop(t *testing.T) {
+	root := t.TempDir()
+	if err := writeFile(filepath.Join(root, "hello.txt"), "hi\n"); err != nil {
+		t.Fatal(err)
+	}
+	work := t.TempDir()
+	t.Chdir(work)
+	req := `{"root":"` + root + `","args":{"path":"` + root + `/hello.txt"}}`
+	if err := writeFile("request.json", req); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := runCmd("fsop", "checksum"); code != 0 {
+		t.Fatalf("fsop checksum: exit %d", code)
+	}
+	res, err := os.ReadFile("result.json")
+	if err != nil || !strings.Contains(string(res), `"algorithm":"SHA-256"`) {
+		t.Errorf("result.json = %s (%v)", res, err)
+	}
+	if err := writeFile("request.json", `{"root":"`+root+`","args":{"path":"/etc/passwd"}}`); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := runCmd("fsop", "checksum"); code != 7 {
+		t.Errorf("escape: exit %d, want 7 (outside root)", code)
+	}
+	res, _ = os.ReadFile("result.json")
+	if !strings.Contains(string(res), `"output":"Error: `) {
+		t.Errorf("escape result.json = %s", res)
 	}
 }

@@ -1,0 +1,325 @@
+package tasks
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"path"
+	"testing/fstest"
+	"time"
+
+	"github.com/PelicanPlatform/classad/classad"
+	htcondor "github.com/htcondor/golang-htcondor"
+	"github.com/htcondor/golang-htcondor/webapi/dbmirror"
+
+	"github.com/bbockelm/htcondor-iri/condor"
+)
+
+// Tables of htcondordb in ScheddSync mode.
+const (
+	tableJobs    = "jobs"
+	tableHistory = "history"
+)
+
+// maxSandbox bounds a task's downloaded spool. fsop's own limits keep
+// result.json far below it.
+const maxSandbox = 64 << 20
+
+// jobAttrs is the projection every read uses.
+var jobAttrs = []string{
+	"ClusterId", "ProcId", "Owner", "JobStatus", "HoldReason", "HoldReasonCode", "LastHoldReason",
+	"RemoveReason", "ExitCode", "ExitBySignal", "ExitSignal",
+	AttrTask, AttrOp, AttrResource, AttrNonce, AttrArgs, AttrResult, AttrDeleted,
+}
+
+// CondorQueue is a Queue on a condor.Conn: schedd operations as the user,
+// reads from the htcondordb mirror when there is one, and from the schedd
+// for a job the mirror has not seen yet.
+type CondorQueue struct {
+	conn *condor.Conn
+	log  *slog.Logger
+}
+
+// NewCondorQueue returns a CondorQueue. log nil means slog.Default().
+func NewCondorQueue(conn *condor.Conn, log *slog.Logger) *CondorQueue {
+	if log == nil {
+		log = slog.Default()
+	}
+	return &CondorQueue{conn: conn, log: log}
+}
+
+var _ Queue = (*CondorQueue)(nil)
+
+func (c *CondorQueue) schedd(ctx context.Context, user string) (context.Context, *htcondor.Schedd, error) {
+	uctx, err := c.conn.AsUser(ctx, user)
+	if err != nil {
+		return nil, nil, err
+	}
+	s, err := c.conn.Schedd(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return uctx, s, nil
+}
+
+// Submit implements Queue with SubmitRemote, spooling the files, then a
+// reschedule so the local-universe job starts without waiting for the
+// schedd's next cycle.
+func (c *CondorQueue) Submit(ctx context.Context, user, submitFile string, files map[string][]byte) (int, error) {
+	uctx, s, err := c.schedd(ctx, user)
+	if err != nil {
+		return 0, err
+	}
+	cluster, procAds, err := s.SubmitRemote(uctx, submitFile)
+	if err != nil {
+		return 0, fmt.Errorf("submit: %w", err)
+	}
+	mfs := fstest.MapFS{}
+	for name, data := range files {
+		mfs[name] = &fstest.MapFile{Data: data, Mode: 0o644}
+	}
+	if err := s.SpoolJobFilesFromFS(uctx, procAds, mfs); err != nil {
+		if _, rerr := s.RemoveJobsByID(uctx, []string{fmt.Sprintf("%d.0", cluster)}, "task input could not be spooled"); rerr != nil {
+			c.log.WarnContext(ctx, "task job left held after a failed spool", "job", fmt.Sprintf("%d.0", cluster), "error", rerr)
+		}
+		return 0, fmt.Errorf("spooling the input of %d.0: %w", cluster, err)
+	}
+	if err := s.RescheduleWithOptions(uctx, &htcondor.RescheduleOptions{Force: true}); err != nil {
+		c.log.WarnContext(ctx, "reschedule after a task submit failed; the task starts on the schedd's next cycle", "error", err)
+	}
+	return cluster, nil
+}
+
+// Find implements Queue.
+func (c *CondorQueue) Find(ctx context.Context, user string, cluster, proc int, nonce string) (*Job, error) {
+	cons := fmt.Sprintf(`ClusterId == %d && ProcId == %d && %s == %q`, cluster, proc, AttrNonce, nonce)
+	var mirrorErr error
+	if m := c.conn.Mirror(); m != nil {
+		for _, table := range []string{tableJobs, tableHistory} {
+			ads, err := mirrorQuery(ctx, m, table, cons, jobAttrs, 1)
+			if err != nil {
+				mirrorErr = err
+				break
+			}
+			if len(ads) > 0 {
+				return jobOf(ads[0], table == tableJobs), nil
+			}
+		}
+	}
+	// Not in the mirror yet (a task submitted moments ago), or no mirror.
+	uctx, s, err := c.schedd(ctx, user)
+	if err != nil {
+		return nil, err
+	}
+	ads, _, err := s.QueryWithOptions(uctx, cons, &htcondor.QueryOptions{Projection: jobAttrs, Limit: 1})
+	if err != nil {
+		return nil, fmt.Errorf("schedd query: %w", errors.Join(err, mirrorErr))
+	}
+	if len(ads) > 0 {
+		return jobOf(ads[0], true), nil
+	}
+	if c.conn.Mirror() == nil {
+		hist, err := s.QueryHistoryWithOptions(uctx, cons, &htcondor.HistoryQueryOptions{Projection: jobAttrs, Limit: 1, Backwards: true})
+		if err != nil {
+			return nil, fmt.Errorf("schedd history: %w", err)
+		}
+		if len(hist) > 0 {
+			return jobOf(hist[0], false), nil
+		}
+		return nil, nil
+	}
+	if mirrorErr != nil {
+		return nil, fmt.Errorf("htcondordb: %w", mirrorErr)
+	}
+	return nil, nil
+}
+
+// List implements Queue.
+func (c *CondorQueue) List(ctx context.Context, user string, since time.Time, limit int) ([]Job, error) {
+	cons := fmt.Sprintf(`Owner == %q && %s == true && %s =!= true`, user, AttrTask, AttrDeleted)
+	hcons := fmt.Sprintf(`%s && QDate > %d`, cons, since.Unix())
+	var queue, hist []*classad.ClassAd
+	if m := c.conn.Mirror(); m != nil {
+		var err error
+		if queue, err = mirrorQuery(ctx, m, tableJobs, cons, jobAttrs, limit); err != nil {
+			return nil, fmt.Errorf("htcondordb: %w", err)
+		}
+		if hist, err = mirrorQuery(ctx, m, tableHistory, hcons, jobAttrs, limit); err != nil {
+			return nil, fmt.Errorf("htcondordb: %w", err)
+		}
+	} else {
+		uctx, s, err := c.schedd(ctx, user)
+		if err != nil {
+			return nil, err
+		}
+		if queue, _, err = s.QueryWithOptions(uctx, cons, &htcondor.QueryOptions{Projection: jobAttrs, Limit: limit}); err != nil {
+			return nil, fmt.Errorf("schedd query: %w", err)
+		}
+		if hist, err = s.QueryHistoryWithOptions(uctx, hcons, &htcondor.HistoryQueryOptions{Projection: jobAttrs, Limit: limit, Backwards: true}); err != nil {
+			return nil, fmt.Errorf("schedd history: %w", err)
+		}
+	}
+	seen := map[[2]int]bool{}
+	var out []Job
+	add := func(ads []*classad.ClassAd, inQueue bool) {
+		for _, ad := range ads {
+			j := jobOf(ad, inQueue)
+			k := [2]int{j.Cluster, j.Proc}
+			if seen[k] || len(out) >= limit {
+				continue
+			}
+			seen[k] = true
+			out = append(out, *j)
+		}
+	}
+	add(queue, true)
+	add(hist, false)
+	return out, nil
+}
+
+// Fetch implements Queue: the job's spool over cedar (TRANSFER_DATA).
+func (c *CondorQueue) Fetch(ctx context.Context, user string, cluster, proc int, name string) ([]byte, error) {
+	uctx, s, err := c.schedd(ctx, user)
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	jobs := -1
+	cons := fmt.Sprintf(`ClusterId == %d && ProcId == %d && Owner == %q`, cluster, proc, user)
+	errc := s.ReceiveJobSandboxWithOptions(uctx, cons, &buf, htcondor.SandboxOptions{
+		OnJobCount: func(n int) error {
+			jobs = n
+			if n == 0 {
+				return ErrGone
+			}
+			return nil
+		},
+		OnPreamble: func(size int64, known bool) error {
+			if known && size > maxSandbox {
+				return fmt.Errorf("sandbox of %d bytes is larger than %d", size, maxSandbox)
+			}
+			return nil
+		},
+	})
+	if err := <-errc; err != nil {
+		if errors.Is(err, ErrGone) {
+			return nil, ErrGone
+		}
+		return nil, fmt.Errorf("receiving the sandbox of %d.%d: %w", cluster, proc, err)
+	}
+	if jobs != 1 {
+		return nil, fmt.Errorf("sandbox constraint matched %d jobs", jobs)
+	}
+	tr := tar.NewReader(&buf)
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return nil, ErrNoFile
+		}
+		if err != nil {
+			return nil, fmt.Errorf("reading the sandbox of %d.%d: %w", cluster, proc, err)
+		}
+		if path.Base(h.Name) == name && h.Typeflag == tar.TypeReg {
+			return io.ReadAll(io.LimitReader(tr, maxSandbox))
+		}
+	}
+}
+
+// Edit implements Queue.
+func (c *CondorQueue) Edit(ctx context.Context, user string, cluster, proc int, attrs map[string]string) error {
+	uctx, s, err := c.schedd(ctx, user)
+	if err != nil {
+		return err
+	}
+	if err := s.EditJob(uctx, cluster, proc, attrs, nil); err != nil {
+		if c.gone(uctx, s, cluster, proc) {
+			return ErrGone
+		}
+		return err
+	}
+	return nil
+}
+
+// Remove implements Queue. A job already removed or completed is not an
+// error.
+func (c *CondorQueue) Remove(ctx context.Context, user string, cluster, proc int, reason string) error {
+	uctx, s, err := c.schedd(ctx, user)
+	if err != nil {
+		return err
+	}
+	res, err := s.RemoveJobsByID(uctx, []string{fmt.Sprintf("%d.%d", cluster, proc)}, reason)
+	if err != nil {
+		return err
+	}
+	switch {
+	case res.Success > 0, res.AlreadyDone > 0, res.BadStatus > 0:
+		return nil
+	case res.NotFound > 0:
+		return ErrGone
+	case res.PermissionDenied > 0:
+		return fmt.Errorf("the schedd refused to remove %d.%d: permission denied", cluster, proc)
+	}
+	return fmt.Errorf("the schedd did not remove %d.%d (%+v)", cluster, proc, *res)
+}
+
+// gone reports whether the job is certainly not in the queue.
+func (c *CondorQueue) gone(ctx context.Context, s *htcondor.Schedd, cluster, proc int) bool {
+	ads, _, err := s.QueryWithOptions(ctx, fmt.Sprintf("ClusterId == %d && ProcId == %d", cluster, proc),
+		&htcondor.QueryOptions{Projection: []string{"ClusterId"}, Limit: 1})
+	return err == nil && len(ads) == 0
+}
+
+// mirrorQuery reads rows of one htcondordb table. Both tables answer
+// QueryRawProject with rows in old ClassAd syntax.
+func mirrorQuery(ctx context.Context, loc *dbmirror.Locator, table, constraint string, attrs []string, limit int) ([]*classad.ClassAd, error) {
+	dbc, release, _, err := loc.Client(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	rows, err := dbc.QueryRawProject(ctx, table, constraint, attrs, limit)
+	if err != nil {
+		return nil, err
+	}
+	ads := make([]*classad.ClassAd, 0, len(rows))
+	for _, r := range rows {
+		ad, err := classad.ParseOld(r)
+		if err != nil {
+			return nil, fmt.Errorf("parsing a %s row: %w", table, err)
+		}
+		ads = append(ads, ad)
+	}
+	return ads, nil
+}
+
+// jobOf reads a Job from an ad.
+func jobOf(ad *classad.ClassAd, inQueue bool) *Job {
+	str := func(a string) string { v, _ := ad.EvaluateAttrString(a); return v }
+	num := func(a string) int { v, _ := ad.EvaluateAttrInt(a); return int(v) }
+	flag := func(a string) bool { v, ok := ad.EvaluateAttrBool(a); return ok && v }
+	return &Job{
+		Cluster:        num("ClusterId"),
+		Proc:           num("ProcId"),
+		Owner:          str("Owner"),
+		Status:         num("JobStatus"),
+		HoldReason:     str("HoldReason"),
+		HoldCode:       num("HoldReasonCode"),
+		LastHoldReason: str("LastHoldReason"),
+		RemoveReason:   str("RemoveReason"),
+		ExitCode:       num("ExitCode"),
+		ExitBySignal:   flag("ExitBySignal"),
+		ExitSignal:     num("ExitSignal"),
+		Task:           flag(AttrTask),
+		Op:             str(AttrOp),
+		Resource:       str(AttrResource),
+		Nonce:          str(AttrNonce),
+		Args:           str(AttrArgs),
+		Result:         str(AttrResult),
+		Deleted:        flag(AttrDeleted),
+		InQueue:        inQueue,
+	}
+}

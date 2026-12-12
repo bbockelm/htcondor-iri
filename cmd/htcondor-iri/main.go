@@ -8,6 +8,8 @@ import (
 	"os"
 	"sort"
 	"strings"
+
+	"github.com/bbockelm/htcondor-iri/fsop"
 )
 
 // version is set at build time (-ldflags -X main.version=...).
@@ -20,13 +22,13 @@ type command struct {
 	run     func(args []string, stdout, stderr io.Writer) int
 }
 
-// commands lists the subcommands. fsop, incident, event and issuer are
+// commands lists the subcommands. incident, event and issuer are
 // placeholders until their packages exist.
 var commands = map[string]command{
 	"serve":    {"run the HTTP service", runServe},
 	"config":   {"configuration tools (config check)", runConfig},
 	"version":  {"print the version", runVersion},
-	"fsop":     {"run one filesystem operation (used by task jobs)", notBuilt("fsop")},
+	"fsop":     {"run one filesystem operation (used by task jobs)", runFsop},
 	"incident": {"open, update, resolve or list incidents", notBuilt("incident")},
 	"event":    {"add or list events", notBuilt("event")},
 	"issuer":   {"list or rotate the SciTokens issuer keys (off-host)", notBuilt("issuer")},
@@ -69,6 +71,12 @@ func usage(w io.Writer) {
 func runVersion(_ []string, stdout, _ io.Writer) int {
 	fmt.Fprintf(stdout, "htcondor-iri %s\n", version)
 	return 0
+}
+
+// runFsop runs one filesystem operation in the working directory of a
+// task job (fsop.Command).
+func runFsop(args []string, _, _ io.Writer) int {
+	return fsop.Command(args)
 }
 
 func notBuilt(name string) func([]string, io.Writer, io.Writer) int {

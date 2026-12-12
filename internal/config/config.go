@@ -149,6 +149,9 @@ type Config struct {
 
 	StateDir string // IRI_STATE_DIR, default /var/lib/htcondor-iri
 
+	// Tasks configures filesystem task jobs (IRI_TASK_*).
+	Tasks Tasks
+
 	// Warnings are problems that do not stop the server.
 	Warnings []string
 
@@ -346,6 +349,8 @@ func FromParams(p Params) (*Config, error) {
 	if !filepath.IsAbs(c.StateDir) {
 		r.errf("IRI_STATE_DIR", "%q is not an absolute path", c.StateDir)
 	}
+
+	c.Tasks = r.tasks()
 
 	if len(r.errs) > 0 {
 		return nil, &Error{Problems: r.errs}
