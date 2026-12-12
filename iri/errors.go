@@ -23,6 +23,9 @@ type Error struct {
 	InvalidParams []InvalidParam
 	// Header holds extra response headers, e.g. Retry-After.
 	Header http.Header
+	// Problem, when set, is the problem type's slug (the last segment of
+	// "type") instead of the status's.
+	Problem string
 	// Err is the underlying cause; logged, never shown.
 	Err error
 }
@@ -142,6 +145,9 @@ func (h *handler) writeProblem(w http.ResponseWriter, r *http.Request, e *Error)
 	}
 	base := h.origin(r)
 	slug := problemTypes[e.Status]
+	if e.Problem != "" {
+		slug = e.Problem
+	}
 	if slug == "" {
 		slug = "generic-error"
 	}

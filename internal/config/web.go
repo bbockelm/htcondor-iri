@@ -17,8 +17,9 @@ type Web struct {
 	// beside the API. Off, every path outside the API answers as before.
 	Enable bool
 	// Provider (IRI_WEB_PROVIDER) names the IRI_AUTH_PROVIDERS entry, of
-	// type oidc, that browsers log in through. Its issuer, keys, CA file
-	// and mapfile are the ones bearer tokens use.
+	// type oidc or htcondor_api, that browsers log in through. An oidc
+	// provider's issuer, keys, CA file and mapfile are the ones bearer
+	// tokens use.
 	Provider string
 	// ClientID (IRI_WEB_CLIENT_ID) is the OAuth2 client registered with
 	// the provider's issuer for this server; ID tokens are accepted only
@@ -27,7 +28,8 @@ type Web struct {
 	// ClientSecretFile (IRI_WEB_CLIENT_SECRET_FILE) holds the client's
 	// secret. Empty: a public client (PKCE alone).
 	ClientSecretFile string
-	// Scopes (IRI_WEB_SCOPES, default openid) are requested at login.
+	// Scopes (IRI_WEB_SCOPES) are requested at login: default openid, or
+	// htcondor:identity with an htcondor_api provider.
 	Scopes []string
 	// SessionLifetime (IRI_WEB_SESSION_LIFETIME, seconds, default 28800)
 	// is how long a login lasts.
@@ -35,6 +37,16 @@ type Web struct {
 	// ActivityWindow (IRI_WEB_ACTIVITY_WINDOW, seconds, default 1209600)
 	// is how far back the activity pages read history.
 	ActivityWindow time.Duration
+}
+
+// HTCondorAPIIdentityScope is IRI_WEB_SCOPES' default with an
+// htcondor_api web provider.
+const HTCondorAPIIdentityScope = "htcondor:identity"
+
+// LinkRedirectURL is the browser-link callback registered with an
+// external issuer's link client.
+func (w Web) LinkRedirectURL(publicURL string) string {
+	return strings.TrimRight(publicURL, "/") + "/link/callback"
 }
 
 // RedirectURL is the login callback registered with the issuer.
@@ -55,8 +67,9 @@ func (r *reader) web(c *Config) Web {
 	if !w.Enable {
 		return w
 	}
+	var webType AuthType
 	if w.Provider == "" {
-		r.errf("IRI_WEB_PROVIDER", "is required with IRI_WEB_ENABLE (an oidc entry of IRI_AUTH_PROVIDERS)")
+		r.errf("IRI_WEB_PROVIDER", "is required with IRI_WEB_ENABLE (an oidc or htcondor_api entry of IRI_AUTH_PROVIDERS)")
 	} else {
 		var found *AuthProvider
 		for i := range c.AuthProviders {
@@ -67,13 +80,15 @@ func (r *reader) web(c *Config) Web {
 		switch {
 		case found == nil:
 			r.errf("IRI_WEB_PROVIDER", "%q is not an entry of IRI_AUTH_PROVIDERS", w.Provider)
+		case found.Type == AuthHTCondorAPI:
+			w.Provider, webType = found.Name, AuthHTCondorAPI
 		case found.Type != AuthOIDC:
-			r.errf("IRI_WEB_PROVIDER", "%q is of type %s; browser login needs an oidc provider", w.Provider, found.Type)
+			r.errf("IRI_WEB_PROVIDER", "%q is of type %s; browser login needs an oidc or htcondor_api provider", w.Provider, found.Type)
 		case r.str(found.Knob("JWKS_URL"), "") != "" && r.str(found.Knob("DISCOVERY_URL"), "") == "":
 			r.errf("IRI_WEB_PROVIDER", "%q has %s and no %s: browser login needs the discovery document's authorization and token endpoints",
 				w.Provider, found.Knob("JWKS_URL"), found.Knob("DISCOVERY_URL"))
 		default:
-			w.Provider = found.Name
+			w.Provider, webType = found.Name, AuthOIDC
 		}
 	}
 	r.required("IRI_WEB_CLIENT_ID", w.ClientID)
@@ -84,7 +99,13 @@ func (r *reader) web(c *Config) Web {
 	for _, s := range w.Scopes {
 		hasOpenID = hasOpenID || s == "openid"
 	}
-	if !hasOpenID {
+	scopesSet := r.str("IRI_WEB_SCOPES", "") != ""
+	switch {
+	case webType == AuthHTCondorAPI && !scopesSet:
+		// htcondor-api's identity scope: a token that answers whoami and
+		// nothing else.
+		w.Scopes = []string{HTCondorAPIIdentityScope}
+	case webType == AuthOIDC && !hasOpenID:
 		r.errf("IRI_WEB_SCOPES", "must include openid")
 	}
 	switch u, err := url.Parse(c.PublicURL); {

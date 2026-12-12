@@ -35,6 +35,9 @@ type Discovery struct {
 	// The endpoints of the authorization code flow, for browser login.
 	AuthorizationEndpoint string `json:"authorization_endpoint"`
 	TokenEndpoint         string `json:"token_endpoint"`
+	// SubjectTypes are the subject identifier types the issuer gives
+	// (public, pairwise).
+	SubjectTypes []string `json:"subject_types_supported"`
 }
 
 // KeySourceConfig configures a KeySource. Either JWKSURL or DiscoveryURL

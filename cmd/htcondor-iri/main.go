@@ -39,6 +39,7 @@ var commands = map[string]command{
 	"self-test":  {"check the deployment, optionally end to end (-e2e)", runSelfTest},
 	"test-token": {"mint a token the running server accepts, for testing", runTestToken},
 	"web":        {"the web interface: sessions revoke -user NAME", runWeb},
+	"identity":   {"identity links: list, link, unlink", runIdentity},
 }
 
 func main() {

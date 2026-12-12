@@ -314,6 +314,21 @@ func (h *hub) subscribe(user string, all bool, lastID string) (*subscriber, []ev
 	return s, missed
 }
 
+// closeUser ends every stream of user.
+func (h *hub) closeUser(user string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := 0
+	for s := range h.subs {
+		if s.user == user {
+			s.close()
+			delete(h.subs, s)
+			n++
+		}
+	}
+	return n
+}
+
 func (h *hub) unsubscribe(s *subscriber) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -388,6 +403,14 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, sess *sess
 				return
 			}
 			if s.remapCheck(r.Context(), sess, false) == mappingEnded {
+				return
+			}
+			// A suspended account, or one whose standing cannot be
+			// confirmed, ends its stream.
+			if ref := s.o.Guard.Check(r.Context(), sess.p.LocalUser); ref != nil {
+				if ref.Status == http.StatusForbidden {
+					s.sessions.end(sess)
+				}
 				return
 			}
 			if send(": heartbeat\n\n") != nil {

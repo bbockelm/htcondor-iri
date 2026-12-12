@@ -2,7 +2,15 @@
 // authenticators and the API handlers.
 package principal
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+// ErrUnavailable marks a refusal because the caller's mapping could not
+// be read (the identity links' store is unreachable): the API answers it
+// with 503, not 401.
+var ErrUnavailable = errors.New("the caller's account mapping cannot be read now")
 
 // Principal is a caller whose bearer token has been verified and mapped to
 // a local account.

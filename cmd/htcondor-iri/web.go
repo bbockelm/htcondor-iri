@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -63,7 +64,7 @@ func prepareWebSessions(cfg *config.Config, id privdrop.Identity) error {
 
 // buildWeb returns the web interface, or nil when IRI_WEB_ENABLE is off.
 // secret is the client secret webSecret read at start.
-func buildWeb(cfg *config.Config, chain *auth.Chain, conn *conditionalConn, st iri.Status, secret string, hours webui.Hours, log *slog.Logger) (*webui.Server, error) {
+func buildWeb(cfg *config.Config, chain *auth.Chain, conn *conditionalConn, st iri.Status, secret string, hours webui.Hours, ip *identityParts, log *slog.Logger) (*webui.Server, error) {
 	if !cfg.Web.Enable {
 		return nil, nil
 	}
@@ -104,6 +105,13 @@ func buildWeb(cfg *config.Config, chain *auth.Chain, conn *conditionalConn, st i
 		o.Hours = hours
 	}
 	o.CoresPerNode = cfg.AccountCoresPerNode
+	if ip != nil {
+		o.Guard = ip.guard
+		o.Linking.Linker = ip.linker
+		secrets := ip.linkSecrets
+		o.Linking.Providers = func() []webui.LinkProvider { return linkProviders(chain, secrets) }
+		checkLinkProviders(linkProviders(chain, secrets), log)
+	}
 	if err := checkLoginEndpoints(o.Login, log); err != nil {
 		return nil, err
 	}
@@ -114,7 +122,7 @@ func buildWeb(cfg *config.Config, chain *auth.Chain, conn *conditionalConn, st i
 	if webui.DistFS() == nil {
 		log.Warn("IRI_WEB_ENABLE: this binary carries no web pages (build it with make build); only login and /web/api are served")
 	}
-	log.Info("web interface", "provider", cfg.Web.Provider, "client_id", cfg.Web.ClientID, "admins", cfg.Admins)
+	log.Info("web interface", "provider", cfg.Web.Provider, "client_id", cfg.Web.ClientID, "admins", cfg.Admins, "scopes", o.Login.Scopes)
 	return s, nil
 }
 
@@ -151,6 +159,12 @@ func webKeyOf(cfg *config.Config) webKey {
 func checkLoginEndpoints(l webui.Login, log *slog.Logger) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	if l.Site != nil {
+		if _, err := l.Site.Metadata(ctx); err != nil {
+			log.Warn("web interface: htcondor-api's authorization server metadata cannot be read now", "provider", l.ProviderName, "url", l.Site.MetadataURL(), "error", err)
+		}
+		return nil
+	}
 	url := l.Provider.DiscoveryURL()
 	d, err := fetchDiscovery(ctx, l.Provider.HTTPClient(), url)
 	if err != nil {
@@ -161,6 +175,27 @@ func checkLoginEndpoints(l webui.Login, log *slog.Logger) error {
 		return fmt.Errorf("IRI_WEB_PROVIDER: the discovery document of %s (%s) names no authorization_endpoint or token_endpoint", l.ProviderName, url)
 	}
 	return nil
+}
+
+// checkLinkProviders reads each browser-link provider's discovery
+// document once at start: an issuer that gives only pairwise subjects
+// cannot prove the subject its tokens carry, and is logged as an error
+// (its browser links are refused).
+func checkLinkProviders(ps []webui.LinkProvider, log *slog.Logger) {
+	for _, p := range ps {
+		if p.Settings.ClientID == "" || !p.Prover.HasDiscovery() {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		d, err := p.Prover.Discovery(ctx)
+		cancel()
+		switch {
+		case err != nil:
+			log.Warn("identity links: the provider's discovery document cannot be read now", "provider", p.Settings.Provider, "error", err)
+		case len(d.SubjectTypes) > 0 && !slices.Contains(d.SubjectTypes, "public"):
+			log.Error("identity links: the provider's issuer gives only pairwise subjects; its browser links are refused", "provider", p.Settings.Provider)
+		}
+	}
 }
 
 func fetchDiscovery(ctx context.Context, client *http.Client, url string) (jwtauth.Discovery, error) {

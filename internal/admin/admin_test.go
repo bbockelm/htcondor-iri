@@ -14,6 +14,7 @@ import (
 	"github.com/htcondor/golang-htcondor/audit"
 
 	"github.com/bbockelm/htcondor-iri/api"
+	"github.com/bbockelm/htcondor-iri/identity"
 	"github.com/bbockelm/htcondor-iri/iri"
 	"github.com/bbockelm/htcondor-iri/store"
 )
@@ -65,7 +66,11 @@ func (j *journal) last(t *testing.T) audit.AppEvent {
 	return evs[len(evs)-1]
 }
 
+// testIssuer is the issuer of the provider that takes links.
+const testIssuer = "https://cilogon.example.org"
+
 type fixture struct {
+	links   *identity.Store
 	db      *store.Memory
 	st      *store.Store
 	svc     *Service
@@ -88,13 +93,21 @@ func newFixture(t *testing.T, db *store.Memory) *fixture {
 func newFixtureOn(t *testing.T, db store.DB) *fixture {
 	t.Helper()
 	f := &fixture{st: store.New(db), clk: &clock{t: t0}, j: &journal{}}
+	f.links = identity.NewStore(store.NewMemory(), -1, f.clk.now)
+	linker := identity.NewLinker(identity.LinkerOptions{
+		Store:   f.links,
+		Enabled: func(p string) (string, bool) { return testIssuer, p == "cilogon" },
+		Record:  f.j.record,
+		Now:     f.clk.now,
+	})
 	svc, err := New(Options{
-		Store:     f.st,
-		Resources: []Resource{{ID: poolID, Name: "pool", Kind: "compute"}, {ID: homeID, Name: "home", Kind: "filesystem"}},
-		Record:    f.j.record,
-		OnChange:  func() { f.changes++ },
-		Now:       f.clk.now,
-		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Identities: &Identities{Linker: linker, Providers: func() map[string]string { return map[string]string{"cilogon": testIssuer} }},
+		Store:      f.st,
+		Resources:  []Resource{{ID: poolID, Name: "pool", Kind: "compute"}, {ID: homeID, Name: "home", Kind: "filesystem"}},
+		Record:     f.j.record,
+		OnChange:   func() { f.changes++ },
+		Now:        f.clk.now,
+		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -534,7 +547,7 @@ func TestRegistry(t *testing.T) {
 		}
 		seen[o.Name], seen[o.ID] = true, true
 	}
-	if len(Operations) != 7 {
+	if len(Operations) != 9 {
 		t.Errorf("%d operations", len(Operations))
 	}
 }

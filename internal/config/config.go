@@ -47,6 +47,9 @@ type AuthType string
 const (
 	AuthAmscKeycard AuthType = "amsc_keycard"
 	AuthOIDC        AuthType = "oidc"
+	// AuthHTCondorAPI logs browsers in through htcondor-api; it
+	// authenticates no bearer token.
+	AuthHTCondorAPI AuthType = "htcondor_api"
 )
 
 // Account sources.
@@ -130,6 +133,10 @@ type AuthProvider struct {
 	Issuer     string   // IRI_AUTH_<name>_ISSUER (required)
 	Mapfile    string   // IRI_AUTH_<name>_MAPFILE (oidc: this or MappingURL)
 	MappingURL string   // IRI_AUTH_<name>_MAPPING_URL
+	// Links (IRI_AUTH_<name>_LINKS, default false) maps the provider's
+	// tokens through the identities users linked, and lets users link
+	// identities of its issuer.
+	Links bool
 }
 
 // Knob returns the name of the provider's knob with the given suffix,
@@ -279,6 +286,14 @@ type Config struct {
 	Admins []string
 	// Metrics configures the Prometheus metrics (IRI_METRICS_*).
 	Metrics Metrics
+	// Links configures identity linking (IRI_LINK_*).
+	Links Links
+	// Directory is the account directory and the suspension check
+	// (IRI_ACCOUNT_DIRECTORY*).
+	Directory Directory
+	// SCIM serves the identities extension to provisioning clients
+	// (IRI_SCIM_*).
+	SCIM SCIM
 
 	// Warnings are problems that do not stop the server.
 	Warnings []string
@@ -436,26 +451,42 @@ func FromParams(p Params) (*Config, error) {
 		ap.Issuer = r.str(ap.Knob("ISSUER"), "")
 		ap.Mapfile = r.str(ap.Knob("MAPFILE"), "")
 		ap.MappingURL = r.str(ap.Knob("MAPPING_URL"), "")
-		if ap.Type == AuthAmscKeycard || ap.Type == AuthOIDC {
+		ap.Links = r.boolean(ap.Knob("LINKS"), false)
+		if ap.Type == AuthAmscKeycard || ap.Type == AuthOIDC || ap.Type == AuthHTCondorAPI {
 			r.required(ap.Knob("ISSUER"), ap.Issuer)
 			if ap.Issuer != "" {
 				r.httpURL(ap.Knob("ISSUER"), ap.Issuer)
 			}
+		}
+		if ap.Type == AuthAmscKeycard || ap.Type == AuthOIDC {
 			r.required(ap.Knob("AUDIENCE"), ap.Audience)
 		}
 		switch ap.Type {
 		case AuthAmscKeycard:
-			if ap.ProjectMap == "" && ap.MappingURL == "" {
-				r.errf(ap.Knob("PROJECT_MAP"), "is required unless %s is set", ap.Knob("MAPPING_URL"))
+			if ap.ProjectMap == "" && ap.MappingURL == "" && !ap.Links {
+				r.errf(ap.Knob("PROJECT_MAP"), "is required unless %s or %s is set", ap.Knob("MAPPING_URL"), ap.Knob("LINKS"))
 			}
 		case AuthOIDC:
-			if ap.Mapfile == "" && ap.MappingURL == "" {
-				r.errf(ap.Knob("MAPFILE"), "is required unless %s is set", ap.Knob("MAPPING_URL"))
+			if ap.Mapfile == "" && ap.MappingURL == "" && !ap.Links {
+				r.errf(ap.Knob("MAPFILE"), "is required unless %s or %s is set", ap.Knob("MAPPING_URL"), ap.Knob("LINKS"))
+			}
+		case AuthHTCondorAPI:
+			// A login provider: it maps no bearer token.
+			for _, k := range []string{"AUDIENCE", "MAPFILE", "MAPPING_URL", "PROJECT_MAP", "LINKS"} {
+				if v, _ := r.raw(ap.Knob(k)); v != "" {
+					r.errf(ap.Knob(k), "is not used by an htcondor_api provider, which logs browsers in and maps no bearer token")
+				}
+			}
+			if v := r.str(ap.Knob("WHOAMI_URL"), ""); v != "" {
+				r.httpURL(ap.Knob("WHOAMI_URL"), v)
 			}
 		case "":
-			r.errf(ap.Knob("TYPE"), "is required (amsc_keycard or oidc)")
+			r.errf(ap.Knob("TYPE"), "is required (amsc_keycard, oidc or htcondor_api)")
 		default:
-			r.errf(ap.Knob("TYPE"), "must be amsc_keycard or oidc, not %q", ap.Type)
+			r.errf(ap.Knob("TYPE"), "must be amsc_keycard, oidc or htcondor_api, not %q", ap.Type)
+		}
+		if ap.Links {
+			r.linkKnobs(ap)
 		}
 		c.AuthProviders = append(c.AuthProviders, ap)
 	}
@@ -543,6 +574,9 @@ func FromParams(p Params) (*Config, error) {
 	c.Issuer = readIssuer(&r, c)
 	c.Web = r.web(c)
 	c.Admins = r.admins(c)
+	c.Links = r.links()
+	c.Directory = r.directory(c)
+	c.SCIM = r.scim()
 	c.Metrics = r.metrics()
 	r.readIDs(c)
 

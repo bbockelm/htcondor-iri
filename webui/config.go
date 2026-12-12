@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/bbockelm/htcondor-iri/auth"
+	"github.com/bbockelm/htcondor-iri/auth/htcapi"
 	"github.com/bbockelm/htcondor-iri/auth/oidc"
 	"github.com/bbockelm/htcondor-iri/docs"
 	"github.com/bbockelm/htcondor-iri/internal/config"
@@ -29,9 +30,14 @@ func FromConfig(cfg *config.Config, chain *auth.Chain) (Options, error) {
 	if !ok {
 		return Options{}, fmt.Errorf("IRI_WEB_PROVIDER: no provider %q", w.Provider)
 	}
-	op, ok := p.(*oidc.Authenticator)
-	if !ok {
-		return Options{}, fmt.Errorf("IRI_WEB_PROVIDER: provider %q is not of type oidc", w.Provider)
+	var login Login
+	switch v := p.(type) {
+	case *oidc.Authenticator:
+		login.Provider = v
+	case *htcapi.Provider:
+		login.Site = v
+	default:
+		return Options{}, fmt.Errorf("IRI_WEB_PROVIDER: provider %q is not of type oidc or htcondor_api", w.Provider)
 	}
 	var secret string
 	if w.ClientSecretFile != "" {
@@ -48,12 +54,18 @@ func FromConfig(cfg *config.Config, chain *auth.Chain) (Options, error) {
 		PublicURL: cfg.PublicURL,
 		Facility:  cfg.Facility.Name,
 		Login: Login{
-			Provider:     op,
+			Provider:     login.Provider,
+			Site:         login.Site,
 			ProviderName: w.Provider,
 			ClientID:     w.ClientID,
 			ClientSecret: secret,
 			Scopes:       w.Scopes,
 			RedirectURL:  w.RedirectURL(cfg.PublicURL),
+		},
+		Reserved: chain.Reserved(),
+		Linking: Linking{
+			SessionMaxAge: cfg.Links.SessionMaxAge,
+			RedirectURL:   w.LinkRedirectURL(cfg.PublicURL),
 		},
 		Admins:          cfg.Admins,
 		SessionLifetime: w.SessionLifetime,
@@ -110,7 +122,7 @@ const SessionFileName = "web-sessions.json"
 func DocsValues(cfg *config.Config) map[docs.Key]string {
 	v := map[docs.Key]string{
 		docs.KeyPublicURL:    cfg.PublicURL,
-		docs.KeyScheddHost:   scheddHost(cfg),
+		docs.KeyScheddHost:   ScheddHost(cfg),
 		docs.KeyFacilityName: cfg.Facility.Name,
 	}
 	if cfg.Topology == config.TopologyRemote {
@@ -119,9 +131,9 @@ func DocsValues(cfg *config.Config) map[docs.Key]string {
 	return v
 }
 
-// scheddHost is the host of the schedd the server fronts: the host part
+// ScheddHost is the host of the schedd the server fronts: the host part
 // of IRI_SCHEDD_NAME or IRI_SCHEDD_ADDRESS, else (co-located) this host.
-func scheddHost(cfg *config.Config) string {
+func ScheddHost(cfg *config.Config) string {
 	if n := cfg.ScheddName; n != "" {
 		return n[strings.LastIndexByte(n, '@')+1:]
 	}

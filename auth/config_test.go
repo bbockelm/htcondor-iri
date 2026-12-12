@@ -222,10 +222,10 @@ func TestConfigErrors(t *testing.T) {
 		{"bad type", func(m map[string]string) { m["IRI_AUTH_amsc_TYPE"] = "saml" }, "unknown type"},
 		{"no issuer", func(m map[string]string) { delete(m, "IRI_AUTH_cilogon_ISSUER") }, "IRI_AUTH_cilogon_ISSUER is required"},
 		{"no audience", func(m map[string]string) { delete(m, "IRI_AUTH_amsc_AUDIENCE") }, "IRI_AUTH_amsc_AUDIENCE is required"},
-		{"no project map", func(m map[string]string) { delete(m, "IRI_AUTH_amsc_PROJECT_MAP") }, "IRI_AUTH_amsc_PROJECT_MAP or IRI_AUTH_amsc_MAPPING_URL is required"},
+		{"no project map", func(m map[string]string) { delete(m, "IRI_AUTH_amsc_PROJECT_MAP") }, "IRI_AUTH_amsc_PROJECT_MAP, IRI_AUTH_amsc_MAPPING_URL or IRI_AUTH_amsc_LINKS is required"},
 		{"keycard mapping knob without URL", func(m map[string]string) { m["IRI_AUTH_amsc_MAPPING_CLAIMS"] = "email" }, "IRI_AUTH_amsc_MAPPING_CLAIMS is set but IRI_AUTH_amsc_MAPPING_URL is not"},
 		{"keycard http mapping URL", func(m map[string]string) { m["IRI_AUTH_amsc_MAPPING_URL"] = "http://map.example.com/" }, "must be an https URL"},
-		{"no mapfile", func(m map[string]string) { delete(m, "IRI_AUTH_cilogon_MAPFILE") }, "IRI_AUTH_cilogon_MAPFILE or IRI_AUTH_cilogon_MAPPING_URL is required"},
+		{"no mapfile", func(m map[string]string) { delete(m, "IRI_AUTH_cilogon_MAPFILE") }, "IRI_AUTH_cilogon_MAPFILE, IRI_AUTH_cilogon_MAPPING_URL or IRI_AUTH_cilogon_LINKS is required"},
 		{"mapping knob without URL", func(m map[string]string) { m["IRI_AUTH_cilogon_MAPPING_TOKEN_FILE"] = "/etc/t" }, "IRI_AUTH_cilogon_MAPPING_TOKEN_FILE is set but IRI_AUTH_cilogon_MAPPING_URL is not"},
 		{"http mapping URL", func(m map[string]string) { m["IRI_AUTH_cilogon_MAPPING_URL"] = "http://map.example.com/" }, "must be an https URL"},
 		{"bad mapping timeout", func(m map[string]string) {

@@ -32,6 +32,7 @@ import (
 	"github.com/bbockelm/htcondor-iri/internal/metrics"
 	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 	"github.com/bbockelm/htcondor-iri/internal/safefs"
+	"github.com/bbockelm/htcondor-iri/internal/scimserver"
 	"github.com/bbockelm/htcondor-iri/internal/websessions"
 	"github.com/bbockelm/htcondor-iri/iri"
 	"github.com/bbockelm/htcondor-iri/principal"
@@ -68,6 +69,10 @@ type server struct {
 	// mode's periodic read.
 	admin atomic.Pointer[admin.Service]
 
+	// id is the identity links and the account directory's check; nil
+	// in tests that build handlers alone.
+	id *identityParts
+
 	scheddProbe atomic.Pointer[status.Probe]
 }
 
@@ -84,6 +89,12 @@ func runDaemon(ctx context.Context, d *daemon.Daemon, cfg *config.Config, rp *ro
 	s.lim.attach(rp.conn)
 	rp.m.SetLimits(s.lim.in, s.lim.schedd, s.lim.db)
 	s.persist = newPersister(cfg, rp.conn, rp.m, log)
+	id, err := buildIdentity(cfg, rp.conn, s.chain.Load, rec.Record, s.suspensionHooks().OnChange(), log)
+	if err != nil {
+		return fmt.Errorf("identity links and account directory: %w", err)
+	}
+	id.linkSecrets = rp.linkSecrets
+	s.id = id
 	h, b, err := s.build(cfg, backends{})
 	if err != nil {
 		return err
@@ -118,6 +129,12 @@ func runDaemon(ctx context.Context, d *daemon.Daemon, cfg *config.Config, rp *ro
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if c := s.id.guard.Checker; c != nil {
+		// The first answer, waited for a few seconds, before anything is
+		// served.
+		c.Start(ctx)
+		log.Info("account directory", "directory", c.Backend().Name(), "cache_ttl", c.TTL())
+	}
 	if err := d.Logger().StartMaintenance(ctx); err != nil {
 		log.Warn("log maintenance not started", "error", err)
 	}
@@ -250,7 +267,11 @@ func (s *server) build(cfg *config.Config, prev backends) (http.Handler, backend
 			return v, ok
 		}
 		var err error
-		if chain, err = buildChain(lookup, s.log); err != nil {
+		var opts []auth.Option
+		if s.id != nil {
+			opts = append(opts, auth.WithLinks(s.id.links))
+		}
+		if chain, err = buildChain(lookup, s.log, opts...); err != nil {
 			return nil, prev, fmt.Errorf("authentication setup: %w", err)
 		}
 	}
@@ -278,7 +299,7 @@ func (s *server) build(cfg *config.Config, prev backends) (http.Handler, backend
 	// mode the running ones know.
 	sp := prev.status
 	if prev.cfg == nil || !reflect.DeepEqual(statusKeyOf(prev.cfg), statusKeyOf(cfg)) {
-		sp = buildStatus(cfg, s.rp.conn, s.rec.Record, s.log, prev.status)
+		sp = buildStatus(cfg, s.rp.conn, s.rec.Record, s.log, prev.status, s.id.adminIdentities(s.chain.Load))
 	}
 	next.status = sp
 	st := iri.Status(sp.status)
@@ -287,7 +308,7 @@ func (s *server) build(cfg *config.Config, prev backends) (http.Handler, backend
 	// over.
 	next.webKey = webKeyOf(cfg)
 	if prev.web == nil || prev.chain != chain || prev.status.status != sp.status || !reflect.DeepEqual(prev.webKey, next.webKey) {
-		if next.web, err = buildWeb(cfg, chain, s.rp.conn, st, s.rp.webSecret, s.persist, s.log); err != nil {
+		if next.web, err = buildWeb(cfg, chain, s.rp.conn, st, s.rp.webSecret, s.persist, s.id, s.log); err != nil {
 			return nil, prev, fmt.Errorf("web interface setup: %w", err)
 		}
 	} else {
@@ -320,6 +341,7 @@ func (s *server) build(cfg *config.Config, prev backends) (http.Handler, backend
 			s.rp.m.Auth(refusedProvider(err), metrics.AuthRefused, iriaudit.RefusalReason(err))
 			s.rec.AuthRefusedFunc(ctx, err)
 		},
+		AccountCheck: s.accountCheck(),
 		AuthAccepted: func(_ context.Context, p principal.Principal) {
 			provider := p.Provider
 			if p.Session != "" {
@@ -336,6 +358,16 @@ func (s *server) build(cfg *config.Config, prev backends) (http.Handler, backend
 	}
 	if s.rp.iss != nil {
 		h = s.rp.iss.Mount(h)
+	}
+	if cfg.SCIM.Enable && s.id != nil {
+		sc, err := scimserver.New(scimserver.Options{
+			Linker: s.id.linker, Providers: s.id.adminIdentities(s.chain.Load).Providers,
+			ClientsFile: cfg.SCIM.ClientsFile, PublicURL: cfg.PublicURL, Logger: s.httpLog,
+		})
+		if err != nil {
+			return nil, prev, fmt.Errorf("SCIM identities: %w", err)
+		}
+		h = sc.Mount(h)
 	}
 	h = metricsRoute(h, s.rp.m.Protected(s.metricsAccess(cfg, apiAuths)))
 	if s.lim != nil {
@@ -449,6 +481,23 @@ var restartOnly = []struct {
 	{"IRI_RATE_LIMIT_*", func(c *config.Config) any { return c.Limits }, func(d, s *config.Config) { d.Limits = s.Limits }},
 	{"IRI_ISSUER_*", issuerSettings, func(d, s *config.Config) { d.Issuer = s.Issuer }},
 	{"IRI_METRICS_*", func(c *config.Config) any { return c.Metrics }, func(d, s *config.Config) { d.Metrics = s.Metrics }},
+	{"IRI_ACCOUNT_DIRECTORY*", func(c *config.Config) any { return c.Directory }, func(d, s *config.Config) { d.Directory = s.Directory }},
+	{"IRI_LINK_CACHE_TTL", func(c *config.Config) any { return c.Links.CacheTTL }, func(d, s *config.Config) { d.Links.CacheTTL = s.Links.CacheTTL }},
+}
+
+// accountCheck is the API's per-request account check, nil when the
+// directory is not checked.
+func (s *server) accountCheck() func(context.Context, principal.Principal) *iri.Error {
+	if s.id == nil || !s.id.guard.Enabled() {
+		return nil
+	}
+	g := s.id.guard
+	return func(ctx context.Context, p principal.Principal) *iri.Error {
+		if ref := g.Check(ctx, p.LocalUser); ref != nil {
+			return ref.Problem()
+		}
+		return nil
+	}
 }
 
 // tlsSettings are the knobs the TLS key pair comes from, as configured:

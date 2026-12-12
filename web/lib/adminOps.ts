@@ -21,7 +21,12 @@ export const adminOps = {
   addEvent: { name: 'event.add', method: 'POST', path: '/api/v2/x-htcondor/admin/events' },
   setResourceStatus: { name: 'resource-status.set', method: 'PUT', path: '/api/v2/x-htcondor/admin/resources/{resource_id}/status' },
   clearResourceStatus: { name: 'resource-status.clear', method: 'DELETE', path: '/api/v2/x-htcondor/admin/resources/{resource_id}/status' },
+  linkIdentity: { name: 'identity.link', method: 'POST', path: '/api/v2/x-htcondor/admin/identities' },
+  unlinkIdentity: { name: 'identity.unlink', method: 'DELETE', path: '/api/v2/x-htcondor/admin/identities/{link_id}' },
 } as const satisfies Record<string, AdminOp>;
+
+/** The administrators' list of identity links (?user=&issuer=). */
+export const identitiesPath = '/api/v2/x-htcondor/admin/identities';
 
 /** The public read of the mode and the resource status overrides. */
 export const servicePath = '/api/v2/x-htcondor/service';

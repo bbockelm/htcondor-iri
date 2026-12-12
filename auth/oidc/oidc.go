@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -70,8 +71,14 @@ type Config struct {
 	// MapfileMethod is the method column to look up (default SCITOKENS).
 	MapfileMethod string
 	// Callout is the mapping service, asked when the mapfile has no
-	// match. At least one of Mapfile and Callout is required.
+	// match. At least one of Mapfile, Links and Callout is required.
 	Callout *mapcallout.Client
+	// Links, when set, maps identities users linked to their accounts:
+	// looked up after the mapfile and before the mapping service.
+	Links jwtauth.Links
+	// CheckAccount, when set, refuses an account a link or the mapping
+	// service names (not a plain name, or a reserved account).
+	CheckAccount func(user string) error
 
 	HTTPClient *http.Client
 	Logger     *slog.Logger
@@ -96,8 +103,8 @@ func New(cfg Config) (*Authenticator, error) {
 	if len(cfg.Audiences) == 0 {
 		return nil, errors.New("oidc: at least one audience is required")
 	}
-	if cfg.Mapfile == "" && cfg.Callout == nil {
-		return nil, errors.New("oidc: a mapfile or a mapping URL is required")
+	if cfg.Mapfile == "" && cfg.Callout == nil && cfg.Links == nil {
+		return nil, errors.New("oidc: a mapfile, a mapping URL or links are required")
 	}
 	if cfg.MapfileMethod == "" {
 		cfg.MapfileMethod = DefaultMapfileMethod
@@ -312,8 +319,8 @@ func (a *Authenticator) mapUser(ctx context.Context, claims jwtauth.Claims, sub 
 			return user, nil
 		}
 	}
-	if a.cfg.Callout != nil {
-		user, ok, err := a.cfg.Callout.Map(ctx, claims.Issuer, sub, claims.Raw)
+	if a.cfg.Links != nil {
+		user, ok, err := jwtauth.LinkedUser(ctx, a.cfg.Links, claims.Issuer, sub, a.cfg.CheckAccount)
 		if err != nil {
 			return "", fmt.Errorf("oidc: %w", err)
 		}
@@ -321,5 +328,57 @@ func (a *Authenticator) mapUser(ctx context.Context, claims jwtauth.Claims, sub 
 			return user, nil
 		}
 	}
+	if a.cfg.Callout != nil {
+		user, ok, err := a.cfg.Callout.Map(ctx, claims.Issuer, sub, claims.Raw)
+		if err != nil {
+			return "", fmt.Errorf("oidc: %w", err)
+		}
+		if ok {
+			if a.cfg.CheckAccount != nil {
+				if err := a.cfg.CheckAccount(user); err != nil {
+					return "", fmt.Errorf("%w: the mapping service named %w", ErrUnmapped, err)
+				}
+			}
+			return user, nil
+		}
+	}
 	return "", fmt.Errorf("%w: %s,%s", ErrUnmapped, claims.Issuer, sub)
 }
+
+// VerifyProof verifies a token offered as proof of an identity, to link
+// it: exactly as a bearer token (signature, issuer, lifetime), with
+// audiences as the accepted aud values, and not signed by a temporary
+// key. It maps nothing.
+func (a *Authenticator) VerifyProof(ctx context.Context, raw string, audiences []string) (jwtauth.Claims, error) {
+	v, err := a.ProofVerifier(audiences)
+	if err != nil {
+		return jwtauth.Claims{}, err
+	}
+	claims, err := v.Verify(ctx, raw)
+	if err != nil {
+		return claims, err
+	}
+	if claims.TemporaryKey != "" {
+		return claims, fmt.Errorf("%w: signed by test key %s", ErrTestKeyLogin, claims.TemporaryKey)
+	}
+	if sub, _ := claims.String("sub"); sub == "" {
+		return claims, ErrMissingSubject
+	}
+	return claims, nil
+}
+
+// ProofVerifier returns a verifier over the provider's keys and
+// algorithms that accepts audiences.
+func (a *Authenticator) ProofVerifier(audiences []string) (*jwtauth.Verifier, error) {
+	return jwtauth.New(jwtauth.Config{
+		Issuer:     a.cfg.Issuer,
+		Audiences:  audiences,
+		Algorithms: a.cfg.Algorithms,
+		Leeway:     a.cfg.Leeway,
+		Keys:       a.keys,
+		Now:        a.cfg.Now,
+	})
+}
+
+// Audiences are the provider's accepted aud values.
+func (a *Authenticator) Audiences() []string { return slices.Clone(a.cfg.Audiences) }

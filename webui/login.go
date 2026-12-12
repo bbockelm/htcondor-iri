@@ -17,16 +17,28 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bbockelm/htcondor-iri/auth/htcapi"
 	"github.com/bbockelm/htcondor-iri/auth/oidc"
+	"github.com/bbockelm/htcondor-iri/identity"
+	"github.com/bbockelm/htcondor-iri/principal"
 )
 
-// Login configures browser login: the OpenID Connect authorization code
-// flow with PKCE (S256) against one oidc provider. The identity in the ID
-// token is mapped to a local account by the provider's own mapfile, as a
-// bearer token from that issuer would be.
+// Login configures browser login, the authorization code flow with PKCE
+// (S256), through one of:
+//
+//   - an oidc provider: the identity in the ID token is mapped to a local
+//     account by the provider's own mapfile, links and mapping service,
+//     as a bearer token from that issuer would be;
+//   - an htcondor_api provider (Site): the code is redeemed for an access
+//     token, htcondor-api's whoami names the site account, and the token
+//     is revoked.
 type Login struct {
-	// Provider is the IRI_AUTH_PROVIDERS entry browsers log in through.
+	// Provider is the oidc IRI_AUTH_PROVIDERS entry browsers log in
+	// through; nil with Site.
 	Provider *oidc.Authenticator
+	// Site is the htcondor_api provider browsers log in through; nil
+	// with Provider.
+	Site *htcapi.Provider
 	// ProviderName is its configured name (reported as Principal.Provider).
 	ProviderName string
 	// ClientID and ClientSecret identify this server to the issuer. With
@@ -58,7 +70,8 @@ const (
 	errLoginDenied      = "denied"      // the issuer refused or the user declined
 	errLoginUnmapped    = "unmapped"    // the identity maps to no local account
 	errLoginFailed      = "failed"      // the code exchange or the ID token failed
-	errLoginUnavailable = "unavailable" // the issuer cannot be reached
+	errLoginUnavailable = "unavailable" // the issuer, or the account directory, cannot be reached
+	errLoginSuspended   = "suspended"   // the account is suspended
 )
 
 // pending is a login sent to the issuer and not yet back. It travels in
@@ -101,6 +114,30 @@ func (s *sealer) seal(p pending) string {
 	return base64.RawURLEncoding.EncodeToString(out)
 }
 
+// sealJSON returns v sealed as a cookie value, bound to the cookie's
+// name.
+func (s *sealer) sealJSON(name string, v any) string {
+	plain, _ := json.Marshal(v)
+	nonce := make([]byte, s.aead.NonceSize())
+	_, _ = rand.Read(nonce)
+	out := s.aead.Seal(nonce, nonce, plain, []byte(name))
+	return base64.RawURLEncoding.EncodeToString(out)
+}
+
+// openJSON reads a value sealJSON sealed under name into v.
+func (s *sealer) openJSON(name, value string, v any) bool {
+	raw, err := base64.RawURLEncoding.DecodeString(value)
+	ns := s.aead.NonceSize()
+	if err != nil || len(raw) < ns+s.aead.Overhead() {
+		return false
+	}
+	plain, err := s.aead.Open(nil, raw[:ns], raw[ns:], []byte(name))
+	if err != nil {
+		return false
+	}
+	return json.Unmarshal(plain, v) == nil
+}
+
 // open returns the pending login a cookie value holds, if it was sealed
 // by this process and has not expired.
 func (s *sealer) open(v string, now time.Time) (pending, bool) {
@@ -120,49 +157,96 @@ func (s *sealer) open(v string, now time.Time) (pending, bool) {
 	return p, true
 }
 
-// handleLogin starts a login: it records a state, nonce and PKCE verifier,
-// binds the state to this browser with a short-lived cookie, and sends
-// the browser to the issuer.
-func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	disc, err := s.o.Login.Provider.Discovery(r.Context())
-	if err != nil || disc.AuthorizationEndpoint == "" || disc.TokenEndpoint == "" {
-		s.log.WarnContext(r.Context(), "web login: the issuer's discovery document is unavailable or has no code flow endpoints", "error", err)
-		s.loginError(w, r, errLoginUnavailable)
-		return
+// endpoints are the login provider's authorization and token endpoints.
+func (s *Server) endpoints(ctx context.Context) (authz, token string, err error) {
+	if site := s.o.Login.Site; site != nil {
+		m, err := site.Metadata(ctx)
+		return m.AuthorizationEndpoint, m.TokenEndpoint, err
 	}
-	authz, err := url.Parse(disc.AuthorizationEndpoint)
+	disc, err := s.o.Login.Provider.Discovery(ctx)
+	if err == nil && (disc.AuthorizationEndpoint == "" || disc.TokenEndpoint == "") {
+		err = errors.New("the discovery document has no code flow endpoints")
+	}
+	return disc.AuthorizationEndpoint, disc.TokenEndpoint, err
+}
+
+// loginClient is the HTTP client the login provider is reached with.
+func (s *Server) loginClient() *http.Client {
+	var c *http.Client
+	if site := s.o.Login.Site; site != nil {
+		c = site.HTTPClient()
+	} else {
+		c = s.o.Login.Provider.HTTPClient()
+	}
+	if c == nil {
+		c = http.DefaultClient
+	}
+	return c
+}
+
+// authorizeURL is endpoint with the authorization request's parameters.
+func authorizeURL(endpoint, clientID, redirect string, scopes []string, state, nonce, verifier string, extra url.Values) (string, error) {
+	authz, err := url.Parse(endpoint)
 	if err != nil || (authz.Scheme != "https" && authz.Scheme != "http") {
-		s.log.WarnContext(r.Context(), "web login: bad authorization_endpoint", "endpoint", disc.AuthorizationEndpoint)
+		return "", fmt.Errorf("bad authorization_endpoint %q", endpoint)
+	}
+	sum := sha256.Sum256([]byte(verifier))
+	q := authz.Query()
+	q.Set("response_type", "code")
+	q.Set("client_id", clientID)
+	q.Set("redirect_uri", redirect)
+	q.Set("scope", strings.Join(scopes, " "))
+	q.Set("state", state)
+	if nonce != "" {
+		q.Set("nonce", nonce)
+	}
+	q.Set("code_challenge", base64.RawURLEncoding.EncodeToString(sum[:]))
+	q.Set("code_challenge_method", "S256")
+	for k, vs := range extra {
+		q[k] = vs
+	}
+	authz.RawQuery = q.Encode()
+	return authz.String(), nil
+}
+
+// handleLogin starts a login: it records a state, a PKCE verifier and,
+// for an OpenID provider, a nonce, binds the state to this browser with a
+// short-lived cookie, and sends the browser to the issuer.
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	authzEndpoint, _, err := s.endpoints(r.Context())
+	if err != nil {
+		s.log.WarnContext(r.Context(), "web login: the issuer's endpoints are unavailable", "error", err)
 		s.loginError(w, r, errLoginUnavailable)
 		return
 	}
-	state, nonce, verifier := randomToken(), randomToken(), randomToken()
+	state, verifier := randomToken(), randomToken()
+	nonce := ""
+	if s.o.Login.Site == nil {
+		// htcondor-api issues no ID token, so it has no nonce to carry.
+		nonce = randomToken()
+	}
+	target, err := authorizeURL(authzEndpoint, s.o.Login.ClientID, s.o.Login.RedirectURL, s.o.Login.Scopes, state, nonce, verifier, nil)
+	if err != nil {
+		s.log.WarnContext(r.Context(), "web login: "+err.Error())
+		s.loginError(w, r, errLoginUnavailable)
+		return
+	}
 	p := pending{
 		State: state, Nonce: nonce, Verifier: verifier,
 		Next:    localPath(r.URL.Query().Get("next")),
 		Expires: s.now().Add(pendingLifetime).Unix(),
 	}
 	setCookie(w, loginCookie, s.sealer.seal(p), pendingLifetime)
-	sum := sha256.Sum256([]byte(verifier))
-	q := authz.Query()
-	q.Set("response_type", "code")
-	q.Set("client_id", s.o.Login.ClientID)
-	q.Set("redirect_uri", s.o.Login.RedirectURL)
-	q.Set("scope", strings.Join(s.o.Login.Scopes, " "))
-	q.Set("state", state)
-	q.Set("nonce", nonce)
-	q.Set("code_challenge", base64.RawURLEncoding.EncodeToString(sum[:]))
-	q.Set("code_challenge_method", "S256")
-	authz.RawQuery = q.Encode()
 	w.Header().Set("Cache-Control", "no-store")
-	http.Redirect(w, r, authz.String(), http.StatusFound)
+	http.Redirect(w, r, target, http.StatusFound)
 }
 
 // handleCallback finishes a login: the state must be the one this
 // browser's login cookie carries and must name a login in progress; the
-// code is exchanged with the PKCE verifier; the ID token must verify with
-// this client as its audience and carry the login's nonce, and its
-// identity must map to a local account. Only then is a session created.
+// code is exchanged with the PKCE verifier; the login must name a local
+// account (the ID token verified and mapped, or htcondor-api's whoami),
+// one that is not reserved and is active in the account directory. Only
+// then is a session created.
 func (s *Server) handleCallback(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	state := q.Get("state")
@@ -187,25 +271,61 @@ func (s *Server) handleCallback(w http.ResponseWriter, r *http.Request) {
 		s.loginError(w, r, errLoginFailed)
 		return
 	}
-	idToken, err := s.exchange(r.Context(), code, p.Verifier)
+	_, tokenEndpoint, err := s.endpoints(r.Context())
+	if err != nil {
+		s.log.WarnContext(r.Context(), "web login: the issuer's endpoints are unavailable", "error", err)
+		s.loginError(w, r, errLoginUnavailable)
+		return
+	}
+	tr, err := exchange(r.Context(), s.loginClient(), tokenEndpoint, s.o.Login.ClientID, s.o.Login.ClientSecret, s.o.Login.RedirectURL, code, p.Verifier)
 	if err != nil {
 		s.log.WarnContext(r.Context(), "web login: code exchange failed", "error", err)
 		s.loginError(w, r, errLoginFailed)
 		return
 	}
-	pr, mapClaims, err := s.idTokens.VerifyLogin(r.Context(), idToken, p.Nonce)
-	if err != nil {
-		if errors.Is(err, oidc.ErrUnmapped) {
-			// The identity is in err; an administrator adds it to the mapfile.
-			s.log.InfoContext(r.Context(), "web login: identity not mapped", "error", err)
-			s.loginError(w, r, errLoginUnmapped)
+	var pr principal.Principal
+	var mapClaims map[string]any
+	if s.o.Login.Site != nil {
+		var code string
+		pr, code = s.siteLogin(r.Context(), tr.AccessToken)
+		if code != "" {
+			s.loginError(w, r, code)
 			return
 		}
-		s.log.WarnContext(r.Context(), "web login: ID token refused", "error", err)
-		s.loginError(w, r, errLoginFailed)
+	} else {
+		if tr.IDToken == "" {
+			s.log.WarnContext(r.Context(), "web login: the token endpoint returned no id_token")
+			s.loginError(w, r, errLoginFailed)
+			return
+		}
+		pr, mapClaims, err = s.idTokens.VerifyLogin(r.Context(), tr.IDToken, p.Nonce)
+		if err != nil {
+			if errors.Is(err, oidc.ErrUnmapped) {
+				// The identity is in err; an administrator adds it to the mapfile.
+				s.log.InfoContext(r.Context(), "web login: identity not mapped", "error", err)
+				s.loginError(w, r, errLoginUnmapped)
+				return
+			}
+			if errors.Is(err, principal.ErrUnavailable) {
+				s.log.WarnContext(r.Context(), "web login: the identity's mapping cannot be read", "error", err)
+				s.loginError(w, r, errLoginUnavailable)
+				return
+			}
+			s.log.WarnContext(r.Context(), "web login: ID token refused", "error", err)
+			s.loginError(w, r, errLoginFailed)
+			return
+		}
+		pr.Provider = s.o.Login.ProviderName
+	}
+	if ref := s.o.Guard.Check(r.Context(), pr.LocalUser); ref != nil {
+		s.log.InfoContext(r.Context(), "web login refused", "user", pr.LocalUser, "reason", ref.Code, "detail", ref.Detail)
+		if ref.Code == "suspended" {
+			s.loginError(w, r, errLoginSuspended)
+		} else {
+			s.loginError(w, r, errLoginUnavailable)
+		}
 		return
 	}
-	pr.Provider = s.o.Login.ProviderName
 	id, _ := s.sessions.create(pr, mapClaims)
 	setCookie(w, sessionCookie, id, s.o.SessionLifetime)
 	s.log.InfoContext(r.Context(), "web login", "user", pr.LocalUser, "provider", pr.Provider, "admin", s.isAdmin(pr.LocalUser))
@@ -214,58 +334,96 @@ func (s *Server) handleCallback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, p.Next, http.StatusFound)
 }
 
-// exchange redeems code at the token endpoint and returns the ID token.
-func (s *Server) exchange(ctx context.Context, code, verifier string) (string, error) {
-	disc, err := s.o.Login.Provider.Discovery(ctx)
-	if err != nil {
-		return "", err
+// revokeTimeout bounds the revocation of an htcondor-api login token.
+const revokeTimeout = 5 * time.Second
+
+// siteLogin asks htcondor-api who the access token's user is, revokes the
+// token, and checks the account name. It returns the session's principal,
+// or a login error code.
+func (s *Server) siteLogin(ctx context.Context, accessToken string) (principal.Principal, string) {
+	site := s.o.Login.Site
+	if accessToken == "" {
+		s.log.WarnContext(ctx, "web login: the token endpoint returned no access_token")
+		return principal.Principal{}, errLoginFailed
 	}
+	user, err := site.Whoami(ctx, accessToken)
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
+	if rerr := site.Revoke(rctx, accessToken, s.o.Login.ClientID, s.o.Login.ClientSecret); rerr != nil {
+		s.log.WarnContext(ctx, "web login: the htcondor-api login token could not be revoked", "error", rerr)
+	}
+	cancel()
+	switch {
+	case errors.Is(err, htcapi.ErrNotAuthenticated), errors.Is(err, htcapi.ErrForeignDomain):
+		s.log.InfoContext(ctx, "web login: htcondor-api names no account of this AP", "error", err)
+		return principal.Principal{}, errLoginUnmapped
+	case err != nil:
+		s.log.WarnContext(ctx, "web login: htcondor-api's whoami failed", "error", err)
+		return principal.Principal{}, errLoginUnavailable
+	}
+	if err := s.reserved().CheckAccount(user); err != nil {
+		s.log.InfoContext(ctx, "web login refused: the account may not log in", "user", user, "reason", err)
+		return principal.Principal{}, errLoginUnmapped
+	}
+	return principal.Principal{LocalUser: user, Provider: s.o.Login.ProviderName, Issuer: site.Issuer(), Subject: user}, ""
+}
+
+// reserved are the accounts no login may name.
+func (s *Server) reserved() identity.Reserved {
+	if s.o.Reserved != nil {
+		return s.o.Reserved
+	}
+	return identity.Reserved{"root": true, "condor": true}
+}
+
+// tokenResponse is a token endpoint's answer.
+type tokenResponse struct {
+	IDToken     string `json:"id_token"`
+	AccessToken string `json:"access_token"`
+	Error       string `json:"error"`
+}
+
+// exchange redeems code at the token endpoint. A refresh token in the
+// answer is not kept.
+func exchange(ctx context.Context, client *http.Client, endpoint, clientID, secret, redirect, code, verifier string) (tokenResponse, error) {
 	form := url.Values{
 		"grant_type":    {"authorization_code"},
 		"code":          {code},
-		"redirect_uri":  {s.o.Login.RedirectURL},
+		"redirect_uri":  {redirect},
 		"code_verifier": {verifier},
 	}
-	if s.o.Login.ClientSecret == "" {
-		form.Set("client_id", s.o.Login.ClientID)
+	if secret == "" {
+		form.Set("client_id", clientID)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, disc.TokenEndpoint, strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", err
+		return tokenResponse{}, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	if s.o.Login.ClientSecret != "" {
+	if secret != "" {
 		// client_secret_basic: each part form-encoded first (RFC 6749 2.3.1).
-		req.SetBasicAuth(url.QueryEscape(s.o.Login.ClientID), url.QueryEscape(s.o.Login.ClientSecret))
-	}
-	client := s.o.Login.Provider.HTTPClient()
-	if client == nil {
-		client = http.DefaultClient
+		req.SetBasicAuth(url.QueryEscape(clientID), url.QueryEscape(secret))
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return tokenResponse{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenResponse))
 	if err != nil {
-		return "", err
+		return tokenResponse{}, err
 	}
-	var tr struct {
-		IDToken string `json:"id_token"`
-		Error   string `json:"error"`
-	}
+	var tr tokenResponse
 	if err := json.Unmarshal(body, &tr); err != nil {
-		return "", fmt.Errorf("token endpoint answered %s with no JSON", resp.Status)
+		return tokenResponse{}, fmt.Errorf("token endpoint answered %s with no JSON", resp.Status)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("token endpoint answered %s: %s", resp.Status, tr.Error)
+		return tokenResponse{}, fmt.Errorf("token endpoint answered %s: %s", resp.Status, tr.Error)
 	}
-	if tr.IDToken == "" {
-		return "", errors.New("token endpoint returned no id_token")
+	if tr.IDToken == "" && tr.AccessToken == "" {
+		return tokenResponse{}, errors.New("token endpoint returned no token")
 	}
-	return tr.IDToken, nil
+	return tr, nil
 }
 
 // handleLogout ends the session. It is a POST that must carry the

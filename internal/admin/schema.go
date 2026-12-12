@@ -2,6 +2,8 @@ package admin
 
 // JSON schemas of the REST bodies, for the served OpenAPI document.
 
+import "github.com/bbockelm/htcondor-iri/identity"
+
 func obj(required []string, props map[string]any) map[string]any {
 	o := map[string]any{"type": "object", "additionalProperties": false, "properties": props}
 	if len(required) > 0 {
@@ -124,9 +126,35 @@ var (
 			"status": enum("", statusEnum...),
 			"reason": str("Public, as incident descriptions are."),
 		}),
+		OpLinkIdentity: obj([]string{"user", "subject"}, map[string]any{
+			"user":     str("The local account."),
+			"provider": str("The provider (an IRI_AUTH_PROVIDERS entry with LINKS = true); this or issuer."),
+			"issuer":   str("The external identity's issuer; this or provider."),
+			"subject":  str("The external identity's subject."),
+		}),
 	}
 
+	linkSchema = obj(nil, map[string]any{
+		"id":          str("The link's id."),
+		"issuer":      str("The external identity's issuer."),
+		"subject":     str("Its subject."),
+		"user":        str("The local account it maps to."),
+		"provider":    str("The authentication provider it was linked through."),
+		"via":         enum("How it was proved.", identity.ViaBrowser, identity.ViaToken, identity.ViaAdmin, identity.ViaProvisioned),
+		"linked_at":   dateTime(""),
+		"verified_at": dateTime("When the identity was last proved."),
+		"linked_by":   str("The account that made the link."),
+		"email":       str("The proof's email claim."),
+		"name":        str("The proof's name claim."),
+	})
+
+	linkListSchema = obj(nil, map[string]any{
+		"links": map[string]any{"type": "array", "items": linkSchema},
+	})
+
 	responseSchemas = map[string]map[string]any{
+		OpLinkIdentity:        linkSchema,
+		OpUnlinkIdentity:      linkSchema,
 		OpSetMode:             viewSchema,
 		OpOpenIncident:        incidentSchema,
 		OpUpdateIncident:      incidentSchema,

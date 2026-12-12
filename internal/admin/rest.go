@@ -227,6 +227,16 @@ func (s *Service) handlers() map[string]func(*http.Request) (any, error) {
 			}
 			return s.View(s.State()), nil
 		},
+		OpLinkIdentity: func(r *http.Request) (any, error) {
+			var b LinkInput
+			if err := s.decode(r, OpLinkIdentity, &b, false); err != nil {
+				return nil, err
+			}
+			return s.LinkIdentity(r.Context(), CallerFrom(r.Context()), b)
+		},
+		OpUnlinkIdentity: func(r *http.Request) (any, error) {
+			return s.UnlinkIdentity(r.Context(), CallerFrom(r.Context()), r.PathValue("link_id"))
+		},
 		OpClearResourceStatus: func(r *http.Request) (any, error) {
 			if _, err := s.ClearResourceStatus(r.Context(), CallerFrom(r.Context()), r.PathValue("resource_id")); err != nil {
 				return nil, err
@@ -237,7 +247,7 @@ func (s *Service) handlers() map[string]func(*http.Request) (any, error) {
 }
 
 // statusCodes are the success statuses that are not 200.
-var statusCodes = map[string]int{OpOpenIncident: http.StatusCreated, OpAddEvent: http.StatusCreated}
+var statusCodes = map[string]int{OpOpenIncident: http.StatusCreated, OpAddEvent: http.StatusCreated, OpLinkIdentity: http.StatusCreated}
 
 // Extensions are the REST endpoints: the public read of the mode and
 // overrides, and one admin operation per entry of Operations.
@@ -250,6 +260,7 @@ func (s *Service) Extensions() []iri.Extension {
 		Response:    viewSchema,
 		Serve:       func(*http.Request) (any, error) { return s.View(s.State()), nil },
 	}}
+	exts = append(exts, s.identityExtensions()...)
 	for _, op := range Operations {
 		serve, ok := hs[op.Name]
 		if !ok {

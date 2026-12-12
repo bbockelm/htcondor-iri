@@ -6,6 +6,7 @@
 package admin
 
 import (
+	"github.com/bbockelm/htcondor-iri/identity"
 	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
 	"github.com/bbockelm/htcondor-iri/iri"
 )
@@ -35,6 +36,8 @@ const (
 	AuditIncident       = iriaudit.Incident
 	AuditEvent          = iriaudit.StatusEvent
 	AuditResourceStatus = iriaudit.ResourceStatus
+	AuditLinked         = identity.AuditLinked
+	AuditUnlinked       = identity.AuditUnlinked
 )
 
 // Operation names.
@@ -46,7 +49,12 @@ const (
 	OpAddEvent            = "event.add"
 	OpSetResourceStatus   = "resource-status.set"
 	OpClearResourceStatus = "resource-status.clear"
+	OpLinkIdentity        = "identity.link"
+	OpUnlinkIdentity      = "identity.unlink"
 )
+
+// IdentitiesPath is the administrators' list of identity links.
+const IdentitiesPath = AdminPrefix + "/identities"
 
 // AdminPrefix is the path prefix of the admin operations.
 const AdminPrefix = iri.ExtensionPrefix + "/admin"
@@ -80,6 +88,12 @@ var Operations = []Operation{
 	{Name: OpClearResourceStatus, Summary: "Clear a resource's status override",
 		Method: "DELETE", Path: AdminPrefix + "/resources/{resource_id}/status", ID: "x-htcondor-clearResourceStatus",
 		CLI: []string{"resource", "clear"}, AuditType: AuditResourceStatus},
+	{Name: OpLinkIdentity, Summary: "Link an external identity to an account",
+		Method: "POST", Path: IdentitiesPath, ID: "x-htcondor-linkIdentity",
+		CLI: []string{"identity", "link"}, AuditType: AuditLinked},
+	{Name: OpUnlinkIdentity, Summary: "Remove an identity link",
+		Method: "DELETE", Path: IdentitiesPath + "/{link_id}", ID: "x-htcondor-unlinkIdentity",
+		CLI: []string{"identity", "unlink"}, AuditType: AuditUnlinked},
 }
 
 // operation returns the registry entry of name; it panics for a name not

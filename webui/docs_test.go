@@ -101,7 +101,7 @@ func TestDocsValues(t *testing.T) {
 		"name only":      {[]string{"IRI_SCHEDD_NAME", "ap3.chtc.test"}, "ap3.chtc.test"},
 		"this host":      {[]string{"IRI_SCHEDD_NAME", "", "FULL_HOSTNAME", "me.chtc.test"}, "me.chtc.test"},
 	} {
-		if got := scheddHost(load(params(c.kv...))); got != c.want {
+		if got := ScheddHost(load(params(c.kv...))); got != c.want {
 			t.Errorf("%s: schedd host %q, want %q", name, got, c.want)
 		}
 	}

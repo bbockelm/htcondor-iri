@@ -35,7 +35,24 @@
 //	IRI_AUTH_<name>_MAPFILE               HTCondor mapfile
 //	IRI_AUTH_<name>_MAPFILE_METHOD        default SCITOKENS; the principal is "<iss>,<sub>"
 //
-// Both types (amsc_keycard always sends amsc_project_context too):
+// Both types, linked identities (package identity):
+//
+//	IRI_AUTH_<name>_LINKS                 bool (default false): map tokens through links, and let
+//	                                      users link identities of this issuer
+//	IRI_AUTH_<name>_LINK_CLIENT_ID        the client for browser links; without it, token proof only
+//	IRI_AUTH_<name>_LINK_CLIENT_SECRET_FILE  its secret (none: a public client)
+//	IRI_AUTH_<name>_LINK_MAX_AGE          seconds since the issuer login, for a browser link (default 300)
+//	IRI_AUTH_<name>_LINK_REQUIRE_AUTH_TIME  bool (default true)
+//	IRI_AUTH_<name>_LINK_TOKEN_MAX_AGE    seconds since iat, for a token proof (default 300)
+//	IRI_AUTH_<name>_LINK_AUDIENCE         the one audience a token proof must carry
+//
+// htcondor_api (a login provider only; it authenticates no bearer token):
+//
+//	IRI_AUTH_<name>_ISSUER                htcondor-api's OAuth2 issuer (required)
+//	IRI_AUTH_<name>_WHOAMI_URL            default <ISSUER>/api/v1/whoami
+//	IRI_AUTH_<name>_HTTP_TIMEOUT, _CA_FILE  as above
+//
+// Both bearer types (amsc_keycard always sends amsc_project_context too):
 //
 //	IRI_AUTH_<name>_MAPPING_URL           https mapping service (package mapcallout)
 //	IRI_AUTH_<name>_MAPPING_TOKEN_FILE    bearer credential sent to it; reread when it changes
@@ -60,16 +77,21 @@ import (
 	"github.com/go-jose/go-jose/v4"
 
 	"github.com/bbockelm/htcondor-iri/auth/amsc"
+	"github.com/bbockelm/htcondor-iri/auth/htcapi"
 	"github.com/bbockelm/htcondor-iri/auth/jwtauth"
 	"github.com/bbockelm/htcondor-iri/auth/mapcallout"
 	"github.com/bbockelm/htcondor-iri/auth/oidc"
+	"github.com/bbockelm/htcondor-iri/identity"
 	"github.com/bbockelm/htcondor-iri/principal"
 )
 
 // Provider types.
 const (
-	TypeAmSCKeycard = "amsc_keycard"
-	TypeOIDC        = "oidc"
+	TypeAmSCKeycard  = "amsc_keycard"
+	TypeOIDC         = "oidc"
+	TypeHTCondorAPI  = "htcondor_api"
+	defaultLinkAge   = 300 * time.Second
+	linkSecretMaxLen = 4096
 )
 
 // Lookup returns the value of a configuration knob and whether it is set.
@@ -86,7 +108,12 @@ type options struct {
 	now      func() time.Time
 	resolver amsc.Resolver
 	client   *http.Client
+	links    jwtauth.Links
 }
+
+// WithLinks sets the identity links the providers with LINKS = true map
+// tokens through.
+func WithLinks(l jwtauth.Links) Option { return func(o *options) { o.links = l } }
 
 // WithLogger sets the logger (default slog.Default()).
 func WithLogger(l *slog.Logger) Option { return func(o *options) { o.logger = l } }
@@ -110,9 +137,36 @@ type Issuing interface {
 }
 
 type provider struct {
-	name string
-	typ  string
-	auth Issuing
+	name  string
+	typ   string
+	auth  Issuing
+	links LinkSettings
+}
+
+// LinkSettings are a provider's linking knobs (IRI_AUTH_<p>_LINK*).
+type LinkSettings struct {
+	Provider string
+	Type     string
+	Issuer   string
+	// Enabled is IRI_AUTH_<p>_LINKS.
+	Enabled bool
+	// ClientID and ClientSecretFile are the browser-link client; no
+	// client: token proof only.
+	ClientID         string
+	ClientSecretFile string
+	// MaxAge bounds the age of the issuer login of a browser link.
+	MaxAge time.Duration
+	// RequireAuthTime refuses a browser link whose ID token has no
+	// auth_time (iat stands in when false).
+	RequireAuthTime bool
+	// TokenMaxAge bounds the age (iat, and auth_time when present) of a
+	// token proof.
+	TokenMaxAge time.Duration
+	// Audience, when set, is the one aud a token proof must carry;
+	// otherwise any of the provider's audiences.
+	Audience string
+	// Leeway is the provider's clock-skew allowance.
+	Leeway time.Duration
 }
 
 // Chain is an Authenticator over the configured providers. It reads the
@@ -124,7 +178,10 @@ type Chain struct {
 	// privileged are the local accounts a token signed by a temporary key
 	// never maps to.
 	privileged map[string]bool
-	log        *slog.Logger
+	// reserved are the accounts no link or mapping service answer may
+	// name.
+	reserved identity.Reserved
+	log      *slog.Logger
 }
 
 // ProviderError is a provider's refusal of a token: the chain's error
@@ -221,10 +278,11 @@ func (c *Chain) Providers() []string {
 	return out
 }
 
-// Provider returns the named provider's Authenticator.
+// Provider returns the named provider's Authenticator (names compare
+// without case).
 func (c *Chain) Provider(name string) (Issuing, bool) {
 	for _, p := range c.providers {
-		if p.name == name {
+		if strings.EqualFold(p.name, name) {
 			return p.auth, true
 		}
 	}
@@ -337,19 +395,20 @@ func FromConfig(lookup Lookup, opts ...Option) (*Chain, error) {
 	if len(names) == 0 {
 		return nil, ErrNoProviders
 	}
-	c := &Chain{privileged: privilegedAccounts(lookup), log: o.logger}
+	reserved := identity.ReservedFrom(identity.Lookup(lookup), identity.DefaultServiceUser(identity.Lookup(lookup)))
+	c := &Chain{privileged: privilegedAccounts(lookup), reserved: reserved, log: o.logger}
 	seen := map[string]bool{}
 	for _, name := range names {
 		if seen[strings.ToLower(name)] {
 			return nil, fmt.Errorf("auth: provider %q is listed twice", name)
 		}
 		seen[strings.ToLower(name)] = true
-		a, err := build(lookup, name, o)
+		a, ls, err := build(lookup, name, o, reserved)
 		if err != nil {
 			return nil, err
 		}
 		typ := strings.ToLower(get(lookup, "IRI_AUTH_"+name+"_TYPE"))
-		c.providers = append(c.providers, provider{name: name, typ: typ, auth: a})
+		c.providers = append(c.providers, provider{name: name, typ: typ, auth: a, links: ls})
 	}
 	return c, nil
 }
@@ -399,13 +458,18 @@ func (k *knobs) require(suffix string) string {
 	return v
 }
 
-func build(lookup Lookup, name string, o options) (Issuing, error) {
+func build(lookup Lookup, name string, o options, reserved identity.Reserved) (Issuing, LinkSettings, error) {
 	k := &knobs{lookup: lookup, prefix: "IRI_AUTH_" + name + "_"}
 	typ := strings.ToLower(k.require("TYPE"))
 	issuer := k.require("ISSUER")
 	auds := k.list("AUDIENCE")
-	if len(auds) == 0 {
+	if len(auds) == 0 && typ != TypeHTCondorAPI {
 		k.errs = append(k.errs, fmt.Errorf("%sAUDIENCE is required", k.prefix))
+	}
+	ls := linkSettings(k, name, typ, issuer)
+	var links jwtauth.Links
+	if ls.Enabled {
+		links = o.links
 	}
 	client := o.client
 	if client == nil {
@@ -454,9 +518,10 @@ func build(lookup Lookup, name string, o options) (Issuing, error) {
 		if lw := k.str("LEEWAY"); lw == "0" {
 			cfg.Leeway = -1
 		}
+		cfg.Links, cfg.CheckAccount = links, reserved.CheckAccount
 		mc, hasMapping := mappingConfig(k, name, o, logger, amsc.ProjectClaim)
-		if cfg.ProjectMapFile == "" && !hasMapping {
-			k.errs = append(k.errs, fmt.Errorf("%sPROJECT_MAP or %sMAPPING_URL is required", k.prefix, k.prefix))
+		if cfg.ProjectMapFile == "" && !hasMapping && !ls.Enabled {
+			k.errs = append(k.errs, fmt.Errorf("%sPROJECT_MAP, %sMAPPING_URL or %sLINKS is required", k.prefix, k.prefix, k.prefix))
 		}
 		build = func() (Issuing, error) {
 			if hasMapping {
@@ -488,9 +553,10 @@ func build(lookup Lookup, name string, o options) (Issuing, error) {
 		if lw := k.str("LEEWAY"); lw == "0" {
 			cfg.Leeway = -1
 		}
+		cfg.Links, cfg.CheckAccount = links, reserved.CheckAccount
 		mc, hasMapping := mappingConfig(k, name, o, logger)
-		if cfg.Mapfile == "" && !hasMapping {
-			k.errs = append(k.errs, fmt.Errorf("%sMAPFILE or %sMAPPING_URL is required", k.prefix, k.prefix))
+		if cfg.Mapfile == "" && !hasMapping && !ls.Enabled {
+			k.errs = append(k.errs, fmt.Errorf("%sMAPFILE, %sMAPPING_URL or %sLINKS is required", k.prefix, k.prefix, k.prefix))
 		}
 		build = func() (Issuing, error) {
 			if hasMapping {
@@ -502,19 +568,112 @@ func build(lookup Lookup, name string, o options) (Issuing, error) {
 			}
 			return oidc.New(cfg)
 		}
+	case TypeHTCondorAPI:
+		for _, suffix := range []string{"AUDIENCE", "MAPFILE", "MAPPING_URL", "PROJECT_MAP", "LINKS"} {
+			if k.str(suffix) != "" {
+				k.errs = append(k.errs, fmt.Errorf("%s%s: an htcondor_api provider logs browsers in and maps nothing", k.prefix, suffix))
+			}
+		}
+		uid := get(lookup, "UID_DOMAIN")
+		build = func() (Issuing, error) {
+			return htcapi.New(htcapi.Config{
+				Name: name, Issuer: issuer, WhoamiURL: k.str("WHOAMI_URL"), UIDDomain: uid,
+				HTTPClient: client, Logger: logger, Now: o.now,
+			})
+		}
 	case "":
 	default:
-		k.errs = append(k.errs, fmt.Errorf("%sTYPE: unknown type %q (want %s or %s)",
-			k.prefix, typ, TypeAmSCKeycard, TypeOIDC))
+		k.errs = append(k.errs, fmt.Errorf("%sTYPE: unknown type %q (want %s, %s or %s)",
+			k.prefix, typ, TypeAmSCKeycard, TypeOIDC, TypeHTCondorAPI))
 	}
 	if len(k.errs) > 0 {
-		return nil, fmt.Errorf("auth: provider %q: %w", name, errors.Join(k.errs...))
+		return nil, ls, fmt.Errorf("auth: provider %q: %w", name, errors.Join(k.errs...))
 	}
 	a, err := build()
 	if err != nil {
-		return nil, fmt.Errorf("auth: provider %q: %w", name, err)
+		return nil, ls, fmt.Errorf("auth: provider %q: %w", name, err)
 	}
-	return a, nil
+	return a, ls, nil
+}
+
+// linkSettings reads a provider's IRI_AUTH_<p>_LINK* knobs.
+func linkSettings(k *knobs, name, typ, issuer string) LinkSettings {
+	ls := LinkSettings{
+		Provider: name, Type: typ, Issuer: issuer,
+		Enabled:          k.boolean("LINKS", false),
+		ClientID:         k.str("LINK_CLIENT_ID"),
+		ClientSecretFile: k.str("LINK_CLIENT_SECRET_FILE"),
+		MaxAge:           k.seconds("LINK_MAX_AGE"),
+		RequireAuthTime:  k.boolean("LINK_REQUIRE_AUTH_TIME", true),
+		TokenMaxAge:      k.seconds("LINK_TOKEN_MAX_AGE"),
+		Audience:         k.str("LINK_AUDIENCE"),
+		Leeway:           k.seconds("LEEWAY"),
+	}
+	if ls.MaxAge == 0 {
+		ls.MaxAge = defaultLinkAge
+	}
+	if ls.TokenMaxAge == 0 {
+		ls.TokenMaxAge = defaultLinkAge
+	}
+	if ls.Leeway == 0 && k.str("LEEWAY") != "0" {
+		ls.Leeway = jwtauth.DefaultLeeway
+	}
+	if ls.ClientSecretFile != "" && ls.ClientID == "" {
+		k.errs = append(k.errs, fmt.Errorf("%sLINK_CLIENT_SECRET_FILE is set but %sLINK_CLIENT_ID is not", k.prefix, k.prefix))
+	}
+	return ls
+}
+
+// LinkSettings returns the named provider's linking knobs.
+func (c *Chain) LinkSettings(name string) (LinkSettings, bool) {
+	for _, p := range c.providers {
+		if strings.EqualFold(p.name, name) {
+			return p.links, true
+		}
+	}
+	return LinkSettings{}, false
+}
+
+// Linkable lists the providers with IRI_AUTH_<p>_LINKS = true, in order.
+func (c *Chain) Linkable() []LinkSettings {
+	var out []LinkSettings
+	for _, p := range c.providers {
+		if p.links.Enabled {
+			out = append(out, p.links)
+		}
+	}
+	return out
+}
+
+// Reserved returns the accounts no login, link or mapping service answer
+// may name.
+func (c *Chain) Reserved() identity.Reserved { return c.reserved }
+
+// LinkProver verifies proofs of an identity for linking: oidc and
+// amsc_keycard providers implement it.
+type LinkProver interface {
+	Issuing
+	// VerifyProof verifies a token as the provider verifies a bearer
+	// token, with audiences as the accepted aud values; it maps nothing.
+	VerifyProof(ctx context.Context, raw string, audiences []string) (jwtauth.Claims, error)
+	// ProofVerifier is a verifier over the provider's keys accepting
+	// audiences (for a browser link's ID token).
+	ProofVerifier(audiences []string) (*jwtauth.Verifier, error)
+	// Audiences are the provider's accepted aud values.
+	Audiences() []string
+	Discovery(ctx context.Context) (jwtauth.Discovery, error)
+	HasDiscovery() bool
+	HTTPClient() *http.Client
+}
+
+// Prover returns the named provider as a LinkProver.
+func (c *Chain) Prover(name string) (LinkProver, bool) {
+	a, ok := c.Provider(name)
+	if !ok {
+		return nil, false
+	}
+	lp, ok := a.(LinkProver)
+	return lp, ok
 }
 
 // mappingConfig reads the MAPPING_* knobs. Every one is read whether or

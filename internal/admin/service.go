@@ -86,6 +86,8 @@ type Options struct {
 	// Now is the clock; nil means time.Now.
 	Now    func() time.Time
 	Logger *slog.Logger
+	// Identities are the identity links' operations; nil answers 503.
+	Identities *Identities
 }
 
 // Service runs the admin operations. It is safe for concurrent use.

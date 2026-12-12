@@ -89,6 +89,12 @@ type Deps struct {
 	// AuthAccepted, when set, is called for every bearer token a secured
 	// operation accepts, with the caller it maps to.
 	AuthAccepted func(ctx context.Context, p principal.Principal)
+
+	// AccountCheck, when set, is asked about every caller a secured
+	// operation authenticated, before anything else: an *Error it returns
+	// (403 for a suspended account, 503 when its standing cannot be
+	// confirmed) is the answer.
+	AccountCheck func(ctx context.Context, p principal.Principal) *Error
 }
 
 type handler struct {
@@ -331,6 +337,12 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, slot *principalS
 		}
 		slot.p = &p
 		r = r.WithContext(principal.With(r.Context(), p))
+		if h.deps.AccountCheck != nil {
+			if e := h.deps.AccountCheck(r.Context(), p); e != nil {
+				h.writeProblem(w, r, e)
+				return
+			}
+		}
 		if ref := ratelimit.Admit(r.Context(), p.LocalUser); ref != nil {
 			h.refuse(w, r, ref)
 			return
@@ -432,6 +444,12 @@ func (h *handler) authenticate(r *http.Request) (principal.Principal, *Error) {
 		h.log.DebugContext(r.Context(), "bearer token refused", "path", r.URL.Path, "error", refusal)
 	}
 	h.authRefused(r.Context(), refusal)
+	if errors.Is(refusal, principal.ErrUnavailable) {
+		// The token verified, but the account it maps to cannot be read.
+		e := Unavailable("The account this token maps to cannot be determined right now; retry later.")
+		e.Header = http.Header{"Retry-After": []string{"30"}}
+		return principal.Principal{}, e
+	}
 	e := NewError(http.StatusUnauthorized, "Bearer token is missing or invalid.")
 	e.Header = http.Header{"WWW-Authenticate": []string{`Bearer error="invalid_token"`}}
 	return principal.Principal{}, e

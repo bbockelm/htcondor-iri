@@ -186,11 +186,25 @@ func (s *Server) remapCheck(ctx context.Context, sess *session, force bool) mapp
 	if !force && now.Sub(s.sessions.mappedSince(sess)) < remapInterval {
 		return mappingOK
 	}
+	if s.o.Login.Site != nil {
+		// A site-account login is checked again without htcondor-api: the
+		// account must still be one a login may name.
+		if err := s.reserved().CheckAccount(sess.p.LocalUser); err != nil {
+			s.log.InfoContext(ctx, "web session ended: the account may no longer log in", "user", sess.p.LocalUser, "reason", err)
+			s.sessions.end(sess)
+			return mappingEnded
+		}
+		s.sessions.remapped(sess, now)
+		return mappingOK
+	}
 	user, err := s.o.Login.Provider.Remap(ctx, sess.p.Issuer, sess.p.Subject, sess.mapClaims)
 	switch {
 	case err == nil && user == sess.p.LocalUser:
 		s.sessions.remapped(sess, now)
 		return mappingOK
+	case errors.Is(err, principal.ErrUnavailable):
+		s.log.WarnContext(ctx, "web session: the login's mapping cannot be read", "user", sess.p.LocalUser, "error", err)
+		return mappingUnavailable
 	case err == nil || errors.Is(err, oidc.ErrUnmapped):
 		s.log.InfoContext(ctx, "web session ended: the login no longer maps to its account",
 			"user", sess.p.LocalUser, "now", user, "issuer", sess.p.Issuer, "subject", sess.p.Subject)
@@ -200,6 +214,19 @@ func (s *Server) remapCheck(ctx context.Context, sess *session, force bool) mapp
 		s.log.WarnContext(ctx, "web session: the login's mapping cannot be read", "user", sess.p.LocalUser, "error", err)
 		return mappingUnavailable
 	}
+}
+
+// CloseStreams ends every live-update stream of user and returns how
+// many there were.
+func (s *Server) CloseStreams(user string) int {
+	if s.events == nil {
+		return 0
+	}
+	n := s.events.closeUser(user)
+	if n > 0 {
+		s.log.Info("web live updates: streams closed", "user", user, "streams", n)
+	}
+	return n
 }
 
 // RevokeUser ends every web session of user, and so every session token

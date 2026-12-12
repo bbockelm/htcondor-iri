@@ -132,6 +132,8 @@ var bodies = map[string]string{
 	OpAddEvent:            `{"resource":"pool","status":"up"}`,
 	OpSetResourceStatus:   `{"status":"down","reason":"drain"}`,
 	OpClearResourceStatus: ``,
+	OpLinkIdentity:        `{"user":"alice","provider":"cilogon","subject":"sub-1"}`,
+	OpUnlinkIdentity:      ``,
 }
 
 // TestRESTAuthorization: every admin operation answers 401 without a
@@ -144,6 +146,15 @@ func TestRESTAuthorization(t *testing.T) {
 		t.Fatal(err)
 	}
 	checks := 0
+	// Two links for the administrators' two unlinks.
+	var linkIDs []string
+	for _, sub := range []string{"sub-a", "sub-b"} {
+		l, err := e.svc.LinkIdentity(ctx, cli, LinkInput{User: "bob", Provider: "cilogon", Subject: sub})
+		if err != nil {
+			t.Fatal(err)
+		}
+		linkIDs = append(linkIDs, l.ID)
+	}
 	for _, op := range Operations {
 		path := concrete(op.Path, inc.ID)
 		body := bodies[op.Name]
@@ -163,10 +174,13 @@ func TestRESTAuthorization(t *testing.T) {
 				t.Errorf("%s as %s: refusal recorded as %+v", op.Name, tok, evs[n:])
 			}
 		}
-		for _, tok := range []string{"ops-token", "ops-session"} {
+		for i, tok := range []string{"ops-token", "ops-session"} {
+			if op.Name == OpUnlinkIdentity {
+				path = AdminPrefix + "/identities/" + linkIDs[i]
+			}
 			a := e.do(op.Method, path, tok, body)
 			want := http.StatusOK
-			if op.Name == OpOpenIncident || op.Name == OpAddEvent {
+			if op.Name == OpOpenIncident || op.Name == OpAddEvent || op.Name == OpLinkIdentity {
 				want = http.StatusCreated
 			}
 			if a.code != want {
@@ -178,7 +192,12 @@ func TestRESTAuthorization(t *testing.T) {
 			if strings.HasSuffix(tok, "-session") {
 				via = SurfaceWeb
 			}
-			if ev.Outcome != audit.OutcomeSuccess || ev.Type != op.AuditType || ev.Actor != "ops" || ev.Details["Via"] != via || ev.Peer != "192.0.2.7:4000" || ev.Details["RequestID"] == "" {
+			surface := ev.Details["Via"]
+			if op.AuditType == AuditLinked || op.AuditType == AuditUnlinked {
+				// Via is how the identity was proved; Surface the surface.
+				surface = ev.Details["Surface"]
+			}
+			if ev.Outcome != audit.OutcomeSuccess || ev.Type != op.AuditType || ev.Actor != "ops" || surface != via || ev.Peer != "192.0.2.7:4000" || ev.Details["RequestID"] == "" {
 				t.Errorf("%s as %s: recorded %+v", op.Name, tok, ev)
 			}
 			checks++
@@ -293,7 +312,7 @@ func TestRESTDocument(t *testing.T) {
 			}
 		}
 	}
-	want := []string{"x-htcondor-getService"}
+	want := []string{"x-htcondor-getService", "x-htcondor-listIdentities"}
 	for _, o := range Operations {
 		want = append(want, o.ID)
 	}

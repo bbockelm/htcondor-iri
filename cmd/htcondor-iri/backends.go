@@ -119,7 +119,7 @@ const modeLoadTimeout = 5 * time.Second
 // prev is the running backend on a reconfig, zero at start: an in-memory
 // store is kept, with what it holds, and the mode prev knows stands until
 // the new backend reads the table.
-func buildStatus(cfg *config.Config, conn *conditionalConn, record func(context.Context, audit.AppEvent), log *slog.Logger, prev statusParts) statusParts {
+func buildStatus(cfg *config.Config, conn *conditionalConn, record func(context.Context, audit.AppEvent), log *slog.Logger, prev statusParts, ids *admin.Identities) statusParts {
 	var st *store.Store
 	memory := cfg.StatusStore == config.StatusStoreMemory || prev.memory
 	switch {
@@ -163,7 +163,7 @@ func buildStatus(cfg *config.Config, conn *conditionalConn, record func(context.
 		// Store is set: New cannot fail.
 		panic(err)
 	}
-	adm, err := admin.New(admin.Options{Store: st, Resources: adminResources(cfg), Record: record, OnChange: svc.Invalidate, Logger: log})
+	adm, err := admin.New(admin.Options{Store: st, Resources: adminResources(cfg), Record: record, OnChange: svc.Invalidate, Logger: log, Identities: ids})
 	if err != nil {
 		panic(err)
 	}

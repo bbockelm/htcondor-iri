@@ -30,6 +30,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -80,10 +81,17 @@ type Config struct {
 	// is reread when it changes.
 	ProjectMapFile string
 	// Callout is the mapping service, asked when the project mapping file
-	// does not list the project. At least one of ProjectMapFile and
-	// Callout is required. Configure it to send ProjectClaim (FromConfig
+	// does not list the project. At least one of ProjectMapFile, Links
+	// and Callout is required. Configure it to send ProjectClaim (FromConfig
 	// in package auth always does).
 	Callout *mapcallout.Client
+	// Links, when set, maps identities users linked to their accounts,
+	// whatever the Keycard's project: looked up for a project the
+	// project mapping file does not list, before the mapping service.
+	Links jwtauth.Links
+	// CheckAccount, when set, refuses an account a link or the mapping
+	// service names (not a plain name, or a reserved account).
+	CheckAccount func(user string) error
 
 	// DisableRevocationCheck turns the DNSBL lookup off.
 	DisableRevocationCheck bool
@@ -134,8 +142,8 @@ func New(cfg Config) (*Authenticator, error) {
 	if len(cfg.Audiences) == 0 {
 		return nil, errors.New("amsc: at least one audience is required")
 	}
-	if cfg.ProjectMapFile == "" && cfg.Callout == nil {
-		return nil, errors.New("amsc: a project mapping file or a mapping URL is required")
+	if cfg.ProjectMapFile == "" && cfg.Callout == nil && cfg.Links == nil {
+		return nil, errors.New("amsc: a project mapping file, a mapping URL or links are required")
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -207,17 +215,8 @@ func (a *Authenticator) Authenticate(ctx context.Context, bearer string) (princi
 	if project == "" {
 		return principal.Principal{}, fmt.Errorf("%w: %s", ErrMissingClaim, ProjectClaim)
 	}
-	if !a.cfg.DisableRevocationCheck {
-		if err := a.checkRevocation(ctx, claims.Issuer, claims.ID, sub); err != nil {
-			return principal.Principal{}, err
-		}
-	}
-	// The issuer never saw a token signed with a temporary key, so its
-	// userinfo endpoint cannot vouch for it.
-	if a.cfg.UserinfoCheck && claims.TemporaryKey == "" {
-		if err := a.checkUserinfo(ctx, bearer); err != nil {
-			return principal.Principal{}, err
-		}
+	if err := a.checkToken(ctx, bearer, claims, sub); err != nil {
+		return principal.Principal{}, err
 	}
 	user, err := a.mapUser(ctx, claims, project, sub)
 	if err != nil {
@@ -233,9 +232,83 @@ func (a *Authenticator) Authenticate(ctx context.Context, bearer string) (princi
 	}, nil
 }
 
+// checkToken runs the Keycard's own checks after its signature and
+// claims: the revocation list, and the userinfo endpoint.
+func (a *Authenticator) checkToken(ctx context.Context, bearer string, claims jwtauth.Claims, sub string) error {
+	if !a.cfg.DisableRevocationCheck {
+		if err := a.checkRevocation(ctx, claims.Issuer, claims.ID, sub); err != nil {
+			return err
+		}
+	}
+	// The issuer never saw a token signed with a temporary key, so its
+	// userinfo endpoint cannot vouch for it.
+	if a.cfg.UserinfoCheck && claims.TemporaryKey == "" {
+		if err := a.checkUserinfo(ctx, bearer); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Verifier returns the token verifier, whose key source takes temporary
 // keys.
 func (a *Authenticator) Verifier() *jwtauth.Verifier { return a.verifier }
+
+// ErrTestKeyProof is returned for a proof token signed by a temporary
+// (test) key.
+var ErrTestKeyProof = errors.New("a token signed by a test key is not a proof of identity")
+
+// VerifyProof verifies a Keycard offered as proof of an identity, to link
+// it: exactly as a bearer Keycard (signature, issuer, lifetime, the
+// revocation list and the userinfo check), with audiences as the accepted
+// aud values, and not signed by a temporary key. It maps nothing; the
+// project claim is not required.
+func (a *Authenticator) VerifyProof(ctx context.Context, raw string, audiences []string) (jwtauth.Claims, error) {
+	v, err := a.ProofVerifier(audiences)
+	if err != nil {
+		return jwtauth.Claims{}, err
+	}
+	claims, err := v.Verify(ctx, raw)
+	if err != nil {
+		return claims, err
+	}
+	if claims.TemporaryKey != "" {
+		return claims, fmt.Errorf("%w: %s", ErrTestKeyProof, claims.TemporaryKey)
+	}
+	sub, _ := claims.String("sub")
+	if sub == "" {
+		return claims, fmt.Errorf("%w: sub", ErrMissingClaim)
+	}
+	return claims, a.checkToken(ctx, raw, claims, sub)
+}
+
+// ProofVerifier returns a verifier over the provider's keys and
+// algorithms that accepts audiences.
+func (a *Authenticator) ProofVerifier(audiences []string) (*jwtauth.Verifier, error) {
+	return jwtauth.New(jwtauth.Config{
+		Issuer:     a.cfg.Issuer,
+		Audiences:  audiences,
+		Algorithms: a.cfg.Algorithms,
+		Leeway:     a.cfg.Leeway,
+		Keys:       a.keys,
+		Now:        a.cfg.Now,
+	})
+}
+
+// Audiences are the provider's accepted aud values.
+func (a *Authenticator) Audiences() []string { return slices.Clone(a.cfg.Audiences) }
+
+// Discovery returns the issuer's discovery document (empty when the
+// provider is configured with a JWKS URL and no discovery URL).
+func (a *Authenticator) Discovery(ctx context.Context) (jwtauth.Discovery, error) {
+	return a.keys.Discovery(ctx)
+}
+
+// HasDiscovery reports whether the provider reads a discovery document.
+func (a *Authenticator) HasDiscovery() bool { return a.cfg.DiscoveryURL != "" }
+
+// HTTPClient returns the client the provider reaches its issuer with.
+func (a *Authenticator) HTTPClient() *http.Client { return a.cfg.HTTPClient }
 
 func (a *Authenticator) checkUserinfo(ctx context.Context, bearer string) error {
 	url := a.cfg.UserinfoURL
@@ -285,12 +358,26 @@ func (a *Authenticator) mapUser(ctx context.Context, claims jwtauth.Claims, proj
 		}
 		unmapped = err
 	}
+	if a.cfg.Links != nil {
+		user, ok, err := jwtauth.LinkedUser(ctx, a.cfg.Links, claims.Issuer, sub, a.cfg.CheckAccount)
+		if err != nil {
+			return "", fmt.Errorf("amsc: %w", err)
+		}
+		if ok {
+			return user, nil
+		}
+	}
 	if a.cfg.Callout != nil {
 		user, ok, err := a.cfg.Callout.Map(ctx, claims.Issuer, sub, claims.Raw)
 		if err != nil {
 			return "", fmt.Errorf("amsc: %w", err)
 		}
 		if ok {
+			if a.cfg.CheckAccount != nil {
+				if err := a.cfg.CheckAccount(user); err != nil {
+					return "", fmt.Errorf("%w: the mapping service named %w", ErrUnmappedProject, err)
+				}
+			}
 			return user, nil
 		}
 	}

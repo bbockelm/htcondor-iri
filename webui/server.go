@@ -28,9 +28,11 @@ import (
 	"time"
 
 	"github.com/bbockelm/htcondor-iri/auth/oidc"
+	"github.com/bbockelm/htcondor-iri/identity"
 	"github.com/bbockelm/htcondor-iri/internal/metrics"
 	"github.com/bbockelm/htcondor-iri/internal/opname"
 	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
+	"github.com/bbockelm/htcondor-iri/internal/suspension"
 	"github.com/bbockelm/htcondor-iri/iri"
 )
 
@@ -84,6 +86,13 @@ type Options struct {
 	// CoresPerNode converts core-hours to node-hours on the dashboards
 	// (IRI_ACCOUNT_CORES_PER_NODE); 0 counts each job as one node.
 	CoresPerNode int
+	// Guard checks the account of every logged-in request against the
+	// account directory; nil checks nothing.
+	Guard *suspension.Guard
+	// Reserved are the accounts no login may name; nil: root and condor.
+	Reserved identity.Reserved
+	// Linking is identity linking; its zero value offers none.
+	Linking Linking
 }
 
 // Limits are the filesystem operations' size limits, in bytes, that the
@@ -132,6 +141,8 @@ type Server struct {
 	tryCache  tryCache
 	events    *hub // nil without a Watcher
 	adminDash adminCache
+	// linkSealer seals pending identity links, apart from logins.
+	linkSealer *sealer
 }
 
 // New returns the web interface.
@@ -140,14 +151,18 @@ func New(o Options) (*Server, error) {
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || strings.Trim(u.Path, "/") != "" {
 		return nil, fmt.Errorf("webui: public URL %q must be an http(s) origin without a path", o.PublicURL)
 	}
-	if o.Login.Provider == nil || o.Login.ClientID == "" || o.Login.RedirectURL == "" {
-		return nil, errors.New("webui: login needs a provider, a client id and a redirect URL")
+	if (o.Login.Provider == nil) == (o.Login.Site == nil) || o.Login.ClientID == "" || o.Login.RedirectURL == "" {
+		return nil, errors.New("webui: login needs one provider, a client id and a redirect URL")
 	}
-	if !o.Login.Provider.HasDiscovery() {
-		return nil, fmt.Errorf("webui: provider %s has no discovery document (JWKS_URL without DISCOVERY_URL), so no authorization or token endpoint", o.Login.ProviderName)
-	}
-	if !slices.Contains(o.Login.Scopes, "openid") {
-		o.Login.Scopes = append([]string{"openid"}, o.Login.Scopes...)
+	if o.Login.Provider != nil {
+		if !o.Login.Provider.HasDiscovery() {
+			return nil, fmt.Errorf("webui: provider %s has no discovery document (JWKS_URL without DISCOVERY_URL), so no authorization or token endpoint", o.Login.ProviderName)
+		}
+		if !slices.Contains(o.Login.Scopes, "openid") {
+			o.Login.Scopes = append([]string{"openid"}, o.Login.Scopes...)
+		}
+	} else if len(o.Login.Scopes) == 0 {
+		o.Login.Scopes = []string{"htcondor:identity"}
 	}
 	if o.SessionLifetime <= 0 {
 		o.SessionLifetime = 8 * time.Hour
@@ -161,19 +176,25 @@ func New(o Options) (*Server, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	ids, err := o.Login.Provider.IDTokens(o.Login.ClientID)
-	if err != nil {
-		return nil, fmt.Errorf("webui: %w", err)
+	var ids *oidc.IDTokens
+	if o.Login.Provider != nil {
+		if ids, err = o.Login.Provider.IDTokens(o.Login.ClientID); err != nil {
+			return nil, fmt.Errorf("webui: %w", err)
+		}
+	}
+	if o.Linking.SessionMaxAge <= 0 {
+		o.Linking.SessionMaxAge = DefaultLinkSessionMaxAge
 	}
 	s := &Server{
-		o:        o,
-		log:      o.Logger,
-		now:      o.Now,
-		origin:   origin(u),
-		idTokens: ids,
-		sessions: newSessions(o.SessionLifetime, o.Now, o.SessionFile, o.Logger),
-		sealer:   newSealer(),
-		hsts:     u.Scheme == "https",
+		o:          o,
+		log:        o.Logger,
+		now:        o.Now,
+		origin:     origin(u),
+		idTokens:   ids,
+		sessions:   newSessions(o.SessionLifetime, o.Now, o.SessionFile, o.Logger),
+		sealer:     newSealer(),
+		linkSealer: newSealer(),
+		hsts:       u.Scheme == "https",
 	}
 	if s.tokens, err = newSessionTokens(o.PublicURL, s.sessions, o.Now); err != nil {
 		return nil, fmt.Errorf("webui: %w", err)
@@ -211,6 +232,7 @@ func New(o Options) (*Server, error) {
 	mux.HandleFunc("GET /web/api/admin/activity", s.admin(s.handleAdminActivity))
 	mux.HandleFunc("GET /web/api/dashboard", s.user(s.handleDashboard))
 	mux.HandleFunc("GET /web/api/admin/dashboard", s.admin(s.handleAdminDashboard))
+	s.identityRoutes(mux)
 	mux.HandleFunc("GET /web/api/docs", s.handleDocIndex)
 	mux.HandleFunc("GET /web/api/docs/{section}/{page}", s.handleDocPage)
 	mux.HandleFunc("/web/api/", func(w http.ResponseWriter, _ *http.Request) {
@@ -390,8 +412,29 @@ func (s *Server) user(next func(http.ResponseWriter, *http.Request, *session)) h
 		if !s.remap(w, r, sess, false) {
 			return
 		}
+		if !s.standing(w, r, sess) {
+			return
+		}
 		next(w, r, sess)
 	}
+}
+
+// standing checks the session's account against the account directory:
+// a suspended account's session ends (403), and an account whose standing
+// cannot be confirmed is answered 503. It reports whether to go on.
+func (s *Server) standing(w http.ResponseWriter, r *http.Request, sess *session) bool {
+	ref := s.o.Guard.Check(r.Context(), sess.p.LocalUser)
+	if ref == nil {
+		return true
+	}
+	if ref.Status == http.StatusForbidden {
+		s.sessions.end(sess)
+		setCookie(w, sessionCookie, "", 0)
+	} else {
+		w.Header().Set("Retry-After", suspension.RetryAfter)
+	}
+	writeJSON(w, ref.Status, map[string]string{"error": ref.Code, "detail": ref.Detail})
+	return false
 }
 
 // throttled counts the request for the session's account, not for the
@@ -470,6 +513,8 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 		"admin":      s.isAdmin(sess.p.LocalUser),
 		"csrf_token": sess.csrf,
 		"expires_at": sess.expires.Unix(),
+		"created_at": sess.created.Unix(),
+		"linking":    len(s.linkProviders()) > 0,
 	})
 }
 

@@ -219,6 +219,9 @@ type rootParts struct {
 	cmdLn  net.Listener // the command socket's own bind, outside condor_master
 	// webSecret is IRI_WEB_CLIENT_SECRET_FILE's content, read as root.
 	webSecret string
+	// linkSecrets are the IRI_AUTH_<p>_LINK_CLIENT_SECRET_FILE contents,
+	// read as root.
+	linkSecrets map[string]string
 	// m is the server's metrics; metricsToken is IRI_METRICS_TOKEN_FILE's
 	// content, read as root; metricsLn is IRI_METRICS_LISTEN's listener.
 	m            *metrics.Metrics
@@ -289,6 +292,10 @@ func rootPhase(ctx context.Context, cfg *config.Config, hc *htcconfig.Config, re
 	// The web interface's client secret, and its session file, which the
 	// server keeps writing after the drop.
 	if rp.webSecret, err = webSecret(cfg); err != nil {
+		rp.close()
+		return nil, err
+	}
+	if rp.linkSecrets, err = readLinkSecrets(cfg); err != nil {
 		rp.close()
 		return nil, err
 	}
@@ -467,8 +474,8 @@ func buildAuthenticators(cfg *config.Config, log *slog.Logger) ([]principal.Auth
 
 // buildChain is buildAuthenticators' chain, read through lookup; nil when
 // no provider is configured.
-func buildChain(lookup auth.Lookup, log *slog.Logger) (*auth.Chain, error) {
-	chain, err := auth.FromConfig(lookup, auth.WithLogger(log))
+func buildChain(lookup auth.Lookup, log *slog.Logger, opts ...auth.Option) (*auth.Chain, error) {
+	chain, err := auth.FromConfig(lookup, append([]auth.Option{auth.WithLogger(log)}, opts...)...)
 	if errors.Is(err, auth.ErrNoProviders) {
 		log.Warn("no authentication provider configured; secured operations answer 401")
 		return nil, nil
