@@ -67,6 +67,8 @@ type KeySource struct {
 	disc        *Discovery
 	discAt      time.Time
 	discAttempt time.Time // when a discovery fetch was last attempted
+	discErr     error     // the last discovery fetch's error, while none has succeeded
+	keysErr     error     // the last key fetch's error, while none has succeeded
 }
 
 // NewKeySource returns a KeySource. It does not fetch anything.
@@ -102,13 +104,18 @@ func (s *KeySource) Discovery(ctx context.Context) (Discovery, error) {
 	}
 	now := s.cfg.Now()
 	s.mu.Lock()
-	if s.disc != nil && (now.Sub(s.discAt) < s.cfg.CacheTTL ||
-		(!s.discAttempt.IsZero() && now.Sub(s.discAttempt) < s.cfg.MinRefreshInterval)) {
+	tooSoon := !s.discAttempt.IsZero() && now.Sub(s.discAttempt) < s.cfg.MinRefreshInterval
+	if s.disc != nil && (now.Sub(s.discAt) < s.cfg.CacheTTL || tooSoon) {
 		// Fresh, or stale with a refetch attempted too recently: a
 		// failing issuer is not asked again on every request.
 		d := *s.disc
 		s.mu.Unlock()
 		return d, nil
+	}
+	if s.disc == nil && tooSoon && s.discErr != nil {
+		err := s.discErr
+		s.mu.Unlock()
+		return Discovery{}, err
 	}
 	s.discAttempt = now
 	s.mu.Unlock()
@@ -123,8 +130,10 @@ func (s *KeySource) Discovery(ctx context.Context) (Discovery, error) {
 				"url", s.cfg.DiscoveryURL, "error", err)
 			return *s.disc, nil
 		}
-		return Discovery{}, fmt.Errorf("fetching discovery document %s: %w", s.cfg.DiscoveryURL, err)
+		s.discErr = fmt.Errorf("fetching discovery document %s: %w", s.cfg.DiscoveryURL, err)
+		return Discovery{}, s.discErr
 	}
+	s.discErr = nil
 	s.disc = &d
 	s.discAt = now
 	return d, nil
@@ -159,16 +168,31 @@ func (s *KeySource) refresh(ctx context.Context, force bool) error {
 		s.mu.Unlock()
 		return nil
 	}
+	if !have && tooSoon && s.keysErr != nil {
+		// No key set yet and a fetch just failed: do not ask the
+		// issuer again for every token that names it.
+		err := s.keysErr
+		s.mu.Unlock()
+		return err
+	}
 	s.lastAttempt = now
 	s.mu.Unlock()
 
+	fail := func(err error) error {
+		s.mu.Lock()
+		if s.keys == nil {
+			s.keysErr = err
+		}
+		s.mu.Unlock()
+		return err
+	}
 	url, err := s.jwksURL(ctx)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	var set jose.JSONWebKeySet
 	if err := s.getJSON(ctx, url, &set); err != nil {
-		return fmt.Errorf("fetching JWKS %s: %w", url, err)
+		return fail(fmt.Errorf("fetching JWKS %s: %w", url, err))
 	}
 	keys := make([]jose.JSONWebKey, 0, len(set.Keys))
 	for _, k := range set.Keys {
@@ -186,6 +210,7 @@ func (s *KeySource) refresh(ctx context.Context, force bool) error {
 	s.mu.Lock()
 	s.keys = keys
 	s.keysAt = now
+	s.keysErr = nil
 	s.mu.Unlock()
 	return nil
 }

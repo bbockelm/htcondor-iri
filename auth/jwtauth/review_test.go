@@ -75,3 +75,43 @@ func mustMint(t *testing.T, iss *tokenissuer.Issuer) string {
 	}
 	return s
 }
+
+// TestReview_UnreachableIssuerIsRateLimited: before any key set has been
+// fetched (an issuer unreachable when the server starts), every token
+// naming the issuer — forged ones included, since nothing is verified yet —
+// makes the server fetch the discovery document and JWKS again. Expected:
+// fetch attempts obey MinRefreshInterval whether or not a key set is
+// cached.
+func TestReview_UnreachableIssuerIsRateLimited(t *testing.T) {
+	clk := &clock{t: time.Unix(1_800_000_000, 0)}
+	iss, err := tokenissuer.New(tokenissuer.Options{Now: clk.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		http.Error(w, "down", http.StatusBadGateway)
+	}))
+	t.Cleanup(srv.Close)
+	iss.SetURL(srv.URL)
+	keys, err := NewKeySource(KeySourceConfig{
+		DiscoveryURL: srv.URL + tokenissuer.DiscoveryPath, Client: srv.Client(),
+		CacheTTL: time.Hour, MinRefreshInterval: 30 * time.Second, Now: clk.Now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := New(Config{Issuer: srv.URL, Audiences: []string{aud}, Keys: keys, Now: clk.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 10 {
+		if _, err := v.Verify(context.Background(), mustMint(t, iss)); err == nil {
+			t.Fatal("verified with no keys")
+		}
+	}
+	if n := hits.Load(); n > 2 {
+		t.Errorf("10 requests while the issuer is unreachable made %d fetches; want them rate-limited", n)
+	}
+}
