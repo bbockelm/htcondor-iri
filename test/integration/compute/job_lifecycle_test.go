@@ -68,10 +68,21 @@ func do(ctx context.Context, t *testing.T, c *condortest.Client, method, path st
 }
 
 // jobAttrs reads attributes of a job from the queue, else htcondordb's
-// history.
+// history. A job that has just left the queue can take a moment to reach
+// htcondordb's history: it waits up to a minute for the job to be in one
+// of them.
 func jobAttrs(ctx context.Context, t *testing.T, env *condortest.Env, id string, attrs ...string) map[string]string {
 	t.Helper()
-	v, _, err := env.JobAttrs(ctx, id, attrs...)
+	var v map[string]string
+	err := condortest.Poll(ctx, time.Minute, 250*time.Millisecond, func(ctx context.Context) (bool, error) {
+		var where string
+		var err error
+		v, where, err = env.JobAttrs(ctx, id, attrs...)
+		if err == nil && where == "" {
+			err = fmt.Errorf("job %s is in neither the queue nor htcondordb's history", id)
+		}
+		return err == nil, err
+	})
 	if err != nil {
 		t.Logf("reading %v of job %s: %v", attrs, id, err)
 	}
