@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/bbockelm/htcondor-iri/auth"
-	"github.com/bbockelm/htcondor-iri/backend/memstatus"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/iri"
 	"github.com/bbockelm/htcondor-iri/principal"
@@ -35,6 +34,13 @@ func runServe(args []string, _, stderr io.Writer) int {
 		level = slog.LevelDebug
 	}
 	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: level}))
+	// The HTCondor client libraries log every connection at INFO through
+	// slog's default logger; keep that to warnings unless debugging.
+	libLevel := slog.LevelWarn
+	if *debug {
+		libLevel = slog.LevelDebug
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: libLevel})))
 
 	cfg, err := loadConfig(*file)
 	if err != nil {
@@ -54,16 +60,28 @@ func runServe(args []string, _, stderr io.Writer) int {
 		return 1
 	}
 
+	conn := newConditionalConn(cfg)
+	if conn.err != nil {
+		log.Warn("no schedd connection", "error", conn.err)
+	}
+	account, err := buildAccount(cfg, conn, log)
+	if err != nil {
+		log.Error("account setup failed", "error", err)
+		return 1
+	}
+
 	deps := iri.Deps{
 		Catalog:        cfg.Catalog(time.Now()),
 		PublicURL:      cfg.PublicURL,
 		Authenticators: auths,
-		Status:         memstatus.New(),
+		Status:         buildStatus(cfg, conn, log),
+		Account:        account,
+		Storage:        buildStorage(cfg),
 		Logger:         log,
 	}
 
 	if cfg.Backend == config.BackendCE {
-		comp, err := buildCECompute(cfg, log)
+		comp, err := buildCECompute(cfg, conn, log)
 		if err != nil {
 			log.Error("CE compute backend", "error", err)
 			return 1
@@ -71,9 +89,23 @@ func runServe(args []string, _, stderr io.Writer) int {
 		deps.Compute = comp
 	}
 
+	handler := iri.New(deps)
+	if cfg.Topology == config.TopologyRemote {
+		// Off-host: the SciTokens issuer is how the server acts as a
+		// user toward the schedd, and its metadata and JWKS are served
+		// beside the API for the schedd host to fetch.
+		iss, closeIssuer, err := remoteIssuer(context.Background(), cfg, log)
+		if err != nil {
+			log.Error("SciTokens issuer setup failed", "error", err)
+			return 1
+		}
+		defer closeIssuer()
+		handler = iss.Mount(handler)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := serve(ctx, cfg, iri.New(deps), log); err != nil {
+	if err := serve(ctx, cfg, handler, log); err != nil {
 		log.Error("server failed", "error", err)
 		return 1
 	}

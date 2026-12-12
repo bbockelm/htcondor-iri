@@ -28,6 +28,12 @@ type Credentials interface {
 	ServiceToken(ctx context.Context) (string, error)
 }
 
+// MethodRestricter is implemented by Credentials whose tokens only some
+// authentication methods can present. Conn then offers exactly those.
+type MethodRestricter interface {
+	AuthMethods() []security.AuthMethod
+}
+
 // Conn is a backend's handle on one schedd and its htcondordb mirror.
 // It is safe for concurrent use.
 type Conn struct {
@@ -119,6 +125,10 @@ func (c *Conn) Schedd(ctx context.Context) (*htcondor.Schedd, error) {
 	return c.schedd, nil
 }
 
+// Collector returns the collector the schedd and htcondordb are located
+// through, or nil when the schedd is reached by address alone.
+func (c *Conn) Collector() *htcondor.Collector { return c.coll }
+
 // Mirror returns the htcondordb locator, or nil when none is configured.
 func (c *Conn) Mirror() *dbmirror.Locator { return c.mirror }
 
@@ -150,10 +160,14 @@ func (c *Conn) withToken(ctx context.Context, tok string) (context.Context, erro
 	if err != nil {
 		return nil, err
 	}
-	sec.AuthMethods = TokenOnly(sec.AuthMethods)
-	if m, ok := c.creds.(MethodLimiter); ok {
-		sec.AuthMethods = TokenOnly(m.AuthMethods())
+	if m, ok := c.creds.(MethodRestricter); ok {
+		// The credential names its own method (SCITOKENS for the
+		// off-host issuer), whatever this host's SEC_CLIENT_* list
+		// says. Its TLS trust anchors come from AUTH_SSL_CLIENT_*.
+		sec.AuthMethods = m.AuthMethods()
+		htcondor.ApplySSLClientTrust(c.cfg, sec)
 	}
+	sec.AuthMethods = TokenOnly(sec.AuthMethods)
 	if len(sec.AuthMethods) == 0 {
 		return nil, errors.New("condor: no token authentication method left to offer")
 	}
@@ -173,16 +187,6 @@ func TokenOnly(ms []security.AuthMethod) []security.AuthMethod {
 		out = append(out, m)
 	}
 	return out
-}
-
-// MethodLimiter is implemented by Credentials whose tokens only some
-// authentication methods can carry. The client then offers exactly those
-// methods, whatever SEC_CLIENT_AUTHENTICATION_METHODS says: a daemon picks the first method in its own list that the client
-// also offers, and a method the token cannot satisfy (SCITOKENS for an
-// IDTOKEN, or SSL, which maps an anonymous client to unauthenticated) would
-// win on a daemon that lists it first, as an HTCondor-CE's schedd does.
-type MethodLimiter interface {
-	AuthMethods() []security.AuthMethod
 }
 
 // IDTokens mints IDTOKENs signed with the pool's signing key, for the
@@ -213,8 +217,11 @@ type cachedToken struct {
 	exp time.Time
 }
 
-// AuthMethods implements MethodLimiter: an IDTOKEN authenticates only
-// through IDTOKENS.
+// AuthMethods implements MethodRestricter: an IDTOKEN authenticates only
+// through IDTOKENS. Offering more loses on a daemon that lists another
+// method first, as an HTCondor-CE's schedd lists SCITOKENS: the daemon
+// picks that method, the client has nothing for it, and the connection
+// falls through to an anonymous SSL mapping.
 func (t *IDTokens) AuthMethods() []security.AuthMethod {
 	return []security.AuthMethod{security.AuthToken}
 }

@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/htcondor/cedar/security"
+	htcondor "github.com/htcondor/golang-htcondor"
+	"github.com/htcondor/golang-htcondor/config"
 )
 
 func TestTokenOnlyDropsProcessIdentity(t *testing.T) {
@@ -91,11 +93,66 @@ func TestIDTokensMintAndCache(t *testing.T) {
 
 func TestIDTokensOfferOnlyTOKEN(t *testing.T) {
 	var creds Credentials = &IDTokens{}
-	m, ok := creds.(MethodLimiter)
+	m, ok := creds.(MethodRestricter)
 	if !ok {
 		t.Fatal("IDTokens does not limit the methods it is offered with")
 	}
 	if got := m.AuthMethods(); !slices.Equal(got, []security.AuthMethod{security.AuthToken}) {
 		t.Fatalf("AuthMethods = %v, want [TOKEN]", got)
+	}
+}
+
+// restrictedCreds is a Credentials that presents its tokens over SCITOKENS
+// only, as the off-host issuer does.
+type restrictedCreds struct{ methods []security.AuthMethod }
+
+func (restrictedCreds) UserToken(_ context.Context, u string) (string, error) { return "tok-" + u, nil }
+func (restrictedCreds) ServiceToken(context.Context) (string, error)          { return "tok-svc", nil }
+func (r restrictedCreds) AuthMethods() []security.AuthMethod                  { return r.methods }
+
+func TestMethodRestricterReplacesConfiguredMethods(t *testing.T) {
+	cfg, err := config.NewFromReader(strings.NewReader(
+		"SEC_CLIENT_AUTHENTICATION_METHODS = FS, IDTOKENS\n" +
+			"AUTH_SSL_CLIENT_CAFILE = /etc/iri/ca.pem\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		methods []security.AuthMethod
+		want    []security.AuthMethod
+	}{
+		{"scitokens", []security.AuthMethod{security.AuthSciTokens}, []security.AuthMethod{security.AuthSciTokens}},
+		// FS is dropped even when the credential asks for it.
+		{"fs dropped", []security.AuthMethod{security.AuthFS, security.AuthSciTokens}, []security.AuthMethod{security.AuthSciTokens}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := New(Options{Config: cfg, Credentials: restrictedCreds{tc.methods}, ScheddAddress: "<127.0.0.1:9618>"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, err := c.AsUser(context.Background(), "alice")
+			if err != nil {
+				t.Fatal(err)
+			}
+			sec, ok := htcondor.GetSecurityConfigFromContext(ctx)
+			if !ok {
+				t.Fatal("no security config in the context")
+			}
+			if !slices.Equal(sec.AuthMethods, tc.want) {
+				t.Errorf("methods = %v, want %v", sec.AuthMethods, tc.want)
+			}
+			if sec.Token != "tok-alice" || sec.CAFile != "/etc/iri/ca.pem" || sec.Authentication != security.SecurityRequired {
+				t.Errorf("token %q cafile %q authentication %v", sec.Token, sec.CAFile, sec.Authentication)
+			}
+		})
+	}
+	// Only FS asked for: nothing is left to offer, and AsUser refuses.
+	c, err := New(Options{Config: cfg, Credentials: restrictedCreds{[]security.AuthMethod{security.AuthFS}}, ScheddAddress: "<127.0.0.1:9618>"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.AsUser(context.Background(), "alice"); err == nil {
+		t.Error("AsUser offered FS")
 	}
 }

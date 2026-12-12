@@ -10,6 +10,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -52,6 +53,12 @@ const (
 	AccountHTCondor = "htcondor"
 	AccountSlurm    = "slurm"
 	AccountNone     = "none"
+)
+
+// Status stores.
+const (
+	StatusStoreHTCondorDB = "htcondordb"
+	StatusStoreMemory     = "memory"
 )
 
 // logicalNames are the IRI LogicalName values a filesystem may claim.
@@ -99,6 +106,17 @@ type Filesystem struct {
 	Root        string // IRI_FILESYSTEM_<name>_ROOT, absolute and cleaned
 	LogicalName string // IRI_FILESYSTEM_<name>_LOGICAL_NAME, an IRI LogicalName
 	Description string // IRI_FILESYSTEM_<name>_DESCRIPTION, optional
+	// UserPath (IRI_FILESYSTEM_<name>_USER_PATH) is the storage location a
+	// user is given on this filesystem, an absolute path under Root in
+	// which %u stands for the local user name. Default: <Root>/%u for the
+	// home logical name, Root itself otherwise.
+	UserPath string
+	// Type (IRI_FILESYSTEM_<name>_TYPE) labels the underlying filesystem
+	// (e.g. nfs, lustre) in storage locations; optional.
+	Type string
+	// PurgeDays (IRI_FILESYSTEM_<name>_PURGE_DAYS) is the days of
+	// inactivity after which files are purged; 0 means no purge policy.
+	PurgeDays int
 }
 
 // AuthProvider is one IRI_AUTH_PROVIDERS entry. Knobs beyond the ones
@@ -142,6 +160,30 @@ type Config struct {
 
 	AccountSource    string // IRI_ACCOUNT_SOURCE: htcondor, slurm or none (default)
 	AccountAttribute string // IRI_ACCOUNT_ATTRIBUTE, default ProjectName
+	// AccountCoresPerNode (IRI_ACCOUNT_CORES_PER_NODE) converts core-hours
+	// to node-hours. 0 (the default) counts each job as one node.
+	AccountCoresPerNode int
+	// AccountAllocations (IRI_ACCOUNT_ALLOCATIONS, "project:node-hours"
+	// entries) are the per-project compute allocations. A project with no
+	// entry gets AccountDefaultAllocation (IRI_ACCOUNT_DEFAULT_ALLOCATION);
+	// when that is 0 too, the project has no allocation.
+	AccountAllocations       map[string]float64
+	AccountDefaultAllocation float64
+	// AccountHistoryLimit (IRI_ACCOUNT_HISTORY_LIMIT) caps the history
+	// records one usage computation reads. Default 100000.
+	AccountHistoryLimit int
+
+	// ServiceUser (IRI_SERVICE_USER) is the server's own local account,
+	// the identity it uses toward htcondordb and that owns the iri_*
+	// tables. Default htcondor-iri.
+	ServiceUser string
+	// StatusStore (IRI_STATUS_STORE) keeps incidents and events: htcondordb
+	// (the default) or memory (lost on restart; for development).
+	StatusStore string
+
+	// PelicanFederation (IRI_PELICAN_FEDERATION_URL), when set, is
+	// advertised as a service:dtn resource.
+	PelicanFederation string
 
 	HTCondorDBAddress string // IRI_HTCONDORDB_ADDRESS; empty: locate through the collector
 
@@ -151,6 +193,9 @@ type Config struct {
 
 	// CE holds the CE-mode knobs (IRI_CE_*).
 	CE CEConfig
+	// Issuer is the off-host SciTokens issuer (IRI_ISSUER_*); validated
+	// only in the REMOTE topology.
+	Issuer Issuer
 
 	// Warnings are problems that do not stop the server.
 	Warnings []string
@@ -189,7 +234,10 @@ func LoadFile(path string) (*Config, error) {
 	return FromParams(p)
 }
 
-var nameRE = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+var (
+	nameRE = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+	attrRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+)
 
 // FromParams validates the IRI_* knobs in p. The error, if any, lists every
 // problem found, each naming its knob.
@@ -295,6 +343,9 @@ func FromParams(p Params) (*Config, error) {
 		if !contains(logicalNames, fs.LogicalName) {
 			r.errf("IRI_FILESYSTEM_"+name+"_LOGICAL_NAME", "%q is not an IRI logical name (%s)", fs.LogicalName, strings.Join(logicalNames, ", "))
 		}
+		fs.Type = r.str("IRI_FILESYSTEM_"+name+"_TYPE", "")
+		fs.PurgeDays = r.nonNegInt("IRI_FILESYSTEM_"+name+"_PURGE_DAYS", 0)
+		fs.UserPath = r.userPath("IRI_FILESYSTEM_"+name+"_USER_PATH", fs)
 		c.Filesystems = append(c.Filesystems, fs)
 	}
 
@@ -335,6 +386,29 @@ func FromParams(p Params) (*Config, error) {
 		r.errf("IRI_ACCOUNT_SOURCE", "must be htcondor, slurm or none, not %q", c.AccountSource)
 	}
 	c.AccountAttribute = r.str("IRI_ACCOUNT_ATTRIBUTE", "ProjectName")
+	if !attrRE.MatchString(c.AccountAttribute) {
+		r.errf("IRI_ACCOUNT_ATTRIBUTE", "%q is not a ClassAd attribute name", c.AccountAttribute)
+	}
+	c.AccountCoresPerNode = r.nonNegInt("IRI_ACCOUNT_CORES_PER_NODE", 0)
+	c.AccountDefaultAllocation = r.nonNegFloat("IRI_ACCOUNT_DEFAULT_ALLOCATION")
+	c.AccountAllocations = r.allocations("IRI_ACCOUNT_ALLOCATIONS")
+	c.AccountHistoryLimit = r.nonNegInt("IRI_ACCOUNT_HISTORY_LIMIT", 100000)
+	if c.AccountHistoryLimit == 0 {
+		r.errf("IRI_ACCOUNT_HISTORY_LIMIT", "must be positive")
+	}
+
+	c.ServiceUser = r.str("IRI_SERVICE_USER", "htcondor-iri")
+	c.StatusStore = strings.ToLower(r.str("IRI_STATUS_STORE", StatusStoreHTCondorDB))
+	if c.StatusStore != StatusStoreHTCondorDB && c.StatusStore != StatusStoreMemory {
+		r.errf("IRI_STATUS_STORE", "must be htcondordb or memory, not %q", c.StatusStore)
+	}
+	c.PelicanFederation = strings.TrimRight(r.str("IRI_PELICAN_FEDERATION_URL", ""), "/")
+	if c.PelicanFederation != "" {
+		u, err := url.Parse(c.PelicanFederation)
+		if err != nil || (u.Scheme != "pelican" && u.Scheme != "osdf" && u.Scheme != "https") || u.Host == "" {
+			r.errf("IRI_PELICAN_FEDERATION_URL", "%q is not a pelican://, osdf:// or https:// federation URL", c.PelicanFederation)
+		}
+	}
 
 	c.HTCondorDBAddress = r.str("IRI_HTCONDORDB_ADDRESS", "")
 
@@ -351,6 +425,7 @@ func FromParams(p Params) (*Config, error) {
 	}
 
 	c.CE = r.ce()
+	c.Issuer = readIssuer(&r, c)
 
 	if len(r.errs) > 0 {
 		return nil, &Error{Problems: r.errs}
@@ -429,6 +504,88 @@ func (r *reader) names(knob string) []string {
 	return out
 }
 
+func (r *reader) nonNegInt(knob string, def int) int {
+	raw := r.str(knob, "")
+	if raw == "" {
+		return def
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		r.errf(knob, "must be a non-negative integer, not %q", raw)
+		return def
+	}
+	return n
+}
+
+func (r *reader) nonNegFloat(knob string) float64 {
+	raw := r.str(knob, "")
+	if raw == "" {
+		return 0
+	}
+	f, err := strconv.ParseFloat(raw, 64)
+	if err != nil || f < 0 || math.IsInf(f, 0) || math.IsNaN(f) {
+		r.errf(knob, "must be a non-negative number, not %q", raw)
+		return 0
+	}
+	return f
+}
+
+// allocations reads "project:node-hours" entries separated by commas or
+// white space. Project names are compared exactly, as job attribute
+// values are.
+func (r *reader) allocations(knob string) map[string]float64 {
+	raw := r.str(knob, "")
+	if raw == "" {
+		return nil
+	}
+	out := map[string]float64{}
+	for _, e := range strings.FieldsFunc(raw, func(c rune) bool { return c == ',' || c == ' ' || c == '\t' }) {
+		i := strings.LastIndex(e, ":")
+		if i <= 0 {
+			r.errf(knob, "entry %q is not project:node-hours", e)
+			continue
+		}
+		f, err := strconv.ParseFloat(e[i+1:], 64)
+		if err != nil || f < 0 || math.IsInf(f, 0) || math.IsNaN(f) {
+			r.errf(knob, "entry %q: %q is not a non-negative number of node-hours", e, e[i+1:])
+			continue
+		}
+		if _, dup := out[e[:i]]; dup {
+			r.errf(knob, "project %q is listed twice", e[:i])
+			continue
+		}
+		out[e[:i]] = f
+	}
+	return out
+}
+
+// userPath reads a filesystem's USER_PATH knob: an absolute path under
+// the root, %u standing for the user.
+func (r *reader) userPath(knob string, fs Filesystem) string {
+	def := fs.Root
+	if fs.LogicalName == "home" && fs.Root != "" {
+		def = filepath.Join(fs.Root, "%u")
+	}
+	p := r.str(knob, def)
+	if p == def || fs.Root == "" {
+		return p
+	}
+	clean := filepath.Clean(p)
+	if !filepath.IsAbs(clean) {
+		r.errf(knob, "%q is not an absolute path", p)
+		return def
+	}
+	if clean != fs.Root && !strings.HasPrefix(clean, fs.Root+"/") {
+		r.errf(knob, "%q is not under the filesystem root %s", p, fs.Root)
+		return def
+	}
+	if strings.Contains(strings.ReplaceAll(clean, "%u", ""), "%") {
+		r.errf(knob, "%q: %%u is the only substitution", p)
+		return def
+	}
+	return clean
+}
+
 func splitLocation(loc string) (locality, state, country string) {
 	parts := strings.Split(loc, ",")
 	for i := range parts {
@@ -463,6 +620,9 @@ func (c *Config) Resources() []ResourceSummary {
 	}
 	for _, fs := range c.Filesystems {
 		out = append(out, ResourceSummary{Kind: KindFilesystem, Name: fs.Name, ID: fs.ID, Detail: fs.Root})
+	}
+	if c.PelicanFederation != "" {
+		out = append(out, ResourceSummary{Kind: KindService, Name: PelicanResourceName, ID: c.PelicanResourceID(), Detail: c.PelicanFederation})
 	}
 	return out
 }

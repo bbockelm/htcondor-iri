@@ -171,7 +171,7 @@ func Translate(spec api.JobSpec, o TranslateOptions) (*Translation, error) {
 			return nil, iri.Unprocessable("directory", "is required (the user has no home directory to default to)")
 		}
 		dir = o.HomeDir
-		note("directory: not given; the job runs in %s", dir)
+		note("directory: not given, so the job runs in %s", dir)
 	}
 	dir = filepath.Clean(dir)
 	if why := unsafeDir(dir); why != "" {
@@ -285,7 +285,7 @@ func Translate(spec api.JobSpec, o TranslateOptions) (*Translation, error) {
 	if exclusive {
 		switch o.Exclusive {
 		case ExclusiveIgnore:
-			note("resources.exclusive_node_use: ignored; the job may share its nodes")
+			note("resources.exclusive_node_use: ignored, so the job may share its nodes")
 		case ExclusiveReject:
 			return nil, iri.NotImplemented("resources.exclusive_node_use", "exclusive node use is not offered here; set it to false")
 		default:
