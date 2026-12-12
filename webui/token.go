@@ -16,6 +16,7 @@ import (
 	"github.com/go-jose/go-jose/v4/jwt"
 
 	"github.com/bbockelm/htcondor-iri/auth/oidc"
+	"github.com/bbockelm/htcondor-iri/internal/metrics"
 	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 	"github.com/bbockelm/htcondor-iri/principal"
 )
@@ -134,6 +135,7 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request, sess *sessi
 		return
 	}
 	tok, exp, err := s.tokens.mint(sess)
+	s.o.Metrics.TokenMinted(metrics.TokenWebSession, err)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "cannot make a token"})
 		return

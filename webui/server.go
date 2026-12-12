@@ -28,6 +28,8 @@ import (
 	"time"
 
 	"github.com/bbockelm/htcondor-iri/auth/oidc"
+	"github.com/bbockelm/htcondor-iri/internal/metrics"
+	"github.com/bbockelm/htcondor-iri/internal/opname"
 	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 	"github.com/bbockelm/htcondor-iri/iri"
 )
@@ -74,6 +76,14 @@ type Options struct {
 	// Watcher streams the mirror's changes for live updates; nil: none
 	// (the pages re-query instead).
 	Watcher Watcher
+	// Metrics counts logins and session token mints, and supplies the
+	// admin dashboard's rates and probes; nil: none.
+	Metrics *metrics.Metrics
+	// Hours supplies the admin dashboard's hour-by-hour counts; nil: none.
+	Hours Hours
+	// CoresPerNode converts core-hours to node-hours on the dashboards
+	// (IRI_ACCOUNT_CORES_PER_NODE); 0 counts each job as one node.
+	CoresPerNode int
 }
 
 // Limits are the filesystem operations' size limits, in bytes, that the
@@ -110,9 +120,10 @@ type Server struct {
 	mux      *http.ServeMux
 	// api is the API handler Mount was given; the API reference's example
 	// fill calls it.
-	api      atomic.Pointer[http.Handler]
-	tryCache tryCache
-	events   *hub // nil without a Watcher
+	api       atomic.Pointer[http.Handler]
+	tryCache  tryCache
+	events    *hub // nil without a Watcher
+	adminDash adminCache
 }
 
 // New returns the web interface.
@@ -190,6 +201,8 @@ func New(o Options) (*Server, error) {
 	mux.HandleFunc("GET /web/api/events", s.user(s.handleEvents))
 	mux.HandleFunc("GET /web/api/admin/overview", s.admin(s.handleAdminOverview))
 	mux.HandleFunc("GET /web/api/admin/activity", s.admin(s.handleAdminActivity))
+	mux.HandleFunc("GET /web/api/dashboard", s.user(s.handleDashboard))
+	mux.HandleFunc("GET /web/api/admin/dashboard", s.admin(s.handleAdminDashboard))
 	mux.HandleFunc("GET /web/api/docs", s.handleDocIndex)
 	mux.HandleFunc("GET /web/api/docs/{section}/{page}", s.handleDocPage)
 	mux.HandleFunc("/web/api/", func(w http.ResponseWriter, _ *http.Request) {
@@ -278,10 +291,38 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := s.now()
 	sw := &statusWriter{ResponseWriter: w}
 	s.mux.ServeHTTP(sw, r)
+	opname.Set(r.Context(), routeName(r.Pattern))
 	if strings.HasPrefix(r.URL.Path, "/_next/") {
 		return
 	}
 	s.log.DebugContext(r.Context(), "web access", "method", r.Method, "path", r.URL.Path, "status", sw.code(), "duration_ms", s.now().Sub(start).Milliseconds())
+}
+
+// routeName is the operation name of a web interface route: "web" and
+// its path pattern, or "web_page" for the pages and their files.
+func routeName(pattern string) string {
+	_, p, ok := strings.Cut(pattern, " ")
+	if !ok {
+		p = pattern
+	}
+	switch p {
+	case "", "/":
+		return "web_page"
+	case SessionPrefix:
+		return "web_unknown"
+	}
+	return "web " + p
+}
+
+// ActiveSessions is the number of logins in effect.
+func (s *Server) ActiveSessions() int { return s.sessions.count() }
+
+// ActiveStreams is the number of live-update streams being served.
+func (s *Server) ActiveStreams() int64 {
+	if s.events == nil {
+		return 0
+	}
+	return s.events.active.Load()
 }
 
 // ContentSecurityPolicy is sent with every web interface response.

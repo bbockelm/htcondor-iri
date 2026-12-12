@@ -242,6 +242,18 @@ Read only with `IRI_WEB_ENABLE = true` ([Web interface](web-interface.md)).
 | `IRI_WEB_SESSION_LIFETIME` | `28800` | How long a login lasts. |
 | `IRI_WEB_ACTIVITY_WINDOW` | `1209600` | How far back the activity pages read history: the jobs that left the queue within it. |
 
+## Metrics
+
+[Monitoring](monitoring.md) describes `/metrics` and the counters kept in htcondordb.
+
+| Knob | Default | Meaning |
+|---|---|---|
+| `IRI_METRICS_LISTEN` | | An address (`host:port`) where `/metrics` is served over plain HTTP, without authentication. Empty: no such listener; `/metrics` on `IRI_LISTEN` then needs a bearer token. *Restart.* |
+| `IRI_METRICS_TOKEN_FILE` | | Absolute path of a file holding a bearer token (at least 16 characters) that reads `/metrics` on `IRI_LISTEN`. Read as root at start. API tokens of the accounts in `IRI_WEB_ADMINS` read it too. *Restart.* |
+| `IRI_METRICS_INSTANCE` | `<host>:<IRI_LISTEN port>` | The name this server keeps its counters under in the `iri_metrics` table. Each server sharing one htcondordb needs its own. *Restart.* |
+| `IRI_METRICS_PERSIST_INTERVAL` | `60` | Seconds between writes of the counters to htcondordb (at least 10); they are also written at a clean stop. `0` keeps them in memory: they start from zero at each start. *Restart.* |
+| `IRI_METRICS_HISTORY_DAYS` | `14` | Days of hour-by-hour counts kept for the admin page, 1 to 90. *Restart.* |
+
 ## condor_master
 
 Co-located, the schedd host's `condor_master` starts the server:
@@ -263,7 +275,7 @@ The package's `60-htcondor-iri.conf` sets `IRI` and `IRI_ARGS`.
 | `AUTH_SSL_SERVER_CERTFILE`, `AUTH_SSL_SERVER_KEYFILE` | server's host | The host's certificate, served when `IRI_TLS_CERTIFICATE_FILE` and `IRI_TLS_KEY_FILE` are unset. |
 | `COLLECTOR_HOST` | server's host | Where the schedd and htcondordb are located. |
 | `SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY` | schedd's host | Optional: `1` brings job states to htcondordb within a second ([htcondordb](htcondordb.md)). |
-| `HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER`, `HTCONDORDB_TABLE_IRI_EVENTS_OWNER`, `HTCONDORDB_TABLE_IRI_ALLOCATIONS_OWNER`, `HTCONDORDB_TABLE_IRI_ALLOCATION_CHANGES_OWNER`, `HTCONDORDB_TABLE_IRI_USAGE_LEDGER_OWNER`, `HTCONDORDB_TABLE_IRI_USAGE_RUNNING_OWNER` | schedd's host | `htcondor-iri@$(UID_DOMAIN)`, set by the package's `60-htcondor-iri.conf` ([htcondordb](htcondordb.md), [Allocations](allocations.md#tables)). |
+| `HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER`, `HTCONDORDB_TABLE_IRI_EVENTS_OWNER`, `HTCONDORDB_TABLE_IRI_ALLOCATIONS_OWNER`, `HTCONDORDB_TABLE_IRI_ALLOCATION_CHANGES_OWNER`, `HTCONDORDB_TABLE_IRI_USAGE_LEDGER_OWNER`, `HTCONDORDB_TABLE_IRI_USAGE_RUNNING_OWNER`, `HTCONDORDB_TABLE_IRI_METRICS_OWNER` | schedd's host | `htcondor-iri@$(UID_DOMAIN)`, set by the package's `60-htcondor-iri.conf` ([htcondordb](htcondordb.md), [Allocations](allocations.md#tables)). |
 | `START_LOCAL_UNIVERSE` | CE | Admits the task jobs ([HTCondor-CE](ce.md#let-task-jobs-run-in-the-local-universe)), and off-host the route-check jobs ([Off-host](offhost.md#on-the-ce)). |
 | `CERTIFICATE_MAPFILE`, `SCITOKENS_SERVER_AUDIENCE` | AP, off-host | Trust the issuer ([Off-host](offhost.md#on-the-ap)). |
 | `SCITOKENS_SERVER_AUDIENCE`, `HTCONDORDB.SEC_DEFAULT_AUTHENTICATION_METHODS` | CE, off-host | Trust the issuer; the mapfile line goes in `/etc/condor-ce/mapfiles.d/` ([Off-host](offhost.md#on-the-ce)). |

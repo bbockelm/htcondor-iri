@@ -28,6 +28,7 @@ import (
 	"github.com/bbockelm/htcondor-iri/auth"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
+	"github.com/bbockelm/htcondor-iri/internal/metrics"
 	"github.com/bbockelm/htcondor-iri/iri"
 )
 
@@ -80,7 +81,7 @@ func TestLiveConfig(t *testing.T) {
 	if _, pending := liveConfig(started, started); len(pending) != 0 {
 		t.Errorf("unchanged configuration has pending settings %q", pending)
 	}
-	if len(restartOnly) != 26 {
+	if len(restartOnly) != 27 {
 		t.Errorf("%d restart-only settings", len(restartOnly))
 	}
 }
@@ -107,6 +108,7 @@ func TestServeStandalone(t *testing.T) {
 			"IRI_TLS_CERTIFICATE_FILE =\n" +
 			"IRI_TLS_KEY_FILE =\n" +
 			"IRI_STATE_DIR = " + dir + "\n" +
+			"IRI_METRICS_LISTEN = 127.0.0.1:0\n" +
 			"IRI_FACILITY_NAME = " + name + "\n" +
 			"IRI_FACILITY_SHORT_NAME = test\n"
 	}
@@ -149,6 +151,25 @@ func TestServeStandalone(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get(iri.RequestIDHeader) == "" {
 		t.Fatalf("whoami without a token: %d, request id %q", resp.StatusCode, resp.Header.Get(iri.RequestIDHeader))
+	}
+	// /metrics: open on IRI_METRICS_LISTEN, a bearer token on the API's
+	// listener.
+	if resp, err := http.Get("http://" + addr + "/metrics"); err != nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("/metrics on the API's listener without a token: %v %v", resp, err)
+	} else {
+		_ = resp.Body.Close()
+	}
+	var metricsAddr string
+	waitFor(t, exited, &stderr, "the metrics listener", func() bool {
+		b, _ := os.ReadFile(logFile)
+		if m := metricsRE.FindSubmatch(b); m != nil {
+			metricsAddr = strings.Trim(string(m[1]), `"`)
+		}
+		return metricsAddr != ""
+	})
+	if text := getText(t, "http://"+metricsAddr+"/metrics"); !strings.Contains(text, `iri_http_requests_total{code="401",operation="whoami"} 1`) ||
+		!strings.Contains(text, `iri_auth_total{outcome="refused",provider="none",reason="missing_token"} 1`) {
+		t.Errorf("/metrics does not count the refused whoami:\n%s", text)
 	}
 
 	// Reconfig: the facility name applies at once, IRI_LISTEN at restart.
@@ -214,7 +235,25 @@ func waitFor(t *testing.T, exited chan error, stderr *bytes.Buffer, what string,
 	}
 }
 
-var listeningRE = regexp.MustCompile(`listening.*address=(\S+)`)
+var (
+	listeningRE = regexp.MustCompile(`listening.*address=(\S+)`)
+	metricsRE   = regexp.MustCompile(`serving metrics.*address=(\S+)`)
+)
+
+// getText is the body of a GET that must answer 200.
+func getText(t *testing.T, url string) string {
+	t.Helper()
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("%s: %s", url, resp.Status)
+	}
+	return string(b)
+}
 
 // listenAddress is the HTTP address the log says the server listens on.
 func listenAddress(logFile string) string {
@@ -392,10 +431,14 @@ func TestAugment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &server{rp: &rootParts{conn: &conditionalConn{err: errors.New("no schedd in this test")}}, lim: buildLimits(cfg, quiet)}
+	m := metrics.New(metrics.BuildInfo{})
+	s := &server{rp: &rootParts{conn: &conditionalConn{err: errors.New("no schedd in this test")}, m: m}, lim: buildLimits(cfg, quiet)}
+	m.SetLimits(s.lim.in, s.lim.schedd, s.lim.db)
 	s.cfg.Store(cfg)
 	s.pending.Store(&[]string{"IRI_LISTEN"})
-	s.requests.Add(3)
+	for range 3 {
+		m.Request("getJobs", http.StatusOK, time.Millisecond, false)
+	}
 	ad := classad.New()
 	s.augment(ad)
 	for attr, want := range map[string]string{

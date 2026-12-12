@@ -198,6 +198,9 @@ type ReconcilerOptions struct {
 	DepartedTTL time.Duration
 	// Enforcer, when set, acts on the balances after each pass.
 	Enforcer Enforcer
+	// Observe, when set, is told of each pass Run makes: its result, its
+	// error and how long it took.
+	Observe func(res PassResult, err error, took time.Duration)
 	// Now is the clock; nil means time.Now.
 	Now    func() time.Time
 	Logger *slog.Logger
@@ -793,7 +796,11 @@ func (r *Reconciler) Run(ctx context.Context, interval time.Duration) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
+		start := r.o.Now()
 		res, err := r.Pass(ctx)
+		if r.o.Observe != nil && ctx.Err() == nil {
+			r.o.Observe(res, err, r.o.Now().Sub(start))
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return

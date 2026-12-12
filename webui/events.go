@@ -15,6 +15,7 @@ import (
 	"github.com/PelicanPlatform/classad/classad"
 
 	"github.com/bbockelm/htcondor-iri/backend/tasks"
+	"github.com/bbockelm/htcondor-iri/internal/opname"
 	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 )
 
@@ -321,6 +322,7 @@ func (h *hub) unsubscribe(s *subscriber) {
 
 // handleEvents serves the stream.
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, sess *session) {
+	opname.SetStreaming(r.Context())
 	if s.events == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Live updates need htcondordb."})
 		return

@@ -209,6 +209,7 @@ func (s *Server) handleCallback(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.sessions.create(pr, mapClaims)
 	setCookie(w, sessionCookie, id, s.o.SessionLifetime)
 	s.log.InfoContext(r.Context(), "web login", "user", pr.LocalUser, "provider", pr.Provider, "admin", s.isAdmin(pr.LocalUser))
+	s.o.Metrics.Login("ok")
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, p.Next, http.StatusFound)
 }
@@ -308,6 +309,7 @@ func (s *Server) sameOrigin(r *http.Request) bool {
 
 // loginError sends the browser to the home page with an error code.
 func (s *Server) loginError(w http.ResponseWriter, r *http.Request, code string) {
+	s.o.Metrics.Login(code)
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, "/?login_error="+code, http.StatusFound)
 }

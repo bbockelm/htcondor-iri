@@ -267,6 +267,8 @@ type Config struct {
 	TestTokensLocalOnly bool
 	// Web configures the browser interface (IRI_WEB_*).
 	Web Web
+	// Metrics configures the Prometheus metrics (IRI_METRICS_*).
+	Metrics Metrics
 
 	// Warnings are problems that do not stop the server.
 	Warnings []string
@@ -534,6 +536,7 @@ func FromParams(p Params) (*Config, error) {
 	c.Tasks = r.tasks()
 	c.Issuer = readIssuer(&r, c)
 	c.Web = r.web(c)
+	c.Metrics = r.metrics()
 
 	if len(r.errs) > 0 {
 		return nil, &Error{Problems: r.errs}

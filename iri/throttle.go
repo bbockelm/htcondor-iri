@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bbockelm/htcondor-iri/internal/opname"
 	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 )
 
@@ -80,6 +81,7 @@ func (t *throttle) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		req, ref = t.in.Begin(clientAddr(r, t.h.deps.TrustedProxies), t.login[r.URL.Path], t.credential(r))
 	}
 	if ref != nil {
+		opname.Set(r.Context(), "throttled")
 		t.h.refuse(w, r, ref)
 		return
 	}

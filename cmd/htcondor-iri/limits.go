@@ -6,9 +6,11 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/bbockelm/htcondor-iri/internal/config"
+	"github.com/bbockelm/htcondor-iri/internal/metrics"
 	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 	"github.com/bbockelm/htcondor-iri/iri"
 	"github.com/bbockelm/htcondor-iri/issuer"
@@ -103,6 +105,35 @@ func (l *limits) attrs() map[string]int64 {
 		out[prefix+"CallsBusy"] = gs.Busy
 		out[prefix+"CallsInFlight"] = gs.InFlight
 		out[prefix+"CallWaitSeconds"] = int64(gs.WaitTime.Seconds())
+	}
+	return out
+}
+
+// servedAttrs are attrs with the counters as /metrics serves them, which
+// continue from the totals stored in htcondordb; the gauges are the
+// limits' own.
+func (l *limits) servedAttrs(v metrics.Values) map[string]int64 {
+	out := l.attrs()
+	if v == nil {
+		return out
+	}
+	c := func(name string, kv ...string) int64 { return int64(v.Sum(metrics.Namespace+"_"+name, kv...)) }
+	out["IriRequestsThrottled"] = c("ratelimit_refused_total")
+	out["IriRateLimitEvictions"] = c("ratelimit_evictions_total")
+	for k := range out {
+		if reason, ok := strings.CutPrefix(k, "IriRequestsThrottled_"); ok {
+			out[k] = c("ratelimit_refused_total", "reason", reason)
+		}
+	}
+	for prefix, g := range map[string]*ratelimit.Gate{"IriSchedd": l.schedd, "IriHTCondorDB": l.db} {
+		t := g.Name()
+		if t == "" {
+			continue
+		}
+		out[prefix+"Calls"] = c("outgoing_calls_total", "target", t)
+		out[prefix+"CallsWaited"] = c("outgoing_waited_total", "target", t)
+		out[prefix+"CallsBusy"] = c("outgoing_busy_total", "target", t)
+		out[prefix+"CallWaitSeconds"] = c("outgoing_wait_seconds_total", "target", t)
 	}
 	return out
 }

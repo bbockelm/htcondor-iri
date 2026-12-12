@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+
+	"github.com/bbockelm/htcondor-iri/principal"
 )
 
 // RequestIDHeader is the response header carrying the request's id, which
@@ -56,5 +58,11 @@ func newRequestID() string {
 func (h *handler) authRefused(ctx context.Context, err error) {
 	if h.deps.AuthRefused != nil {
 		h.deps.AuthRefused(ctx, err)
+	}
+}
+
+func (h *handler) authAccepted(ctx context.Context, p principal.Principal) {
+	if h.deps.AuthAccepted != nil {
+		h.deps.AuthAccepted(ctx, p)
 	}
 }
