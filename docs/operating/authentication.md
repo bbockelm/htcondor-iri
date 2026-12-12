@@ -1,6 +1,6 @@
 # Authentication
 
-Every operation outside the public groups needs a bearer JWT. The server verifies it with one of the providers in `IRI_AUTH_PROVIDERS` and maps it to a local account; a token that maps to no account is refused with `401`. Everything the request does then runs as that account.
+Every operation outside the public groups needs a bearer JWT. The server verifies it with one of the providers in `IRI_AUTH_PROVIDERS` and maps it to a local account, through a mapping file or a [mapping service](#mapping-service); a token that maps to no account is refused with `401`. Everything the request does then runs as that account.
 
 ```
 IRI_AUTH_PROVIDERS = amsc cilogon
@@ -66,6 +66,98 @@ SCITOKENS /^https:\/\/cilogon\.org,http:\/\/cilogon\.org\/serverA\/users\/(56[0-
 ```
 
 The server rereads the mapfile when it changes (an `@include`d file only when the top file changes); it must be readable by `htcondor-iri`.
+
+Instead of the mapfile, or for the identities it does not map, the server can ask a mapping service ([Mapping service](#mapping-service)). At least one of `MAPFILE` and `MAPPING_URL` is required.
+
+## Mapping service
+
+An `oidc` provider with `MAPPING_URL` asks a service the site runs for the local account of each verified token:
+
+```
+IRI_AUTH_cilogon_MAPPING_URL = https://mapper.example.com/iri/map
+IRI_AUTH_cilogon_MAPPING_TOKEN_FILE = /etc/htcondor-iri/idmap.token
+IRI_AUTH_cilogon_MAPPING_CLAIMS = email
+```
+
+`mapper.example.com` stands for the site's own service.
+
+- With `MAPFILE` also set, the mapfile is looked up first; the service is asked only when it has no match.
+- The service is asked only after the token's signature, issuer, audience and lifetime are verified. The token itself is never sent.
+- `MAPPING_TOKEN_FILE` holds a credential the server sends as `Authorization: Bearer <credential>`: one line, no spaces. The file must be readable by `htcondor-iri` and not accessible to other users (`chown htcondor-iri: idmap.token; chmod 0600 idmap.token`). The server rereads it when it changes, so a new credential takes effect without a restart. It is never logged.
+- The service's certificate is verified against the system's CAs plus `MAPPING_CA_FILE`. Redirects are not followed.
+- Answers are cached per identity: a mapped one for `MAPPING_CACHE_TTL` seconds (default 300), an unmapped one for `MAPPING_NEGATIVE_CACHE_TTL` (default 60). Errors are not cached. Requests for the same identity at the same time share one call.
+- Any failure refuses the caller with `401` and logs a line `mapping service: refusing the caller` with the provider, the identity and the reason: the service unreachable, no answer within `MAPPING_TIMEOUT` seconds (default 5), or an answer outside the contract below. There are no retries.
+
+The service decides the account only. A caller's projects come from `IRI_ACCOUNT_SOURCE` ([Accounts and projects](accounts.md)).
+
+### Request
+
+`POST` to `MAPPING_URL`, with `Content-Type: application/json`, `Accept: application/json`, and the bearer credential when `MAPPING_TOKEN_FILE` is set:
+
+```json
+{
+  "provider": "cilogon",
+  "issuer": "https://cilogon.org",
+  "subject": "http://cilogon.org/serverA/users/1234",
+  "claims": {"email": "alice@example.edu"}
+}
+```
+
+| Member | Value |
+|---|---|
+| `provider` | The provider's name in `IRI_AUTH_PROVIDERS`. |
+| `issuer` | The token's `iss`. |
+| `subject` | The token's `sub`. |
+| `claims` | Each claim listed in `MAPPING_CLAIMS` that the token carries, with its value as in the token (a string, a list, any JSON value). An object, empty when there are none. |
+
+### Response
+
+`200` with a JSON object whose `user` member is the local account, or `null` when the identity maps to no account:
+
+```json
+{"user": "alice"}
+```
+
+```json
+{"user": null}
+```
+
+- Other members are ignored.
+- `user` must be a plain account name: a letter or `_`, then up to 63 letters, digits, `_`, `.` or `-`. `root` and `condor` are refused.
+- The body must be at most 64 KiB.
+- Any other status (`404` included), a redirect, a body that is not such an object, or an unusable name is a failure: the caller is refused and nothing is cached.
+- A service that refuses the server's credential should answer `401` or `403`; the server's log line then says so.
+
+A minimal service, for testing:
+
+```python
+#!/usr/bin/env python3
+import json, ssl
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+USERS = {("https://cilogon.org", "http://cilogon.org/serverA/users/1234"): "alice"}
+CREDENTIAL = open("/etc/idmap/credential").read().strip()
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        if self.headers.get("Authorization") != "Bearer " + CREDENTIAL:
+            self.send_response(401)
+            self.end_headers()
+            return
+        req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        body = json.dumps({"user": USERS.get((req["issuer"], req["subject"]))}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+server = HTTPServer(("", 8444), Handler)
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain("/etc/idmap/cert.pem", "/etc/idmap/key.pem")
+server.socket = ctx.wrap_socket(server.socket, server_side=True)
+server.serve_forever()
+```
 
 ## Other settings
 

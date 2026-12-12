@@ -270,7 +270,7 @@ IRI_ARGS = serve
   - optionally call the AmSC userinfo endpoint.
 
   `amsc_project_context` maps to a local user through a facility-maintained file. An entry may restrict a project to specific `sub` values. No entry means `401`.
-- `oidc`: any OIDC issuer (CILogon first), with `(iss, sub)` mapped to a local user by an HTCondor-syntax mapfile.
+- `oidc`: any OIDC issuer (CILogon first), with `(iss, sub)` mapped to a local user by an HTCondor-syntax mapfile, a site's HTTPS mapping service (`MAPPING_URL`), or both, the mapfile first. The service receives the verified `iss`, `sub` and configured claims, never the token, and answers `{"user": "<name>"}` or `{"user": null}`; answers are cached, and any failure refuses the caller. It maps identities only: projects still come from `IRI_ACCOUNT_SOURCE`.
 
 Both refuse `alg: none` and symmetric algorithms, and both refuse a token that maps to no local user.
 

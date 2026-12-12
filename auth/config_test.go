@@ -2,17 +2,24 @@ package auth_test
 
 import (
 	"context"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/bbockelm/htcondor-iri/auth"
 	"github.com/bbockelm/htcondor-iri/auth/amsc"
 	"github.com/bbockelm/htcondor-iri/auth/jwtauth"
+	"github.com/bbockelm/htcondor-iri/auth/mapcallout"
+	"github.com/bbockelm/htcondor-iri/auth/oidc"
 	"github.com/bbockelm/htcondor-iri/test/tokenissuer"
 )
 
@@ -215,7 +222,21 @@ func TestConfigErrors(t *testing.T) {
 		{"no issuer", func(m map[string]string) { delete(m, "IRI_AUTH_cilogon_ISSUER") }, "IRI_AUTH_cilogon_ISSUER is required"},
 		{"no audience", func(m map[string]string) { delete(m, "IRI_AUTH_amsc_AUDIENCE") }, "IRI_AUTH_amsc_AUDIENCE is required"},
 		{"no project map", func(m map[string]string) { delete(m, "IRI_AUTH_amsc_PROJECT_MAP") }, "IRI_AUTH_amsc_PROJECT_MAP is required"},
-		{"no mapfile", func(m map[string]string) { delete(m, "IRI_AUTH_cilogon_MAPFILE") }, "IRI_AUTH_cilogon_MAPFILE is required"},
+		{"no mapfile", func(m map[string]string) { delete(m, "IRI_AUTH_cilogon_MAPFILE") }, "IRI_AUTH_cilogon_MAPFILE or IRI_AUTH_cilogon_MAPPING_URL is required"},
+		{"mapping knob without URL", func(m map[string]string) { m["IRI_AUTH_cilogon_MAPPING_TOKEN_FILE"] = "/etc/t" }, "IRI_AUTH_cilogon_MAPPING_TOKEN_FILE is set but IRI_AUTH_cilogon_MAPPING_URL is not"},
+		{"http mapping URL", func(m map[string]string) { m["IRI_AUTH_cilogon_MAPPING_URL"] = "http://map.example.com/" }, "must be an https URL"},
+		{"bad mapping timeout", func(m map[string]string) {
+			m["IRI_AUTH_cilogon_MAPPING_URL"] = "https://map.example.com/"
+			m["IRI_AUTH_cilogon_MAPPING_TIMEOUT"] = "soon"
+		}, "IRI_AUTH_cilogon_MAPPING_TIMEOUT"},
+		{"bad mapping CA file", func(m map[string]string) {
+			m["IRI_AUTH_cilogon_MAPPING_URL"] = "https://map.example.com/"
+			m["IRI_AUTH_cilogon_MAPPING_CA_FILE"] = "/nonexistent/ca.pem"
+		}, "MAPPING_CA_FILE"},
+		{"missing mapping token file", func(m map[string]string) {
+			m["IRI_AUTH_cilogon_MAPPING_URL"] = "https://map.example.com/"
+			m["IRI_AUTH_cilogon_MAPPING_TOKEN_FILE"] = "/nonexistent/token"
+		}, "/nonexistent/token"},
 		{"HS256", func(m map[string]string) { m["IRI_AUTH_cilogon_ALGORITHMS"] = "RS256,HS256" }, "HS256"},
 		{"bad bool", func(m map[string]string) { m["IRI_AUTH_amsc_REVOCATION_CHECK"] = "maybe" }, "not a boolean"},
 		{"bad seconds", func(m map[string]string) { m["IRI_AUTH_amsc_LEEWAY"] = "soon" }, "not a number of seconds"},
@@ -235,5 +256,75 @@ func TestConfigErrors(t *testing.T) {
 	w.knobs["IRI_AUTH_PROVIDERS"] = ""
 	if _, err := auth.FromConfig(lookup(w.knobs)); !errors.Is(err, auth.ErrNoProviders) {
 		t.Fatalf("%v, want ErrNoProviders", err)
+	}
+}
+
+// TestMappingKnobs: a provider with only MAPPING_URL maps through the
+// service, trusting it through MAPPING_CA_FILE, and sends the token file's
+// credential and the MAPPING_CLAIMS claims.
+func TestMappingKnobs(t *testing.T) {
+	w := newWorld(t)
+	var calls atomic.Int64
+	var gotAuthz, gotEmail string
+	svc := httptest.NewTLSServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var req struct {
+			Subject string            `json:"subject"`
+			Claims  map[string]string `json:"claims"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		gotAuthz, gotEmail = r.Header.Get("Authorization"), req.Claims["email"]
+		rw.Header().Set("Content-Type", "application/json")
+		if req.Subject == "sub-9" {
+			_, _ = rw.Write([]byte(`{"user":"carol"}`))
+			return
+		}
+		_, _ = rw.Write([]byte(`{"user":null}`))
+	}))
+	defer svc.Close()
+	dir := t.TempDir()
+	ca := filepath.Join(dir, "svc-ca.pem")
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: svc.Certificate().Raw})
+	if err := os.WriteFile(ca, certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tokFile := filepath.Join(dir, "mapping.token")
+	if err := os.WriteFile(tokFile, []byte("site-credential\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	delete(w.knobs, "IRI_AUTH_cilogon_MAPFILE")
+	w.knobs["IRI_AUTH_cilogon_MAPPING_URL"] = svc.URL + "/map"
+	w.knobs["IRI_AUTH_cilogon_MAPPING_TOKEN_FILE"] = tokFile
+	w.knobs["IRI_AUTH_cilogon_MAPPING_CLAIMS"] = "email"
+	w.knobs["IRI_AUTH_cilogon_MAPPING_CA_FILE"] = ca
+	w.knobs["IRI_AUTH_cilogon_MAPPING_CACHE_TTL"] = "0"
+	tok := tokenissuer.Token{Subject: "sub-9", Audience: []string{aud}, Extra: map[string]any{"email": "carol@example.edu"}}
+	raw := mint(t, w.oidcIss, tok)
+	c := w.chain(t)
+	for range 2 {
+		p, err := c.Authenticate(context.Background(), raw)
+		if err != nil || p.LocalUser != "carol" || p.Provider != "cilogon" {
+			t.Fatalf("%+v %v", p, err)
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("%d service requests with MAPPING_CACHE_TTL = 0, want 2", calls.Load())
+	}
+	if gotAuthz != "Bearer site-credential" || gotEmail != "carol@example.edu" {
+		t.Fatalf("Authorization %q, email %q", gotAuthz, gotEmail)
+	}
+	// sub-1 was the mapfile's; without the mapfile the service does not map it.
+	if _, err := c.Authenticate(context.Background(), mint(t, w.oidcIss, tokenissuer.Token{Subject: "sub-1", Audience: []string{aud}})); !errors.Is(err, oidc.ErrUnmapped) {
+		t.Fatalf("unmapped: %v", err)
+	}
+
+	// Without MAPPING_CA_FILE the service's certificate is not trusted.
+	delete(w.knobs, "IRI_AUTH_cilogon_MAPPING_CA_FILE")
+	before := calls.Load()
+	if _, err := w.chain(t).Authenticate(context.Background(), raw); !errors.Is(err, mapcallout.ErrService) {
+		t.Fatalf("untrusted service: %v", err)
+	}
+	if calls.Load() != before {
+		t.Fatal("the request reached an untrusted service")
 	}
 }

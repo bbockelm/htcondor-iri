@@ -131,8 +131,15 @@ IRI_TRUSTED_PROXIES = 127.0.0.1
 | `IRI_AUTH_<name>_REVOCATION_FAIL_OPEN` | `true` | `amsc_keycard`: accept a token, with a warning, when the lookup fails other than by "not listed". `false` refuses it. |
 | `IRI_AUTH_<name>_USERINFO_CHECK` | `false` | `amsc_keycard`: ask the userinfo endpoint about every token; refuse it unless the answer is `200`. |
 | `IRI_AUTH_<name>_USERINFO_URL` | from discovery | `amsc_keycard`: the userinfo endpoint. |
-| `IRI_AUTH_<name>_MAPFILE` | `oidc`: required | The HTCondor mapfile from `<iss>,<sub>` to a local account. |
+| `IRI_AUTH_<name>_MAPFILE` | `oidc`: this, `MAPPING_URL` or both | The HTCondor mapfile from `<iss>,<sub>` to a local account. Looked up before the mapping service. |
 | `IRI_AUTH_<name>_MAPFILE_METHOD` | `SCITOKENS` | `oidc`: the method field the mapfile is searched under. |
+| `IRI_AUTH_<name>_MAPPING_URL` | | `oidc`: the `https` URL of a mapping service, asked for identities the mapfile does not map ([Mapping service](authentication.md#mapping-service)). |
+| `IRI_AUTH_<name>_MAPPING_TOKEN_FILE` | | `oidc`: a file holding the bearer credential sent to the mapping service. Reread when it changes; must not be accessible to other users. |
+| `IRI_AUTH_<name>_MAPPING_CLAIMS` | | `oidc`: token claims sent to the mapping service beside `iss` and `sub`, a list. |
+| `IRI_AUTH_<name>_MAPPING_TIMEOUT` | `5` | `oidc`: timeout of one request to the mapping service. |
+| `IRI_AUTH_<name>_MAPPING_CACHE_TTL` | `300` | `oidc`: seconds a mapped answer is kept; `0` asks on every request. |
+| `IRI_AUTH_<name>_MAPPING_NEGATIVE_CACHE_TTL` | `60` | `oidc`: seconds an unmapped answer is kept; `0` asks on every request. |
+| `IRI_AUTH_<name>_MAPPING_CA_FILE` | | `oidc`: PEM CA certificates trusted for the mapping service's HTTPS, beside the system's. |
 
 ## Accounting
 
