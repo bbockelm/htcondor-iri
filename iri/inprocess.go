@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 	"github.com/bbockelm/htcondor-iri/principal"
 )
 
@@ -57,9 +58,19 @@ func inProcessPrincipal(ctx context.Context, token string) (principal.Principal,
 
 type testJobKey struct{}
 
+// TestJobHeader on a launchJob request with a web session token
+// (principal.Session) marks the job a test job. On any other credential
+// it is ignored.
+const TestJobHeader = "X-IRI-Test-Job"
+
+// TestJobBurst test jobs an account may submit at once; then one a minute.
+const TestJobBurst = 5
+
+var testJobRate = ratelimit.Rate{PerSecond: 1.0 / 60, Burst: TestJobBurst}
+
 // WithTestJob marks the jobs submitted with ctx as test jobs: the
-// backends add IriTestJob = true. Only the web interface's test-job
-// submit sets it; a JobSpec cannot.
+// backends add IriTestJob = true. Only a launchJob request with a session
+// token and TestJobHeader sets it; a JobSpec cannot.
 func WithTestJob(ctx context.Context) context.Context {
 	return context.WithValue(ctx, testJobKey{}, true)
 }

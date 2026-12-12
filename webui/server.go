@@ -68,6 +68,16 @@ type Options struct {
 	Logger *slog.Logger
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
+	// Limits are the filesystem operations' size limits.
+	Limits Limits
+}
+
+// Limits are the filesystem operations' size limits, in bytes, that the
+// pages check before they send (0: none known).
+type Limits struct {
+	Upload   int64 `json:"upload"`
+	Download int64 `json:"download"`
+	View     int64 `json:"view"`
 }
 
 // Resource is a configured resource.
@@ -89,13 +99,13 @@ type Server struct {
 	idTokens *oidc.IDTokens
 	sessions *sessions
 	sealer   *sealer
+	tokens   *sessionTokens
 	hsts     bool
 	act      *activity
 	pages    http.Handler
 	mux      *http.ServeMux
 	// api is the API handler Mount was given; test jobs call it.
-	api       http.Handler
-	testLimit testLimiter
+	api http.Handler
 }
 
 // New returns the web interface.
@@ -139,6 +149,9 @@ func New(o Options) (*Server, error) {
 		sealer:   newSealer(),
 		hsts:     u.Scheme == "https",
 	}
+	if s.tokens, err = newSessionTokens(o.PublicURL, s.sessions, o.Now); err != nil {
+		return nil, fmt.Errorf("webui: %w", err)
+	}
 	names := map[string]string{}
 	for _, r := range o.Resources {
 		names[r.ID] = r.Name
@@ -166,11 +179,7 @@ func New(o Options) (*Server, error) {
 	mux.HandleFunc("GET /web/api/activity", s.user(s.handleActivity))
 	mux.HandleFunc("GET /web/api/activity/{kind}/{id}", s.user(s.handleDetail))
 	mux.HandleFunc("GET /web/api/openapi.json", s.user(s.handleTryDocument))
-	mux.HandleFunc(asMePrefix+"/", s.user(s.handleAsMe))
-	mux.HandleFunc("GET /web/api/test-jobs/options", s.user(s.handleTestOptions))
-	mux.HandleFunc("POST /web/api/test-jobs", s.user(s.handleTestSubmit))
-	mux.HandleFunc("GET /web/api/test-jobs/{resource}/{job}", s.user(s.handleTestStatus))
-	mux.HandleFunc("POST /web/api/test-jobs/{resource}/{job}/cancel", s.user(s.handleTestCancel))
+	mux.HandleFunc("POST /web/api/token", s.user(s.handleToken))
 	mux.HandleFunc("GET /web/api/admin/overview", s.admin(s.handleAdminOverview))
 	mux.HandleFunc("GET /web/api/admin/activity", s.admin(s.handleAdminActivity))
 	mux.HandleFunc("GET /web/api/docs", s.handleDocIndex)
@@ -344,10 +353,16 @@ func (s *Server) isAdmin(user string) bool { return slices.Contains(s.o.Admins, 
 
 // handleInfo is public: what the pages need before anyone logs in.
 func (s *Server) handleInfo(w http.ResponseWriter, _ *http.Request) {
+	res := []map[string]any{}
+	for _, r := range s.o.Resources {
+		res = append(res, map[string]any{"id": r.ID, "name": r.Name, "kind": r.Kind, "multinode": r.MultiNode})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"facility": s.o.Facility,
-		"openapi":  iri.APIPrefix + "/openapi.json",
-		"provider": s.o.Login.ProviderName,
+		"facility":  s.o.Facility,
+		"openapi":   iri.APIPrefix + "/openapi.json",
+		"provider":  s.o.Login.ProviderName,
+		"resources": res,
+		"limits":    s.o.Limits,
 	})
 }
 

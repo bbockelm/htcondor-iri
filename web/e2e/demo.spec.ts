@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 
-import { escapeRE, failedFetch, owners, shot, watch } from './common';
+import { escapeRE, failedFetch, mintToken, owners, shot, watch } from './common';
 
 // `htcondor-iri demo -seed`, logged into through its own OIDC provider.
 // internal/demo's TestDemo starts the demo and runs this spec with
@@ -116,19 +116,20 @@ test('a test job runs on the demo pool as the user, shows in the activity, and i
   await expect(page.locator('#tj-exit')).toHaveText('Exit code 0');
   await shot(page, 'demo-04-test-job');
   const res = await page.locator('#tj-resource').inputValue();
-  const status = `/web/api/test-jobs/${res}/${id}`;
+  const status = `/api/v2/compute/status/${res}/${id}`;
+  const auth = (t: string) => ({ headers: { Authorization: 'Bearer ' + t } });
 
-  // Without the CSRF token: refused.
-  expect((await page.request.post('/web/api/test-jobs', { data: { resource: res, preset: 'hello' } })).status()).toBe(403);
+  // No token without the CSRF token.
+  expect((await page.request.post('/web/api/token')).status()).toBe(403);
 
-  // The admin can see it in the admin views but not read or cancel it as herself.
+  // The admin, with her own session token, can neither read nor cancel it.
   const ctx = await browser.newContext();
   const other = await ctx.newPage();
   await login(other, admin);
   await settled(other);
-  const csrf = (await (await other.request.get('/web/api/session')).json()).csrf_token;
-  expect((await other.request.get(status)).status()).toBe(404);
-  expect((await other.request.post(status + '/cancel', { headers: { 'X-CSRF-Token': csrf } })).status()).toBe(404);
+  const tok = await mintToken(other.request);
+  expect((await other.request.get(status, auth(tok))).status()).toBe(404);
+  expect((await other.request.delete(`/api/v2/compute/cancel/${res}/${id}`, auth(tok))).status()).toBe(404);
   await ctx.close();
 
   // In her activity, marked as a test job, once htcondordb has it.

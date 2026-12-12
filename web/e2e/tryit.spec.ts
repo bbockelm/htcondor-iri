@@ -34,6 +34,17 @@ test('every operation answers its default try-it-out request as the logged-in us
   await expect(page.locator('#swagger .opblock').first()).toBeVisible({ timeout: 30_000 });
   await shot(page, 'tryit-01-reference');
 
+  // Swagger UI itself, authorized with the session token: try whoami.
+  const op = page.locator('#swagger .opblock', { hasText: '/api/v2/account/whoami' });
+  await op.locator('.opblock-summary').click();
+  await expect(op.locator('.authorization__btn.locked, .authorization__btn.unlocked').first()).toBeVisible();
+  await op.locator('button.try-out__btn').click();
+  await op.locator('button.execute').click();
+  const live = op.locator('.live-responses-table .response-col_status').first();
+  await expect(live).toHaveText('200', { timeout: 20_000 });
+  await expect(op.locator('.live-responses-table')).toContainText('alice');
+  await shot(page, 'tryit-02-whoami');
+
   const results = await runDefaults(page.request);
   console.log(results.map((r) => `${r.status || '-'} ${r.op} ${r.task ?? ''} ${r.skipped ?? ''}`).join('\n'));
   expect(results.length).toBeGreaterThan(20);

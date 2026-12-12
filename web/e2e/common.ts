@@ -77,3 +77,11 @@ export async function owners(page: Page, scope = 'main'): Promise<string[]> {
   return page.locator(`${scope} tr[data-owner]`).evaluateAll((rows) => rows.map((r) => r.getAttribute('data-owner') ?? ''));
 }
 
+
+/** Mints a session token for the logged-in session of request. */
+export async function mintToken(request: import('@playwright/test').APIRequestContext): Promise<string> {
+  const csrf = (await (await request.get('/web/api/session')).json()).csrf_token;
+  const r = await request.post('/web/api/token', { headers: { 'X-CSRF-Token': csrf } });
+  expect(r.status()).toBe(200);
+  return (await r.json()).access_token;
+}

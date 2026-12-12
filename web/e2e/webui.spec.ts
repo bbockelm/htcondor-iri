@@ -9,6 +9,7 @@ import {
   failedFetch,
   issuer,
   login,
+  mintToken,
   ops,
   owners,
   sessionCookie,
@@ -286,31 +287,37 @@ test.describe('test jobs', () => {
     expect(problems).toEqual([]);
   });
 
-  test("another user can neither see nor cancel a user's test job; a POST without the CSRF token is refused @fixture", async ({ page, browser }) => {
+  test("another user can neither see nor cancel a user's test job; no token without the CSRF token @fixture", async ({ page, browser }) => {
     test.skip(!expectActivity, 'the fake compute backend runs in the fixture run');
     const problems = watch(page);
     await login(page, alice);
     const id = await submitTest(page, 'sleep', 300);
     await expect(page.locator('#tj-job .state')).toHaveText('active', { timeout: 20_000 });
     const res = await page.locator('#tj-resource').inputValue();
-    const status = `/web/api/test-jobs/${res}/${id}`;
+    const status = `/api/v2/compute/status/${res}/${id}`;
+    const cancelURL = `/api/v2/compute/cancel/${res}/${id}`;
 
+    // bob, with his own session token, can neither read nor cancel it.
     const ctx = await browser.newContext();
     const bobPage = await ctx.newPage();
     await login(bobPage, bob);
-    const bcsrf = (await (await bobPage.request.get('/web/api/session')).json()).csrf_token;
-    expect((await bobPage.request.get(status)).status()).toBe(404);
-    expect((await bobPage.request.post(status + '/cancel', { headers: { 'X-CSRF-Token': bcsrf } })).status()).toBe(404);
+    const btok = await mintToken(bobPage.request);
+    const auth = (t: string) => ({ headers: { Authorization: 'Bearer ' + t } });
+    expect((await bobPage.request.get(status, auth(btok))).status()).toBe(404);
+    expect((await bobPage.request.delete(cancelURL, auth(btok))).status()).toBe(404);
     await bobPage.goto('/activity');
     await expect(bobPage.locator('main')).not.toContainText(id);
     await ctx.close();
-    expect(((await (await page.request.get(status)).json()).status.state)).toBe('active');
+    const atok = await mintToken(page.request);
+    expect((await (await page.request.get(status, auth(atok))).json()).status.state).toBe('active');
 
-    // Without the CSRF token: refused, and nothing submitted.
+    // A token mint without the CSRF token is refused, and the session
+    // cookie alone is no credential for the API.
+    expect((await page.request.post('/web/api/token')).status()).toBe(403);
     const before = (await (await page.request.get('/web/api/activity')).json()).rows.length;
-    const r = await page.request.post('/web/api/test-jobs', { data: { resource: res, preset: 'hello' } });
-    expect(r.status()).toBe(403);
-    expect((await page.request.post(status + '/cancel')).status()).toBe(403);
+    const r = await page.request.post(`/api/v2/compute/job/${res}`, { data: { name: 'x', executable: '/bin/true' } });
+    expect(r.status()).toBe(401);
+    expect((await page.request.delete(cancelURL)).status()).toBe(401);
     expect((await (await page.request.get('/web/api/activity')).json()).rows.length).toBe(before);
 
     // alice cancels it from the page.

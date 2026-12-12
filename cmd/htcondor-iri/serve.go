@@ -105,6 +105,10 @@ func runServe(args []string, _, stderr io.Writer) int {
 		log.Error("web interface setup failed", "error", err)
 		return 1
 	}
+	if web != nil {
+		// The pages call the API with session tokens.
+		auths = append([]principal.Authenticator{web.SessionTokens()}, auths...)
+	}
 
 	deps := iri.Deps{
 		Catalog:        cfg.Catalog(time.Now()),

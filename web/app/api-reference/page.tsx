@@ -3,10 +3,14 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { loginHref, useJSON, useSession, type Info } from '@/lib/api';
-import { asMe, type SwaggerRequest } from '@/lib/asme';
+import { sessionToken } from '@/lib/token';
+
+interface SwaggerUI {
+  authActions: { authorize: (a: Record<string, unknown>) => void };
+}
 
 interface SwaggerUIBundle {
-  (opts: Record<string, unknown>): unknown;
+  (opts: Record<string, unknown>): SwaggerUI;
 }
 
 declare global {
@@ -32,22 +36,32 @@ function loadScript(src: string): Promise<void> {
   });
 }
 
+/** The security scheme the API's document names for bearer tokens. */
+const scheme = 'HTTPBearer';
+
+function authorize(ui: SwaggerUI, token: string) {
+  ui.authActions.authorize({ [scheme]: { name: scheme, schema: { type: 'http', scheme: 'bearer' }, value: token } });
+}
+
 // Swagger UI (its prebuilt bundle, served from this server) over the
 // server's OpenAPI document. Logged in, the document is the web
-// interface's copy with the user's own values as examples, and try-it-out
-// runs as the user through the web session; logged out, it is the API's
-// document and try-it-out needs a bearer token (Authorize).
+// interface's copy with the user's own values as examples, and Swagger is
+// authorized with a session token (renewed while the page is open), so
+// try-it-out calls the API as the user like any client. Logged out, it is
+// the API's document; Authorize with a bearer token to try operations.
 export default function APIReference() {
   const info = useJSON<Info>('/web/api/info');
   const { loading, session } = useSession();
   const ref = useRef<HTMLDivElement>(null);
   const [err, setErr] = useState('');
+  const [until, setUntil] = useState<number | null>(null);
   const apiDoc = info.state === 'ok' ? info.data.openapi : null;
   const url = loading || !apiDoc ? null : session ? '/web/api/openapi.json' : apiDoc;
-  const csrf = session?.csrf_token ?? '';
+  const user = session?.user ?? '';
   useEffect(() => {
     if (!url) return;
     let live = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const css = document.createElement('link');
     css.rel = 'stylesheet';
     css.href = '/swagger/swagger-ui.css';
@@ -55,22 +69,37 @@ export default function APIReference() {
     loadScript('/swagger/swagger-ui-bundle.js').then(
       () => {
         if (!live || !ref.current || !window.SwaggerUIBundle) return;
-        window.SwaggerUIBundle({
+        const ui = window.SwaggerUIBundle({
           domNode: ref.current,
           url,
           validatorUrl: 'none',
           deepLinking: false,
           tryItOutEnabled: false,
-          requestInterceptor: (req: SwaggerRequest) => (csrf ? asMe(req, csrf) : req),
+          persistAuthorization: false,
         });
+        if (!user) return;
+        // Authorize now, and again a minute before each token expires.
+        const renew = async () => {
+          try {
+            const t = await sessionToken();
+            if (!live) return;
+            authorize(ui, t.access_token);
+            setUntil(t.expires_at);
+            timer = setTimeout(renew, Math.max(5_000, t.expires_at * 1000 - Date.now() - 60_000));
+          } catch (e) {
+            if (live) setErr(String(e));
+          }
+        };
+        void renew();
       },
       (e: unknown) => setErr(String(e)),
     );
     return () => {
       live = false;
+      clearTimeout(timer);
       css.remove();
     };
-  }, [url, csrf]);
+  }, [url, user]);
   return (
     <section>
       <h1>API reference</h1>
@@ -79,8 +108,9 @@ export default function APIReference() {
       </p>
       {session ? (
         <p className="notice" id="try-as">
-          <em>Try it out</em> runs each operation as <strong>{session.user}</strong>, through your web session, with your own
-          resources, jobs and files filled in. To use a bearer token instead, <em>Authorize</em> with it.
+          Authorized as <strong>{session.user}</strong>
+          {until && <> with a session token, renewed while this page is open</>}: <em>Try it out</em> calls the API as you,
+          with your own resources, jobs and files filled in.
         </p>
       ) : (
         !loading && (

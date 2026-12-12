@@ -55,6 +55,9 @@ type session struct {
 	csrf    string
 	created time.Time
 	expires time.Time
+	// sid names the session in its session tokens: a hash of its key,
+	// which is itself a hash of the cookie.
+	sid string
 }
 
 type sessionKey = [32]byte
@@ -67,6 +70,7 @@ type sessions struct {
 	mu     sync.Mutex
 	m      map[sessionKey]*session
 	byUser map[string][]sessionKey // oldest first
+	bySID  map[string]sessionKey   // by session token sid
 	now    func() time.Time
 	life   time.Duration
 	file   string // "" keeps sessions in memory only
@@ -77,7 +81,7 @@ type sessions struct {
 
 func newSessions(life time.Duration, now func() time.Time, file string, log *slog.Logger) *sessions {
 	s := &sessions{
-		m: map[sessionKey]*session{}, byUser: map[string][]sessionKey{},
+		m: map[sessionKey]*session{}, byUser: map[string][]sessionKey{}, bySID: map[string]sessionKey{},
 		now: now, life: life, file: file, log: log,
 	}
 	if file != "" {
@@ -136,7 +140,10 @@ func (s *sessions) create(p principal.Principal) (id string, sess *session) {
 
 // add and drop keep m and byUser together; the caller holds mu.
 func (s *sessions) add(key sessionKey, sess *session) {
+	sum := sha256.Sum256(key[:])
+	sess.sid = hex.EncodeToString(sum[:16])
 	s.m[key] = sess
+	s.bySID[sess.sid] = key
 	s.byUser[sess.p.LocalUser] = append(s.byUser[sess.p.LocalUser], key)
 }
 
@@ -146,6 +153,7 @@ func (s *sessions) drop(key sessionKey) {
 		return
 	}
 	delete(s.m, key)
+	delete(s.bySID, sess.sid)
 	user := sess.p.LocalUser
 	keys := slices.DeleteFunc(s.byUser[user], func(k sessionKey) bool { return k == key })
 	if len(keys) == 0 {
@@ -166,6 +174,21 @@ func (s *sessions) get(r *http.Request) (*session, bool) {
 	defer s.mu.Unlock()
 	sess, ok := s.m[key]
 	if !ok || !s.now().Before(sess.expires) {
+		return nil, false
+	}
+	return sess, true
+}
+
+// bySid returns the live session sid names.
+func (s *sessions) bySid(sid string) (*session, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key, ok := s.bySID[sid]
+	if !ok {
+		return nil, false
+	}
+	sess := s.m[key]
+	if sess == nil || !s.now().Before(sess.expires) {
 		return nil, false
 	}
 	return sess, true

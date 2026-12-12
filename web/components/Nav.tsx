@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 
 import { loginHref, logout, useJSON, useSession, type Info } from '@/lib/api';
+import { forgetToken } from '@/lib/token';
 
 export function Nav() {
   const path = usePathname();
@@ -33,7 +34,7 @@ export function Nav() {
             <button
               id="logout"
               onClick={() =>
-                logout(session.csrf_token).then(
+                (forgetToken(), logout(session.csrf_token)).then(
                   () => window.location.assign('/'),
                   () => window.location.assign('/'),
                 )

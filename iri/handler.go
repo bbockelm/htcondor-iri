@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 
@@ -74,6 +76,7 @@ type handler struct {
 	maxRequest int64
 	maxUpload  int64
 	sample     *ratelimit.Sampler // the refusal log's
+	testJobs   *ratelimit.Keyed   // test jobs, per account
 }
 
 // New returns the IRI v2 handler. It serves every operation under
@@ -91,7 +94,8 @@ func New(d Deps) http.Handler {
 }
 
 func newHandler(d Deps) (*handler, error) {
-	h := &handler{deps: d, log: d.Logger, maxRequest: d.MaxRequestBytes, maxUpload: d.MaxUploadBytes, sample: newRefusalSampler()}
+	h := &handler{deps: d, log: d.Logger, maxRequest: d.MaxRequestBytes, maxUpload: d.MaxUploadBytes, sample: newRefusalSampler(),
+		testJobs: ratelimit.NewKeyed(testJobRate, 10000)}
 	if h.log == nil {
 		h.log = slog.Default()
 	}
@@ -300,6 +304,16 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, slot *principalS
 			h.refuse(w, r, ref)
 			return
 		}
+	}
+	if op.ID == "launchJob" && r.Header.Get(TestJobHeader) == "1" && slot.p != nil && slot.p.Session {
+		if ok, wait := h.testJobs.Take(slot.p.LocalUser, time.Now()); !ok {
+			e := NewError(http.StatusTooManyRequests, "You have submitted %d test jobs recently; you can submit another in %d seconds.",
+				testJobRate.Burst, int(math.Ceil(wait.Seconds())))
+			e.Header = http.Header{"Retry-After": {strconv.Itoa(max(1, int(math.Ceil(wait.Seconds()))))}}
+			h.writeProblem(w, r, e)
+			return
+		}
+		r = r.WithContext(WithTestJob(r.Context()))
 	}
 	h.api.ServeHTTP(w, r)
 }

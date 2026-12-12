@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,54 +21,12 @@ import (
 // field this deployment refuses). The API's /api/v2/openapi.json is not
 // changed.
 //
-// /web/api/as-me/<API path> runs one API request as the session's user,
-// in-process (iri.NewInProcessRequest), so it takes the API's whole path
-// like a client's. The page's Swagger UI sends try-it-out there unless
-// the user authorized with a bearer token of their own. Every method
-// needs the CSRF token, as the other state-changing routes do.
-
-// asMePrefix is the route of in-process API calls.
-const asMePrefix = "/web/api/as-me"
+// The page authorizes Swagger UI with a session token, so try-it-out
+// calls the API as the user like any client.
 
 // tryDir is the directory, under the user's home, the filesystem examples
 // work in.
 const tryDir = "iri-try"
-
-// handleAsMe runs the request as the session's user through the API.
-func (s *Server) handleAsMe(w http.ResponseWriter, r *http.Request, sess *session) {
-	if !s.csrfOK(r, sess) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "csrf"})
-		return
-	}
-	if s.apiUnavailable(w) {
-		return
-	}
-	target := strings.TrimPrefix(r.URL.Path, asMePrefix)
-	if !strings.HasPrefix(target, iri.APIPrefix+"/") || path.Clean(target) != target {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Only API operations can be called here."})
-		return
-	}
-	u := s.origin + target
-	if r.URL.RawQuery != "" {
-		u += "?" + r.URL.RawQuery
-	}
-	req, err := iri.NewInProcessRequest(r.Context(), r.Method, u, r.Body, sess.p)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	req.ContentLength = r.ContentLength
-	for _, k := range []string{"Content-Type", "Accept", "Idempotency-Key", "If-None-Match", "If-Modified-Since"} {
-		if v := r.Header.Get(k); v != "" {
-			req.Header.Set(k, v)
-		} else {
-			req.Header.Del(k)
-		}
-	}
-	req.RemoteAddr = r.RemoteAddr
-	w.Header().Set("Cache-Control", "no-store")
-	s.api.ServeHTTP(w, req)
-}
 
 // handleTryDocument answers the API document with the session's user's
 // values filled in.

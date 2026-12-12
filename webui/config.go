@@ -65,6 +65,7 @@ func FromConfig(cfg *config.Config, chain *auth.Chain) (Options, error) {
 		Admins:          w.Admins,
 		SessionLifetime: w.SessionLifetime,
 		SessionFile:     filepath.Join(cfg.StateDir, SessionFileName),
+		Limits:          Limits{Upload: cfg.Tasks.UploadLimit, Download: cfg.Tasks.DownloadLimit, View: cfg.Tasks.ViewLimit},
 		ActivityWindow:  w.ActivityWindow,
 		Resources:       resources,
 		Docs:            &Docs{FS: docs.FS, Values: DocsValues(cfg)},

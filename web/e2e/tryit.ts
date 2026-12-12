@@ -3,7 +3,8 @@ import { expect, type APIRequestContext } from '@playwright/test';
 // Sends every operation of the web interface's API document with its
 // defaults, as Swagger UI's try-it-out would: the default (example) of
 // each path parameter and required query parameter, and the first
-// request body example, through /web/api/as-me as the logged-in user.
+// request body example, to /api/v2 with the logged-in user's session
+// token, as the reference's Swagger UI does.
 
 interface Param {
   name: string;
@@ -63,6 +64,9 @@ export async function runDefaults(req: APIRequestContext): Promise<Outcome[]> {
   const session = await (await req.get('/web/api/session')).json();
   expect(session.logged_in).toBe(true);
   const csrf: string = session.csrf_token;
+  const mint = await req.post('/web/api/token', { headers: { 'X-CSRF-Token': csrf } });
+  expect(mint.status()).toBe(200);
+  const token: string = (await mint.json()).access_token;
   const docResp = await req.get('/web/api/openapi.json');
   expect(docResp.status()).toBe(200);
   const doc = await docResp.json();
@@ -99,8 +103,8 @@ export async function runDefaults(req: APIRequestContext): Promise<Outcome[]> {
       out.push({ op: id, method, url, status: 0, expected: documented, skipped: `no default ${missing}` });
       continue;
     }
-    const full = '/web/api/as-me' + url + (query.length ? '?' + query.join('&') : '');
-    const headers = { 'X-CSRF-Token': csrf };
+    const full = url + (query.length ? '?' + query.join('&') : '');
+    const headers = { Authorization: 'Bearer ' + token };
     const content = op.requestBody?.content ?? {};
     let resp;
     if (content['multipart/form-data']) {
@@ -121,7 +125,7 @@ export async function runDefaults(req: APIRequestContext): Promise<Outcome[]> {
     if (resp.ok() && type.includes('json')) {
       const body = await resp.json().catch(() => null);
       const task = body && typeof body === 'object' && 'task_id' in body ? String(body.task_id) : '';
-      if (task) o.task = await finished(req, csrf, task);
+      if (task) o.task = await finished(req, token, task);
     }
     out.push(o);
   }
@@ -129,10 +133,10 @@ export async function runDefaults(req: APIRequestContext): Promise<Outcome[]> {
 }
 
 /** Waits for a filesystem task to end and returns its status. */
-async function finished(req: APIRequestContext, csrf: string, task: string): Promise<string> {
+async function finished(req: APIRequestContext, token: string, task: string): Promise<string> {
   let status = '';
   await expect(async () => {
-    const r = await req.get('/web/api/as-me/api/v2/task/' + encodeURIComponent(task), { headers: { 'X-CSRF-Token': csrf } });
+    const r = await req.get('/api/v2/task/' + encodeURIComponent(task), { headers: { Authorization: 'Bearer ' + token } });
     expect(r.status()).toBe(200);
     status = (await r.json()).status;
     expect(['completed', 'failed', 'canceled']).toContain(status);

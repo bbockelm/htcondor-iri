@@ -114,7 +114,7 @@ func run(cfgFile, fixFile string) error {
 	api := iri.New(iri.Deps{
 		Catalog:        cfg.Catalog(time.Now()),
 		PublicURL:      cfg.PublicURL,
-		Authenticators: []principal.Authenticator{chain},
+		Authenticators: []principal.Authenticator{web.SessionTokens(), chain},
 		Status:         st,
 		Compute:        compute,
 		Account:        fakecompute.Account{},
