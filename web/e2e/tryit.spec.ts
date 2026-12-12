@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 import { alice, escapeRE, login, setup, shot, watch } from './common';
-import { mayLackDefault, runDefaults } from './tryit';
+import { adminSkip, mayLackDefault, runDefaults } from './tryit';
 
 // The API reference's try-it-out against a real deployment: every
 // operation of the web interface's document, sent with its defaults as
@@ -49,6 +49,10 @@ test('every operation answers its default try-it-out request as the logged-in us
   console.log(results.map((r) => `${r.status || '-'} ${r.op} ${r.task ?? ''} ${r.skipped ?? ''}`).join('\n'));
   expect(results.length).toBeGreaterThan(20);
   for (const r of results) {
+    if (r.skipped === adminSkip) {
+      expect(r.url, r.op).toContain('/x-htcondor/admin/');
+      continue;
+    }
     if (r.skipped) {
       const param = r.skipped.replace('no default ', '');
       expect(Object.keys(mayLackDefault), `${r.op}: ${r.skipped}`).toContain(param);

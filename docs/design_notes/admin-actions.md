@@ -42,13 +42,18 @@ Each operation:
 
 The mode and the resource status overrides are ads in one htcondordb table, `iri_service`, owned by the server's identity like `iri_incidents` (`HTCONDORDB_TABLE_IRI_SERVICE_OWNER`): key `mode` (`MyType = "IriServiceMode"`: `Mode`, `Message`, `Until`, `Since`, `SetBy`, `IncidentId`) and keys `override:<resource id>` (`MyType = "IriStatusOverride"`: `ResourceId`, `Status`, `Reason`, `Since`, `SetBy`). With `IRI_STATUS_STORE = memory`, the same tables are held in the server's memory, and the CLI refuses to run (its changes would never reach the server).
 
+Text the tables store (names, descriptions, the message, reasons) has its control characters turned into spaces: htcondordb takes ads in the old ClassAd syntax, whose strings cannot carry a line break.
+
+`htcondor-iri self-test` checks each `HTCONDORDB_TABLE_IRI_<NAME>_OWNER` through the schedd's configuration (htcondordb runs on its host). htcondordb does not record which identity wrote an ad, so the server cannot refuse a mode ad written by another; the owner knob is what keeps other writers out.
+
 ### How processes learn of a change
 
 Every server process sharing the database reads the `iri_service` table:
 
 - once at start, before it serves (5 s at most; on failure it serves as `normal` and keeps trying);
 - then at most every 3 seconds, when a request asks for the mode and the copy it has is older: the read runs in the background, one at a time, and the request is answered from the copy it has. A failed read keeps the last one.
-- A change a process makes itself applies in that process at once.
+- A change a process makes itself applies in that process at once. A background read begun before such a change is discarded (a generation count), so it cannot put the older mode back.
+- On a reconfig that rebuilds the admin operations (new resources), the new ones start from the mode the old ones knew; with an in-memory store, the store carries over.
 
 So a change made by another process, or by the CLI, applies within about 3 seconds of the next request. A read every few seconds is one small table query; htcondordb's watch would need a long-lived stream per process for the same answer.
 
@@ -60,6 +65,7 @@ An override fixes a resource's `current_status` in the `status` group, replacing
 
 - The admin operations live under `/api/v2/x-htcondor/admin/`, the public mode under `/api/v2/x-htcondor/service`. The `iri` package serves operations outside the specification as `iri.Extension`s: it routes them, authenticates them like secured operations (401), refuses a caller the `Admins` check does not accept (403), applies the per-account limits and, for the admin operations, the write limit (429), and bounds the body. Each answers JSON, or a Problem for an error.
 - `/openapi.json` lists them under the tag `x-htcondor`, with operationIds starting `x-htcondor-`. IRI's validator reports operations outside the official schema as extra and does not fail on them; `test/contract/unimplemented.txt` is unchanged.
+- A token signed by a temporary test key is never an admin: `admin.IsAdmin` requires `Principal.TestKey` empty, and the `IRI_ADMINS` accounts are among those test tokens may not map to.
 - Admin = the caller's local account is in `IRI_ADMINS`, whatever credential it presented: a token from a configured provider or a web session token. `IRI_ADMINS` replaces `IRI_WEB_ADMINS`, which is still read when `IRI_ADMINS` is not set, with a warning. The web interface shows its admin pages to the same accounts.
 
 ## CLI

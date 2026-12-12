@@ -3,7 +3,9 @@
 # (test/env/ap): htcondor-iri serve with the web interface, co-located on
 # the AP and reading its real htcondordb, and iri-test-issuer beside it for
 # both browser login and API tokens. alice and bob submit jobs and tasks
-# through the IRI API; then Playwright runs e2e/webui.spec.ts (login,
+# through the IRI API; then Playwright runs e2e/admin.spec.ts (the service
+# mode, incidents, events and resource status, against htcondordb's
+# tables), e2e/webui.spec.ts (login,
 # logout, admin, docs, API reference; not the tests tagged @fixture, which
 # need fixture.json), e2e/live.spec.ts (activity from htcondordb) and
 # e2e/tryit.spec.ts (every API operation's try-it-out defaults, as alice)
@@ -197,4 +199,4 @@ SCHEDD_HOST=$(docker exec "$ctr" condor_config_val FULL_HOSTNAME)
 export SCHEDD_HOST
 export SCREENSHOT_DIR=${SCREENSHOT_DIR:-$repo/.cache/webui-screenshots/ap}
 export RESTART_CMD="docker exec -u 0 $ctr /usr/local/bin/iri-restart"
-"$here/run.sh" e2e/webui.spec.ts e2e/live.spec.ts e2e/tryit.spec.ts e2e/files.spec.ts --grep-invert @fixture "$@"
+"$here/run.sh" e2e/admin.spec.ts e2e/webui.spec.ts e2e/live.spec.ts e2e/tryit.spec.ts e2e/files.spec.ts --grep-invert @fixture "$@"
