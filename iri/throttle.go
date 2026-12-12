@@ -199,7 +199,7 @@ var operationWrites = map[string]bool{
 	"launchJob": true, "updateJob": true, "cancelJob": true,
 	// filesystem
 	"getFilesystemResources": false,
-	string(OpFile): false, string(OpStat): false, string(OpLs): false, string(OpHead): false, string(OpView): false,
+	string(OpFile):           false, string(OpStat): false, string(OpLs): false, string(OpHead): false, string(OpView): false,
 	string(OpTail): false, string(OpChecksum): false, string(OpDownload): false,
 	string(OpChmod): true, string(OpChown): true, string(OpMkdir): true, string(OpSymlink): true, string(OpRm): true,
 	string(OpCompress): true, string(OpExtract): true, string(OpMv): true, string(OpCp): true, string(OpUpload): true,
