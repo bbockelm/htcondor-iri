@@ -6,6 +6,7 @@
 #   run_schemathesis.sh BASE_URL TOKEN [MAX_EXAMPLES]
 #
 # MAX_EXAMPLES per operation, default 25. IRI_SCHEMATHESIS_SEED fixes the seed.
+# IRI_UNIMPLEMENTED (file or a,b,c): operationIds whose 501s are by design.
 # Gate (schemathesis_gate.py): every official operation was exercised, at
 # least one request was recorded, and no response was 5xx.
 # Output: $HCACHE/runs/schemathesis-*/ (junit-{free,seeded}.xml, events-*.ndjson, exchanges.jsonl, gate.json).
@@ -47,4 +48,5 @@ done
 stop_proxy
 log "schemathesis run: $run (rc=$rc, $(exchange_count "$run") HTTP requests)"
 exec "$venv/bin/python" -I "$HARNESS_DIR/contract/schemathesis_gate.py" --junit "$run/junit-free.xml" --junit "$run/junit-seeded.xml" \
-	--official-schema "$schema" --exchanges "$run/exchanges.jsonl" --schemathesis-rc "$rc" --summary "$run/gate.json"
+	--official-schema "$schema" --exchanges "$run/exchanges.jsonl" --unimplemented "${IRI_UNIMPLEMENTED:-}" \
+	--schemathesis-rc "$rc" --summary "$run/gate.json"

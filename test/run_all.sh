@@ -6,7 +6,7 @@
 # Runners (each gates itself; see its header): toolkit, generated, examples,
 # validator, schemathesis. A failing runner does not stop the others.
 # Per-runner options come from the environment:
-#   IRI_UNIMPLEMENTED       validator: declared-unimplemented operationIds (file or a,b,c)
+#   IRI_UNIMPLEMENTED       validator, schemathesis: declared-unimplemented operationIds (file or a,b,c)
 #   IRI_GENERATED_ARGS      generated_client_all_ops.py options (e.g. "--fs-dir /tmp --job-dir /tmp")
 #   IRI_EXAMPLES_ARGS       examples_driver.py options
 #   IRI_TOOLKIT_REQUIRE_OUTPUT=0  record, do not gate, the toolkit's stdout retrieval

@@ -1,12 +1,13 @@
 """Gate a schemathesis run: zero 5xx, every official operation exercised.
 
   schemathesis_gate.py --junit JUNIT.xml --official-schema SPEC --exchanges EXCHANGES.jsonl
-                       [--schemathesis-rc RC] [--summary GATE.json]
+                       [--unimplemented FILE|OP,OP,...] [--schemathesis-rc RC] [--summary GATE.json]
 
 The 5xx count comes from the recording proxy's exchanges, independent of
 schemathesis's own reporting; schemathesis's not_a_server_error failures are
 reported alongside. Operations exercised = official operations (method +
-templated path) matched by at least one recorded request.
+templated path) matched by at least one recorded request. A 501 from a
+declared-unimplemented operation is by design: counted apart, not as a 5xx.
 
 Exit 2 INVALID (nothing recorded, or an official operation never exercised),
 1 FAILED (any 5xx), 0 PASSED.
@@ -24,10 +25,24 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--junit", action="append", required=True)
 ap.add_argument("--official-schema", required=True)
 ap.add_argument("--exchanges", required=True)
+ap.add_argument("--unimplemented", default="")
 ap.add_argument("--schemathesis-rc", type=int)
 ap.add_argument("--summary")
 args = ap.parse_args()
 
+
+
+def declared_unimplemented(spec: str) -> set[str]:
+    if not spec:
+        return set()
+    f = Path(spec)
+    if f.is_file():
+        return {ln.split("#", 1)[0].strip() for ln in f.read_text().splitlines()} - {""}
+    return {x.strip() for x in spec.split(",") if x.strip()}
+
+
+declared = declared_unimplemented(args.unimplemented)
+excused: dict[str, int] = {}
 ops = []
 for path, methods in yaml.safe_load(Path(args.official_schema).read_text())["paths"].items():
     rx = re.compile("^" + re.sub(r"\\\{[^}]+\\\}", "[^/]+", re.escape(path)) + "$")
@@ -47,7 +62,9 @@ for line in p.open() if p.is_file() else []:
     match = next((o for o in ops if o[0] == r["method"] and o[1].match(r["path"])), None)
     if match:
         exercised[match[2]] = exercised.get(match[2], 0) + 1
-    if r["status"] >= 500:
+    if r["status"] == 501 and match and match[2] in declared:
+        excused[match[2]] = excused.get(match[2], 0) + 1
+    elif r["status"] >= 500:
         key = match[2] if match else f"{r['method']} {r['path']}"
         fivexx.setdefault(key, []).append({"status": r["status"], "method": r["method"], "path": r["path"], "query": r["query"],
                                            "req_body": r["req_body"], "resp_body": r["resp_body"]})
@@ -63,11 +80,14 @@ for junit in args.junit:
 
 never = sorted(o[2] for o in ops if o[2] not in exercised)
 summary = {"requests": n, "statuses": statuses, "operations": len(ops), "operations_exercised": len(exercised),
-           "never_exercised": never, "fivexx_by_operation": {k: len(v) for k, v in fivexx.items()},
+           "never_exercised": never, "declared_unimplemented": sorted(declared),
+           "excused_501_by_operation": excused, "fivexx_by_operation": {k: len(v) for k, v in fivexx.items()},
            "fivexx_examples": {k: v[:3] for k, v in fivexx.items()}, "schemathesis_rc": args.schemathesis_rc,
            "schemathesis_failures": st_failures[:100]}
 print(f"[schemathesis] requests={n} statuses={statuses}")
 print(f"[schemathesis] operations exercised {len(exercised)}/{len(ops)}" + (f"; never: {never}" if never else ""))
+for k, v in excused.items():
+    print(f"[schemathesis]   501 {k}: {v} (declared unimplemented)")
 for k, v in fivexx.items():
     print(f"[schemathesis]   5xx {k}: {len(v)} (e.g. {v[0]['status']} {v[0]['method']} {v[0]['path']})")
 for f in st_failures[:20]:

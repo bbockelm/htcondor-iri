@@ -77,17 +77,12 @@ class Proxy(BaseHTTPRequestHandler):
         fwd = {k: v for k, v in self.headers.items() if k.lower() not in HOP_BY_HOP and k.lower() != "x-harness-step"}
         fwd["Host"] = target.netloc
         start = time.monotonic()
-        conn = connect()
         try:
-            conn.request(self.command, self.path, body=body or None, headers=fwd)
-            resp = conn.getresponse()
-            data = resp.read()
-            status, reason, rheaders = resp.status, resp.reason, resp.getheaders()
+            status, reason, rheaders, data = self._roundtrip(fwd, body)
         except OSError as exc:
+            self._drop_upstream()
             status, reason, rheaders = 502, "Bad Gateway", [("Content-Type", "application/json")]
             data = json.dumps({"record_proxy_error": str(exc)}).encode()
-        finally:
-            conn.close()
         ms = round((time.monotonic() - start) * 1000, 1)
 
         self.send_response(status, reason)
@@ -115,6 +110,41 @@ class Proxy(BaseHTTPRequestHandler):
             }
             out.write(json.dumps(rec, sort_keys=True) + "\n")
             out.flush()
+
+    # One upstream connection per client connection, kept alive: a fuzzer's
+    # thousands of requests each on a new TCP connection exhaust Docker
+    # Desktop's port forwarding, after which every connection is reset.
+    upstream = None
+
+    def _drop_upstream(self):
+        if self.upstream is not None:
+            self.upstream.close()
+            self.upstream = None
+
+    def _roundtrip(self, fwd, body):
+        # A kept-alive connection the server closed while idle fails before
+        # any response; retry that once on a new connection.
+        for attempt in (0, 1):
+            reused = self.upstream is not None
+            if not reused:
+                self.upstream = connect()
+            try:
+                self.upstream.request(self.command, self.path, body=body or None, headers=fwd)
+                resp = self.upstream.getresponse()
+                data = resp.read()
+            except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError):
+                self._drop_upstream()
+                if reused and attempt == 0:
+                    continue
+                raise
+            if resp.will_close:
+                self._drop_upstream()
+            return resp.status, resp.reason, resp.getheaders(), data
+        raise OSError("unreachable")
+
+    def finish(self):
+        self._drop_upstream()
+        super().finish()
 
     def __getattr__(self, name):
         # Forward every method (fuzzers send TRACE and friends), not just the common ones.

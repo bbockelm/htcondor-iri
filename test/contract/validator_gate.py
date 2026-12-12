@@ -11,11 +11,16 @@ Checks:
   local       local.xml (validation against the server's own schema): reported, not gated.
   no_5xx      no 5xx in the recorded exchanges, and at least one exchange recorded.
 
+A declared-unimplemented operation answers 501 by design. In official, local and
+no_5xx, a failure or exchange of such an operation whose every response was 501 is
+excused (listed, not counted); anything else it answered still counts.
+
 Exit 2 INVALID when an output file is missing or nothing was executed,
 1 FAILED when a check fails, 0 PASSED.
 """
 import argparse
 import json
+import re
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -45,30 +50,47 @@ def declared_unimplemented(spec: str) -> set[str]:
     return {x.strip() for x in spec.split(",") if x.strip()}
 
 
+official_paths = yaml.safe_load(Path(args.official_schema).read_text())["paths"]
+official_ops = {op.get("operationId") for p in official_paths.values()
+                for m, op in p.items() if isinstance(op, dict) and op.get("operationId")}
+summary["official_operation_count"] = len(official_ops)
+declared = declared_unimplemented(args.unimplemented)
+# "METHOD /path/{template}" of each declared-unimplemented operation, and a
+# regex matching its concrete paths.
+declared_routes = {f"{m.upper()} {path}": re.compile("^" + re.sub(r"\\\{[^/]+?\\\}", "[^/]+", re.escape(path)) + "$")
+                   for path, item in official_paths.items() for m, op in item.items()
+                   if isinstance(op, dict) and op.get("operationId") in declared}
+
+
+def only_501(text: str) -> bool:
+    """Every response schemathesis quotes in a failure ("[NNN] Reason:") is 501."""
+    codes = set(re.findall(r"\[(\d{3})\] ", text))
+    return codes == {"501"}
+
+
 def junit(path: Path) -> dict | None:
     if not path.is_file():
         return None
     root = ET.parse(path).getroot()
-    res = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0, "failed_cases": []}
+    res = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0, "failed_cases": [], "excused_unimplemented": []}
     for tc in root.iter("testcase"):
         res["tests"] += 1
         for tag, key in (("failure", "failures"), ("error", "errors"), ("skipped", "skipped")):
             el = tc.find(tag)
             if el is not None:
-                res[key] += 1
                 if key != "skipped":
+                    m = re.fullmatch(r"test_api\[(.+)\]", tc.get("name") or "")
+                    if m and m.group(1) in declared_routes and only_501(el.text or ""):
+                        res["excused_unimplemented"].append(tc.get("name"))
+                        break
                     res["failed_cases"].append({"name": tc.get("name"), "message": (el.get("message") or "")[:300]})
+                res[key] += 1
                 break
     res["executed"] = res["tests"] - res["skipped"]
     return res
 
 
-official_ops = {op.get("operationId") for p in yaml.safe_load(Path(args.official_schema).read_text())["paths"].values()
-                for m, op in p.items() if isinstance(op, dict) and op.get("operationId")}
-summary["official_operation_count"] = len(official_ops)
-
 # compliance
-declared = declared_unimplemented(args.unimplemented)
 unknown = sorted(declared - official_ops)
 comp_file = out / "spec.compliance.json"
 if not comp_file.is_file():
@@ -104,6 +126,7 @@ for name, gate in (("official", True), ("local", False)):
 # 5xx from the recording proxy
 statuses: dict[str, int] = {}
 fivexx = []
+excused: dict[str, int] = {}
 ex = Path(args.exchanges)
 n = 0
 if ex.is_file():
@@ -112,8 +135,15 @@ if ex.is_file():
         n += 1
         statuses[str(r["status"])] = statuses.get(str(r["status"]), 0) + 1
         if r["status"] >= 500:
-            fivexx.append(f"{r['status']} {r['method']} {r['path']}")
-summary["checks"]["no_5xx"] = {"ok": n > 0 and not fivexx, "requests": n, "statuses": statuses, "examples": sorted(set(fivexx))[:30]}
+            where = f"{r['status']} {r['method']} {r['path']}"
+            if r["status"] == 501 and any(k.split(" ", 1)[0] == r["method"] and rx.match(r["path"])
+                                          for k, rx in declared_routes.items()):
+                excused[where] = excused.get(where, 0) + 1
+            else:
+                fivexx.append(where)
+summary["checks"]["no_5xx"] = {"ok": n > 0 and not fivexx, "requests": n, "statuses": statuses,
+                               "excused_unimplemented": sum(excused.values()),
+                               "examples": sorted(set(fivexx))[:30]}
 if n == 0:
     invalid.append("no request was recorded")
 elif fivexx:
