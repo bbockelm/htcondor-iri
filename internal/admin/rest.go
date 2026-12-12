@@ -92,6 +92,20 @@ func decode(r *http.Request, v any, empty bool) error {
 	return nil
 }
 
+// decode is decode for op: a body refused is recorded as op's failure,
+// as a value the layer refuses is.
+func (s *Service) decode(r *http.Request, op string, v any, empty bool) error {
+	err := decode(r, v, empty)
+	if err != nil {
+		subject := r.PathValue("incident_id")
+		if subject == "" {
+			subject = r.PathValue("resource_id")
+		}
+		s.record(r.Context(), s.event(CallerFrom(r.Context()), op, op[strings.LastIndexByte(op, '.')+1:], subject), err)
+	}
+	return err
+}
+
 // optionalTime is a time field that may be absent, null or a time.
 type optionalTime struct {
 	set bool
@@ -163,7 +177,7 @@ func (s *Service) handlers() map[string]func(*http.Request) (any, error) {
 	return map[string]func(*http.Request) (any, error){
 		OpSetMode: func(r *http.Request) (any, error) {
 			var b modeBody
-			if err := decode(r, &b, false); err != nil {
+			if err := s.decode(r, OpSetMode, &b, false); err != nil {
 				return nil, err
 			}
 			if _, err := s.SetMode(r.Context(), CallerFrom(r.Context()), ModeInput(b)); err != nil {
@@ -173,14 +187,14 @@ func (s *Service) handlers() map[string]func(*http.Request) (any, error) {
 		},
 		OpOpenIncident: func(r *http.Request) (any, error) {
 			var b incidentBody
-			if err := decode(r, &b, false); err != nil {
+			if err := s.decode(r, OpOpenIncident, &b, false); err != nil {
 				return nil, err
 			}
 			return s.OpenIncident(r.Context(), CallerFrom(r.Context()), IncidentInput(b))
 		},
 		OpUpdateIncident: func(r *http.Request) (any, error) {
 			var b incidentPatch
-			if err := decode(r, &b, false); err != nil {
+			if err := s.decode(r, OpUpdateIncident, &b, false); err != nil {
 				return nil, err
 			}
 			ch := IncidentChange{Name: b.Name, Description: b.Description, Type: b.Type, Status: b.Status, Resolution: b.Resolution,
@@ -189,14 +203,14 @@ func (s *Service) handlers() map[string]func(*http.Request) (any, error) {
 		},
 		OpResolveIncident: func(r *http.Request) (any, error) {
 			var b resolveBody
-			if err := decode(r, &b, true); err != nil {
+			if err := s.decode(r, OpResolveIncident, &b, true); err != nil {
 				return nil, err
 			}
 			return s.ResolveIncident(r.Context(), CallerFrom(r.Context()), r.PathValue("incident_id"), Resolution(b))
 		},
 		OpAddEvent: func(r *http.Request) (any, error) {
 			var b eventBody
-			if err := decode(r, &b, false); err != nil {
+			if err := s.decode(r, OpAddEvent, &b, false); err != nil {
 				return nil, err
 			}
 			return s.AddEvent(r.Context(), CallerFrom(r.Context()), EventInput{
@@ -205,7 +219,7 @@ func (s *Service) handlers() map[string]func(*http.Request) (any, error) {
 		},
 		OpSetResourceStatus: func(r *http.Request) (any, error) {
 			var b statusBody
-			if err := decode(r, &b, false); err != nil {
+			if err := s.decode(r, OpSetResourceStatus, &b, false); err != nil {
 				return nil, err
 			}
 			if _, err := s.SetResourceStatus(r.Context(), CallerFrom(r.Context()), r.PathValue("resource_id"), b.Status, b.Reason); err != nil {

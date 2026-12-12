@@ -207,7 +207,12 @@ func TestRESTBodies(t *testing.T) {
 		{"unknown resource", "PUT", AdminPrefix + "/resources/nope/status", `{"status":"up"}`, 422, "resource"},
 	}
 	for _, c := range cases {
+		n := len(e.j.all())
 		a := e.do(c.method, c.path, "ops-token", c.body)
+		// Every refused body is audited once, as a failure.
+		if evs := e.j.all(); len(evs) != n+1 || evs[n].Outcome != audit.OutcomeFailure || evs[n].Actor != "ops" {
+			t.Errorf("%s: audited %+v", c.name, evs[n:])
+		}
 		if a.code != c.code || !strings.Contains(a.body, c.want) || a.header.Get("Content-Type") != "application/problem+json" {
 			t.Errorf("%s: %d %s, want %d with %q", c.name, a.code, a.body, c.code, c.want)
 		}
