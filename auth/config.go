@@ -19,7 +19,8 @@
 //
 // amsc_keycard only:
 //
-//	IRI_AUTH_<name>_PROJECT_MAP           project mapping file (required)
+//	IRI_AUTH_<name>_PROJECT_MAP           project mapping file (this, MAPPING_URL or both;
+//	                                      the file is looked up first)
 //	IRI_AUTH_<name>_REVOCATION_CHECK      bool (default true)
 //	IRI_AUTH_<name>_REVOCATION_ZONE       default revoked.americansciencecloud.org
 //	IRI_AUTH_<name>_REVOCATION_TIMEOUT    seconds (default 2)
@@ -29,10 +30,20 @@
 //	IRI_AUTH_<name>_USERINFO_CHECK        bool (default false); fails closed
 //	IRI_AUTH_<name>_USERINFO_URL          overrides the discovery document's userinfo_endpoint
 //
-// oidc only:
+// oidc only (MAPFILE, MAPPING_URL or both; the mapfile is looked up first):
 //
-//	IRI_AUTH_<name>_MAPFILE               HTCondor mapfile (required)
+//	IRI_AUTH_<name>_MAPFILE               HTCondor mapfile
 //	IRI_AUTH_<name>_MAPFILE_METHOD        default SCITOKENS; the principal is "<iss>,<sub>"
+//
+// Both types (amsc_keycard always sends amsc_project_context too):
+//
+//	IRI_AUTH_<name>_MAPPING_URL           https mapping service (package mapcallout)
+//	IRI_AUTH_<name>_MAPPING_TOKEN_FILE    bearer credential sent to it; reread when it changes
+//	IRI_AUTH_<name>_MAPPING_CLAIMS        token claims sent beside iss and sub, list
+//	IRI_AUTH_<name>_MAPPING_TIMEOUT       seconds (default 5)
+//	IRI_AUTH_<name>_MAPPING_CACHE_TTL     seconds a mapped answer is kept (default 300; 0 off)
+//	IRI_AUTH_<name>_MAPPING_NEGATIVE_CACHE_TTL  seconds an unmapped answer is kept (default 60; 0 off)
+//	IRI_AUTH_<name>_MAPPING_CA_FILE       extra PEM CA certificates for the service's HTTPS
 package auth
 
 import (
@@ -50,6 +61,7 @@ import (
 
 	"github.com/bbockelm/htcondor-iri/auth/amsc"
 	"github.com/bbockelm/htcondor-iri/auth/jwtauth"
+	"github.com/bbockelm/htcondor-iri/auth/mapcallout"
 	"github.com/bbockelm/htcondor-iri/auth/oidc"
 	"github.com/bbockelm/htcondor-iri/principal"
 )
@@ -86,8 +98,9 @@ func WithClock(now func() time.Time) Option { return func(o *options) { o.now = 
 // overriding REVOCATION_RESOLVER (for tests).
 func WithResolver(r amsc.Resolver) Option { return func(o *options) { o.resolver = r } }
 
-// WithHTTPClient sets the HTTP client for every provider, overriding
-// HTTP_TIMEOUT and CA_FILE (for tests).
+// WithHTTPClient sets the HTTP client for every provider and mapping
+// service, overriding HTTP_TIMEOUT, CA_FILE and MAPPING_CA_FILE (for
+// tests).
 func WithHTTPClient(c *http.Client) Option { return func(o *options) { o.client = c } }
 
 // Issuing is an Authenticator bound to one issuer.
@@ -331,7 +344,7 @@ func build(lookup Lookup, name string, o options) (Issuing, error) {
 			Leeway:                 k.seconds("LEEWAY"),
 			JWKSCacheTTL:           k.seconds("JWKS_CACHE_TTL"),
 			JWKSMinRefresh:         k.seconds("JWKS_MIN_REFRESH"),
-			ProjectMapFile:         k.require("PROJECT_MAP"),
+			ProjectMapFile:         k.str("PROJECT_MAP"),
 			DisableRevocationCheck: !k.boolean("REVOCATION_CHECK", true),
 			RevocationZone:         k.str("REVOCATION_ZONE"),
 			RevocationTimeout:      k.seconds("REVOCATION_TIMEOUT"),
@@ -351,7 +364,20 @@ func build(lookup Lookup, name string, o options) (Issuing, error) {
 		if lw := k.str("LEEWAY"); lw == "0" {
 			cfg.Leeway = -1
 		}
-		build = func() (Issuing, error) { return amsc.New(cfg) }
+		mc, hasMapping := mappingConfig(k, name, o, logger, amsc.ProjectClaim)
+		if cfg.ProjectMapFile == "" && !hasMapping {
+			k.errs = append(k.errs, fmt.Errorf("%sPROJECT_MAP or %sMAPPING_URL is required", k.prefix, k.prefix))
+		}
+		build = func() (Issuing, error) {
+			if hasMapping {
+				c, err := mapcallout.New(mc)
+				if err != nil {
+					return nil, fmt.Errorf("%sMAPPING_*: %w", k.prefix, err)
+				}
+				cfg.Callout = c
+			}
+			return amsc.New(cfg)
+		}
 	case TypeOIDC:
 		cfg := oidc.Config{
 			Name:           name,
@@ -363,7 +389,7 @@ func build(lookup Lookup, name string, o options) (Issuing, error) {
 			Leeway:         k.seconds("LEEWAY"),
 			JWKSCacheTTL:   k.seconds("JWKS_CACHE_TTL"),
 			JWKSMinRefresh: k.seconds("JWKS_MIN_REFRESH"),
-			Mapfile:        k.require("MAPFILE"),
+			Mapfile:        k.str("MAPFILE"),
 			MapfileMethod:  k.str("MAPFILE_METHOD"),
 			HTTPClient:     client,
 			Logger:         logger,
@@ -372,7 +398,20 @@ func build(lookup Lookup, name string, o options) (Issuing, error) {
 		if lw := k.str("LEEWAY"); lw == "0" {
 			cfg.Leeway = -1
 		}
-		build = func() (Issuing, error) { return oidc.New(cfg) }
+		mc, hasMapping := mappingConfig(k, name, o, logger)
+		if cfg.Mapfile == "" && !hasMapping {
+			k.errs = append(k.errs, fmt.Errorf("%sMAPFILE or %sMAPPING_URL is required", k.prefix, k.prefix))
+		}
+		build = func() (Issuing, error) {
+			if hasMapping {
+				c, err := mapcallout.New(mc)
+				if err != nil {
+					return nil, fmt.Errorf("%sMAPPING_*: %w", k.prefix, err)
+				}
+				cfg.Callout = c
+			}
+			return oidc.New(cfg)
+		}
 	case "":
 	default:
 		k.errs = append(k.errs, fmt.Errorf("%sTYPE: unknown type %q (want %s or %s)",
@@ -386,6 +425,58 @@ func build(lookup Lookup, name string, o options) (Issuing, error) {
 		return nil, fmt.Errorf("auth: provider %q: %w", name, err)
 	}
 	return a, nil
+}
+
+// mappingConfig reads the MAPPING_* knobs. Every one is read whether or
+// not MAPPING_URL is set, and setting any without it is an error. The
+// claims in always are sent whatever MAPPING_CLAIMS lists.
+func mappingConfig(k *knobs, name string, o options, logger *slog.Logger, always ...string) (mapcallout.Config, bool) {
+	claims := k.list("MAPPING_CLAIMS")
+	for _, c := range always {
+		if !slices.Contains(claims, c) {
+			claims = append(claims, c)
+		}
+	}
+	cfg := mapcallout.Config{
+		Provider:         name,
+		URL:              k.str("MAPPING_URL"),
+		TokenFile:        k.str("MAPPING_TOKEN_FILE"),
+		Claims:           claims,
+		Timeout:          k.seconds("MAPPING_TIMEOUT"),
+		CacheTTL:         k.seconds("MAPPING_CACHE_TTL"),
+		NegativeCacheTTL: k.seconds("MAPPING_NEGATIVE_CACHE_TTL"),
+		HTTPClient:       o.client,
+		Logger:           logger,
+		Now:              o.now,
+	}
+	caFile := k.str("MAPPING_CA_FILE")
+	if k.str("MAPPING_CACHE_TTL") == "0" {
+		cfg.CacheTTL = -1
+	}
+	if k.str("MAPPING_NEGATIVE_CACHE_TTL") == "0" {
+		cfg.NegativeCacheTTL = -1
+	}
+	if cfg.URL == "" {
+		for _, suffix := range []string{"MAPPING_TOKEN_FILE", "MAPPING_CLAIMS", "MAPPING_TIMEOUT",
+			"MAPPING_CACHE_TTL", "MAPPING_NEGATIVE_CACHE_TTL", "MAPPING_CA_FILE"} {
+			if k.str(suffix) != "" {
+				k.errs = append(k.errs, fmt.Errorf("%s%s is set but %sMAPPING_URL is not", k.prefix, suffix, k.prefix))
+			}
+		}
+		return cfg, false
+	}
+	if cfg.HTTPClient == nil {
+		timeout := cfg.Timeout
+		if timeout == 0 {
+			timeout = mapcallout.DefaultTimeout
+		}
+		c, err := jwtauth.HTTPClient(caFile, timeout)
+		if err != nil {
+			k.errs = append(k.errs, fmt.Errorf("%sMAPPING_CA_FILE: %w", k.prefix, err))
+		}
+		cfg.HTTPClient = c
+	}
+	return cfg, true
 }
 
 func get(lookup Lookup, name string) string {
