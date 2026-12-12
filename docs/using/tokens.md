@@ -27,9 +27,22 @@ A facility may also accept tokens from an OpenID Connect issuer such as CILogon.
 `GET /account/whoami` answers with the account your token maps to:
 
 ```sh
-export IRI_TOKEN=$(cat ~/.iri-token)
-curl -s -H "Authorization: Bearer $IRI_TOKEN" https://iri.example.org/api/v2/account/whoami
+(umask 077; printf 'Authorization: Bearer %s\n' "$(cat ~/.iri-token)" > ~/.iri-auth)
+curl -s -H @$HOME/.iri-auth https://iri.example.org/api/v2/account/whoami
 ```
+
+```json
+{
+  "attributes": {
+    "issuer": "https://cilogon.org",
+    "provider": "cilogon",
+    "subject": "http://cilogon.org/serverA/users/1234"
+  },
+  "username": "alice"
+}
+```
+
+The first line writes the header to a file only you can read; `curl -H @file` reads it from there, so the token stays out of the process list ([Client tools](clients.md#curl)).
 
 A refused token gets `401 Unauthorized` with a `WWW-Authenticate: Bearer` header. The answer is the same whatever the reason: no token, an expired or revoked token, an issuer or audience the server does not accept, or an identity or AmSC project with no local account. The facility's administrators can find the reason in the server's log.
 

@@ -11,7 +11,7 @@ import (
 )
 
 // Docs is the documentation the web interface renders: README.md, the
-// index, and the Markdown pages of the sections in docSections, with the
+// index, and the Markdown pages of the sections in docs.Sections, with the
 // canonical example values replaced by this deployment's.
 type Docs struct {
 	// FS holds README.md and <section>/<page>.md.
@@ -20,9 +20,6 @@ type Docs struct {
 	// missing or mapped to "" leaves its canonical value as written.
 	Values map[docs.Key]string
 }
-
-// docSections are the directories of FS the pages are read from.
-var docSections = []string{"using", "operating", "design_notes"}
 
 // slugRE is a page name: the file name without .md.
 var slugRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
@@ -35,7 +32,7 @@ func (d *Docs) page(section, slug string) (string, string, bool) {
 	}
 	name := "README.md"
 	if section != "" || slug != "" {
-		if !slices.Contains(docSections, section) || !slugRE.MatchString(slug) {
+		if !slices.Contains(docs.Sections, section) || !slugRE.MatchString(slug) {
 			return "", "", false
 		}
 		name = section + "/" + slug + ".md"

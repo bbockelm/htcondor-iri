@@ -72,6 +72,31 @@ func repoPages(t *testing.T) []*page {
 	return []*page{parse(t, root, "README.md"), parse(t, root, "AGENTS.md")}
 }
 
+// designNotes parses the Markdown files of design_notes on disk, which FS
+// leaves out. Their links resolve in the docs directory on disk.
+func designNotes(t *testing.T) []*page {
+	t.Helper()
+	dir := os.DirFS(".")
+	names, err := fs.Glob(dir, "design_notes/*.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) < 3 {
+		t.Fatalf("design_notes holds %d pages, want at least 3", len(names))
+	}
+	var out []*page
+	for _, n := range names {
+		out = append(out, parse(t, dir, n))
+	}
+	return out
+}
+
+// onDisk is every page the tests check besides FS's.
+func onDisk(t *testing.T) []*page {
+	t.Helper()
+	return append(repoPages(t), designNotes(t)...)
+}
+
 // plain is the text of n's inline content.
 func plain(n ast.Node, src []byte) string {
 	var b strings.Builder
@@ -156,6 +181,16 @@ func checkLinks(t *testing.T, p *page, parsed map[string]*page) (files, frags in
 			t.Errorf("%s: empty link", p.name)
 			continue
 		}
+		if file, ok := strings.CutPrefix(dest, RepoURL); ok {
+			// A link to the repository on GitHub names a file in the
+			// checkout.
+			file, _, _ = strings.Cut(file, "#")
+			if _, err := os.Stat(path.Join("..", file)); err != nil {
+				t.Errorf("%s: link %q: %v", p.name, dest, err)
+			}
+			files++
+			continue
+		}
 		if schemeRE.MatchString(dest) {
 			continue
 		}
@@ -209,7 +244,6 @@ func checkLinks(t *testing.T, p *page, parsed map[string]*page) (files, frags in
 // The index and every section a reader is pointed at from outside.
 var requiredPages = []string{
 	"README.md",
-	"design_notes/DESIGN.md",
 	"using/overview.md",
 	"using/tokens.md",
 	"using/clients.md",
@@ -240,7 +274,8 @@ func TestPages(t *testing.T) {
 		t.Fatalf("FS holds %d Markdown pages, want at least %d", len(pages), len(requiredPages))
 	}
 	checked := 0
-	for _, p := range append(slices.Collect(maps.Values(pages)), repoPages(t)...) {
+	disk := onDisk(t)
+	for _, p := range append(slices.Collect(maps.Values(pages)), disk...) {
 		if !utf8.Valid(p.src) {
 			t.Errorf("%s: not UTF-8", p.name)
 		}
@@ -274,7 +309,7 @@ func TestPages(t *testing.T) {
 		}
 		checked++
 	}
-	if want := len(pages) + 2; checked != want {
+	if want := len(pages) + len(disk); checked != want {
 		t.Fatalf("checked %d pages, want %d", checked, want)
 	}
 }
@@ -282,7 +317,7 @@ func TestPages(t *testing.T) {
 func TestLinks(t *testing.T) {
 	pages := embedded(t)
 	var files, frags int
-	for _, p := range append(slices.Collect(maps.Values(pages)), repoPages(t)...) {
+	for _, p := range append(slices.Collect(maps.Values(pages)), onDisk(t)...) {
 		f, a := checkLinks(t, p, pages)
 		files += f
 		frags += a
@@ -293,15 +328,23 @@ func TestLinks(t *testing.T) {
 	}
 }
 
-// TestIndexLinksEveryPage: README.md is the table of contents.
+// TestIndexLinksEveryPage: README.md is the table of contents. It links
+// the pages in FS relatively and the design notes on GitHub.
 func TestIndexLinksEveryPage(t *testing.T) {
 	pages := embedded(t)
 	index := pages["README.md"]
 	linked := map[string]bool{}
 	for _, dest := range links(index) {
 		target, _, _ := strings.Cut(dest, "#")
-		if target != "" && !schemeRE.MatchString(target) {
+		if file, ok := strings.CutPrefix(target, RepoURL+"docs/"); ok {
+			linked[file] = true
+		} else if target != "" && !schemeRE.MatchString(target) {
 			linked[path.Clean(target)] = true
+		}
+	}
+	for _, p := range designNotes(t) {
+		if !linked[p.name] {
+			t.Errorf("README.md does not link %s on GitHub", p.name)
 		}
 	}
 	n := 0
@@ -316,6 +359,69 @@ func TestIndexLinksEveryPage(t *testing.T) {
 	}
 	if n < len(requiredPages)-1 {
 		t.Fatalf("only %d pages besides the index", n)
+	}
+}
+
+// TestEmbeddedSet: FS holds the index and the sections, and not the
+// design notes.
+func TestEmbeddedSet(t *testing.T) {
+	entries, err := fs.ReadDir(FS, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range entries {
+		got = append(got, e.Name())
+	}
+	want := append([]string{"README.md"}, Sections...)
+	sort.Strings(got)
+	sort.Strings(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("FS holds %v, want %v", got, want)
+	}
+	if _, err := fs.Stat(FS, "design_notes"); err == nil {
+		t.Error("FS holds design_notes")
+	}
+	if _, err := os.Stat("design_notes/DESIGN.md"); err != nil {
+		t.Errorf("design_notes/DESIGN.md is not on disk: %v", err)
+	}
+}
+
+// headerFileRE is the one way a shell example may write a bearer token:
+// printf, a shell builtin, writing the header to a file.
+var headerFileRE = regexp.MustCompile(`^\(?(umask 077; )?printf 'Authorization: Bearer %s\\n' "[^"]+" > ~/\.[a-z-]+\)?$`)
+
+// TestNoTokenInArguments: no shell example puts a bearer token in a
+// command's arguments, where the process list shows it.
+func TestNoTokenInArguments(t *testing.T) {
+	pages := embedded(t)
+	n := 0
+	for _, p := range append(slices.Collect(maps.Values(pages)), onDisk(t)...) {
+		_ = ast.Walk(p.doc, func(c ast.Node, entering bool) (ast.WalkStatus, error) {
+			cb, ok := c.(*ast.FencedCodeBlock)
+			if !entering || !ok {
+				return ast.WalkContinue, nil
+			}
+			switch string(cb.Language(p.src)) {
+			case "sh", "bash", "shell", "console":
+			default:
+				return ast.WalkContinue, nil
+			}
+			for line := range strings.SplitSeq(string(cb.Lines().Value(p.src)), "\n") {
+				line = strings.TrimSpace(line)
+				if !strings.Contains(line, "Bearer") && !strings.Contains(line, "oauth2-bearer") {
+					continue
+				}
+				n++
+				if !headerFileRE.MatchString(line) {
+					t.Errorf("%s: %q puts a token in a command's arguments; write the header to a file with printf and use curl -H @file", p.name, line)
+				}
+			}
+			return ast.WalkContinue, nil
+		})
+	}
+	if n < 5 {
+		t.Fatalf("found %d shell lines that write a bearer token; is the walk broken?", n)
 	}
 }
 
@@ -348,7 +454,7 @@ var (
 
 func TestVocabularyUse(t *testing.T) {
 	pages := embedded(t)
-	all := append(slices.Collect(maps.Values(pages)), repoPages(t)...)
+	all := append(slices.Collect(maps.Values(pages)), onDisk(t)...)
 	sort.Slice(all, func(i, j int) bool { return all[i].name < all[j].name })
 	used := map[string]int{}
 	for _, p := range all {

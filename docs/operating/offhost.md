@@ -105,10 +105,11 @@ Apply it and run `condor_reconfig` on the AP. The package's `60-htcondor-iri.con
 
 ## Check
 
-From a client:
+From a client, with the token in a header file as in [Client tools](../using/clients.md#curl):
 
 ```sh
-curl -s -H "Authorization: Bearer $(cat ~/.iri-token)" https://iri.example.org/api/v2/account/whoami
+(umask 077; printf 'Authorization: Bearer %s\n' "$(cat ~/.iri-token)" > ~/.iri-auth)
+curl -s -H @$HOME/.iri-auth https://iri.example.org/api/v2/account/whoami
 ```
 
 Submit a job with a client tool ([Client tools](../using/clients.md)). On the AP, `condor_q` shows it owned by the mapped user, and the schedd's log (`SCHEDD_DEBUG = D_COMMAND`) shows the user authenticated with `SCITOKENS`. With the mapfile line removed, every request that reaches the schedd fails and nothing is submitted.

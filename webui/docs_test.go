@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"io/fs"
 	"net/http"
 	"strings"
 	"testing"
@@ -33,11 +34,9 @@ func TestDocs(t *testing.T) {
 	if code := b.getJSON("/web/api/docs/using/b-page", &d); code != http.StatusOK || d.Title != "b-page" {
 		t.Errorf("page without a heading: %d %+v", code, d)
 	}
-	if code := b.getJSON("/web/api/docs/design_notes/DESIGN", nil); code != http.StatusOK {
-		t.Errorf("design notes: %d", code)
-	}
 	for _, p := range []string{
-		"/web/api/docs/private/secret", // not a section
+		"/web/api/docs/private/secret",      // not a section
+		"/web/api/docs/design_notes/DESIGN", // not a section, though in FS
 		"/web/api/docs/using/notes.txt",
 		"/web/api/docs/using/notes",
 		"/web/api/docs/using/..%2Fprivate%2Fsecret",
@@ -113,4 +112,42 @@ type mapParams map[string]string
 func (m mapParams) Get(k string) (string, bool) {
 	v, ok := m[k]
 	return v, ok && v != ""
+}
+
+// TestDocsShipped: the web interface serves every page of the embedded
+// documentation, and the design notes are not among them.
+func TestDocsShipped(t *testing.T) {
+	d := &Docs{FS: docs.FS}
+	if _, _, ok := d.page("", ""); !ok {
+		t.Fatal("no index")
+	}
+	n := 0
+	err := fs.WalkDir(docs.FS, ".", func(name string, de fs.DirEntry, err error) error {
+		if err != nil || de.IsDir() || name == "README.md" {
+			return err
+		}
+		section, file, _ := strings.Cut(name, "/")
+		slug, isMD := strings.CutSuffix(file, ".md")
+		if !isMD || strings.Contains(slug, "/") {
+			t.Errorf("%s: not a section's Markdown page", name)
+			return nil
+		}
+		if _, _, ok := d.page(section, slug); !ok {
+			t.Errorf("%s is not served", name)
+		}
+		n++
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n < 20 {
+		t.Fatalf("served %d pages, want at least 20", n)
+	}
+	if _, err := fs.Stat(docs.FS, "design_notes"); err == nil {
+		t.Error("the embedded documentation holds design_notes")
+	}
+	if _, _, ok := d.page("design_notes", "DESIGN"); ok {
+		t.Error("design_notes/DESIGN is served")
+	}
 }

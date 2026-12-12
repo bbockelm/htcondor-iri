@@ -72,8 +72,11 @@ sudo tail /var/log/condor/IriLog  # look for "listening" and "running as the ser
 condor_status -any -constraint 'MyType == "IRI"' -af Name IriScheddReachable
 curl -s https://iri.example.org/api/v2/facility
 curl -s https://iri.example.org/api/v2/status/resources
-curl -s -H "Authorization: Bearer $(cat ~/.iri-token)" https://iri.example.org/api/v2/account/whoami
+(umask 077; printf 'Authorization: Bearer %s\n' "$(cat ~/.iri-token)" > ~/.iri-auth)
+curl -s -H @$HOME/.iri-auth https://iri.example.org/api/v2/account/whoami
 ```
+
+The last two lines put the token in a header file only you can read, as in [Client tools](../using/clients.md#curl).
 
 Then run a client tool as a user would ([Client tools](../using/clients.md)): a job submitted through the API appears in `condor_q` owned by the mapped user.
 

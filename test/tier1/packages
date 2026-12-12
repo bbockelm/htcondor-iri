@@ -3,3 +3,4 @@
 # and test/tier1/run.sh run these.
 ./internal/demo
 ./test/integration/compute
+./test/integration/docsamples
