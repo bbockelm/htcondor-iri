@@ -218,9 +218,9 @@ type Checkpoint struct {
 	// read of the history has got after the log lost the cursor; the
 	// log resumes at FallbackHead once it is done. DedupeSince marks the
 	// log pages after a fallback that may repeat what it read.
-	FallbackFrom int64  `json:"fallback_from,omitempty"`
-	FallbackHead []byte `json:"fallback_head,omitempty"`
-	DedupeSince  int64  `json:"dedupe_since,omitempty"`
+	FallbackFrom int64     `json:"fallback_from,omitempty"`
+	FallbackHead []byte    `json:"fallback_head,omitempty"`
+	DedupeSince  int64     `json:"dedupe_since,omitempty"`
 	LastPass     time.Time `json:"last_pass,omitzero"`
 	// Charged counts the jobs the reconciler has charged, over all passes.
 	Charged int64 `json:"charged"`

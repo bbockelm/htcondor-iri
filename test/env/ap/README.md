@@ -56,13 +56,15 @@ It removes everything it installed on exit, prints a PASS/FAIL line per check an
 
 ## Allocations
 
-`test/env/ap/allocation-test.sh` does the same on ports 18444 and 18901 with `IRI_ALLOCATION_ENFORCEMENT = deny` and `IRI_ALLOCATION_HOLD_IDLE_JOBS = true`, and checks 29 things:
+`test/env/ap/allocation-test.sh` does the same on ports 18444 and 18901 with `IRI_ALLOCATION_ENFORCEMENT = deny` and `IRI_ALLOCATION_HOLD_IDLE_JOBS = true`, and checks 37 things:
 
 - `htcondor-iri allocation create` as root; as `alice` or `condor` it is refused and stores nothing.
 - Two finished `condor_submit` jobs are charged once by `reconcile-now`, and not again by a second pass; a running job is counted so far.
 - `/account` reports the allocation, usage and job counts from the tables.
 - An API submit to the exhausted project answers `403`; after `allocation adjust -credit 1`, a 600 s job is accepted and a 10 h one refused.
 - A pass holds bob's idle `condor_submit` jobs of the exhausted project, and the pass after the credit releases them.
+- An idle job of bob's declaring 30 minutes reserves 0.5 node-hours: `/account` and `allocation usage` show it, and an API submit of 30 minutes that would fit without it is refused.
+- An API submit to a project with no allocation answers `403` (`No allocation`).
 
 The server's passes are an hour apart; the test drives each pass it checks with `reconcile-now`.
 

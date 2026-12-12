@@ -57,7 +57,6 @@ func (p Policy) Limit(a Allocation) float64 {
 	return a.Amount + p.Overdraft + a.Amount*p.OverdraftPercent/100
 }
 
-
 // Request is a job being submitted or changed, as the policy sees it.
 type Request struct {
 	Project string

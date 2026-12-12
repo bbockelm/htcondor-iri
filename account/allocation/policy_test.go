@@ -2,8 +2,8 @@ package allocation
 
 import (
 	"context"
-	"slices"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"

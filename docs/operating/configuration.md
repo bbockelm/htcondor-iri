@@ -159,12 +159,14 @@ Read with `IRI_ACCOUNT_SOURCE = htcondor` ([Allocations](allocations.md)).
 
 | Knob | Default | Meaning |
 |---|---|---|
-| `IRI_ALLOCATION_ENFORCEMENT` | `warn` | A job submitted through the API that asks for more than its project has left: `warn` (accepted, with a warning), `deny` (`403`) or `none`. |
+| `IRI_ALLOCATION_ENFORCEMENT` | `warn` | A job submitted or updated through the API that asks for more than its project has left, or whose project has no allocation: `warn` (accepted, with a warning), `deny` (`403`) or `none`. |
 | `IRI_ALLOCATION_OVERDRAFT` | `0` | How far a project may go beyond its allocation: node-hours, or a percentage of the allocation (`10%`). |
-| `IRI_ALLOCATION_HOLD_IDLE_JOBS` | `false` | Hold the idle jobs of a project that has nothing left, however submitted; release them when it has node-hours again. |
+| `IRI_ALLOCATION_HOLD_IDLE_JOBS` | `false` | Hold idle jobs, however submitted, that what their project has left does not cover; release them when it does. |
 | `IRI_ALLOCATION_RECONCILE_INTERVAL` | `300` | Seconds between reconciler passes. |
 | `IRI_ALLOCATION_RECONCILE_PAGE_SIZE` | `500` | History records one read and one ledger write hold. |
 | `IRI_ALLOCATION_RECONCILE_MAX_PAGES` | `200` | Pages one pass reads at most. |
+| `IRI_ALLOCATION_RECONCILE_FALLBACK_WINDOW` | `86400` | Seconds of history read by time when htcondordb's history log no longer holds the reconciler's position. |
+| `IRI_ALLOCATION_DEPARTED_TTL` | `604800` | Seconds a job that left the queue may be missing from the history before it is charged from its last queue snapshot. |
 
 ## Off-host issuer
 
