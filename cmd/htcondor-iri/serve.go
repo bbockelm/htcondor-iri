@@ -31,23 +31,21 @@ func runServe(args []string, _, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	level := slog.LevelInfo
-	if *debug {
-		level = slog.LevelDebug
-	}
-	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: level}))
-	// The HTCondor client libraries log every connection at INFO through
-	// slog's default logger; keep that to warnings unless debugging.
-	libLevel := slog.LevelWarn
-	if *debug {
-		libLevel = slog.LevelDebug
-	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: libLevel})))
+	log := newLogger(stderr, *debug)
 
 	cfg, err := loadConfig(*file)
 	if err != nil {
 		log.Error("configuration refused", "error", err)
 		return 1
+	}
+	if cfg.LogFile != "" {
+		f, err := openLogFile(cfg.LogFile)
+		if err != nil {
+			log.Error("cannot open IRI_LOG", "error", err)
+			return 1
+		}
+		defer func() { _ = f.Close() }()
+		log = newLogger(f, *debug)
 	}
 	for _, w := range cfg.Warnings {
 		log.Warn("configuration", "warning", w)
@@ -122,6 +120,30 @@ func runServe(args []string, _, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// newLogger returns the server's logger writing to w, and makes the slog
+// default (which the HTCondor client libraries log through) write there too.
+func newLogger(w io.Writer, debug bool) *slog.Logger {
+	level := slog.LevelInfo
+	if debug {
+		level = slog.LevelDebug
+	}
+	// The HTCondor client libraries log every connection at INFO through
+	// slog's default logger; keep that to warnings unless debugging.
+	libLevel := slog.LevelWarn
+	if debug {
+		libLevel = slog.LevelDebug
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: libLevel})))
+	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: level}))
+}
+
+// openLogFile opens path (IRI_LOG) for appending, creating it if needed.
+// Appending keeps earlier runs' lines across condor_master restarts and
+// lets logrotate's copytruncate work.
+func openLogFile(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
 }
 
 // survivesHangup catches SIGHUP until the returned function is called.

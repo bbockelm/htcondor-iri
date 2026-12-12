@@ -1,0 +1,19 @@
+# Overlay on test/env/ap/compose.yaml for the real-client runs: its own
+# container and network names, htcondor-iri started by condor_master
+# (IRI_ENABLE), the test issuer at /opt/clients, and the server published on
+# a fixed loopback port (IRI_CLIENTS_PORT) so IRI_PUBLIC_URL can name it.
+services:
+  ap:
+    container_name: ${IRI_CLIENTS_CONTAINER:-iri-clients-ap}
+    environment:
+      IRI_ENABLE: "true"
+    volumes:
+      - ${CLIENTS_BIN_DIR:?}:/opt/clients:ro
+    ports:
+      - "127.0.0.1:${IRI_CLIENTS_PORT:-18543}:8443"
+  ap-remote:
+    container_name: ${IRI_CLIENTS_CONTAINER:-iri-clients-ap}-remote
+
+networks:
+  iri-ap:
+    name: ${IRI_CLIENTS_NETWORK:-iri-clients}

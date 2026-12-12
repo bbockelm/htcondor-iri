@@ -93,6 +93,10 @@ func newHandler(d Deps) (*handler, error) {
 	mux := http.NewServeMux()
 	strict := api.NewStrictHandlerWithOptions(&server{h: h}, nil, api.StrictHTTPServerOptions{
 		RequestErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
+			if nf := h.unknownResource(r); nf != nil {
+				h.writeProblem(w, r, nf)
+				return
+			}
 			h.writeProblem(w, r, BadRequest("%s", err.Error()))
 		},
 		ResponseErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -106,6 +110,32 @@ func newHandler(d Deps) (*handler, error) {
 		},
 	})
 	return h, nil
+}
+
+// unknownResource is the 404 for a request whose resource_id names no
+// resource of the kind its operation acts on, nil otherwise. A body that
+// cannot be decoded (one with an integer too large for the server, say)
+// fails before the operation runs; answering 404 first keeps the status
+// the same as for a body that decodes.
+func (h *handler) unknownResource(r *http.Request) *Error {
+	id := r.PathValue("resource_id")
+	if id == "" {
+		return nil
+	}
+	o, _, _ := h.classifier.classify(r)
+	var kind ResourceKind
+	switch o.Group {
+	case GroupCompute:
+		kind = KindCompute
+	case GroupFilesystem, GroupStorage:
+		kind = KindFilesystem
+	default:
+		return nil
+	}
+	if res, ok := h.deps.Catalog.resource(id); ok && res.Kind == kind {
+		return nil
+	}
+	return NotFound("No %s resource %q.", kind, id)
 }
 
 // implemented reports whether this deployment serves o.

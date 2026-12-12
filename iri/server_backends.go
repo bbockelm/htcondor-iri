@@ -300,6 +300,10 @@ func (s *server) Download(ctx context.Context, req api.DownloadRequestObject) (a
 }
 
 func (s *server) Upload(ctx context.Context, req api.UploadRequestObject) (api.UploadResponseObject, error) {
+	// An unknown resource is 404 before the body is read.
+	if err := s.requireResource(req.ResourceId, KindFilesystem); err != nil {
+		return nil, err
+	}
 	if req.Body == nil {
 		return nil, BadRequest("A multipart/form-data body with a file part is required.")
 	}
@@ -385,6 +389,9 @@ func (s *server) capability(base string, c api.Capability) api.Capability {
 	if c.Units == nil {
 		c.Units = []string{}
 	}
+	// HAL links as on the other catalog objects; amsc-iri-v2's Capability
+	// model requires _links.
+	c.AdditionalProperties = withLinks(c.AdditionalProperties, newLinks(self, ProfileCapability))
 	return c
 }
 
