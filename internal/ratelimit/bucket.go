@@ -123,6 +123,19 @@ func (k *Keyed) Take(key string, now time.Time) (bool, time.Duration) {
 	return k.entry(key, now).b.take(k.rate, now)
 }
 
+// Return gives back a token Take took from key's bucket (the work it
+// paid for was refused), up to the bucket's size.
+func (k *Keyed) Return(key string) {
+	if k == nil || k.rate.Unlimited() {
+		return
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if el, ok := k.entries[key]; ok {
+		el.Value.(*keyedEntry).b.unreserve(k.rate)
+	}
+}
+
 // Peek reports whether key's bucket holds a token, without taking it or
 // starting to track the key.
 func (k *Keyed) Peek(key string, now time.Time) (bool, time.Duration) {

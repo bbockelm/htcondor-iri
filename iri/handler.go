@@ -320,8 +320,8 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, slot *principalS
 		}
 	}
 	if op.ID == "launchJob" && r.Header.Get(TestJobHeader) == "1" && slot.p != nil && slot.p.Session != "" {
-		// A test job is charged once the API has accepted it.
-		if ok, wait := h.testJobs.Peek(slot.p.LocalUser, time.Now()); !ok {
+		// A test job takes its token first; a refused one gives it back.
+		if ok, wait := h.testJobs.Take(slot.p.LocalUser, time.Now()); !ok {
 			e := NewError(http.StatusTooManyRequests, "You have submitted %d test jobs recently; you can submit another in %d seconds.",
 				testJobRate.Burst, int(math.Ceil(wait.Seconds())))
 			e.Header = http.Header{"Retry-After": {strconv.Itoa(max(1, int(math.Ceil(wait.Seconds()))))}}
@@ -330,8 +330,8 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, slot *principalS
 		}
 		sw := &statusWriter{ResponseWriter: w}
 		h.api.ServeHTTP(sw, r.WithContext(WithTestJob(r.Context())))
-		if c := sw.code(); c >= 200 && c < 300 {
-			h.testJobs.Take(slot.p.LocalUser, time.Now())
+		if c := sw.code(); c < 200 || c >= 300 {
+			h.testJobs.Return(slot.p.LocalUser)
 		}
 		return
 	}

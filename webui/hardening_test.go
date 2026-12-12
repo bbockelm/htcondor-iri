@@ -207,3 +207,29 @@ func TestSessionCallsMarkedInTheAccessLog(t *testing.T) {
 		t.Error("the token is in the log")
 	}
 }
+
+// TestTestJobLimitUnderConcurrency: parallel test jobs past the limit
+// are refused; exactly the burst is accepted.
+func TestTestJobLimitUnderConcurrency(t *testing.T) {
+	e := newAPIEnv(t)
+	alice := e.browser()
+	alice.login("alice-sub", "")
+	tok := alice.token()
+	launch := "/api/v2/compute/job/" + e.res
+	test := http.Header{iri.TestJobHeader: {"1"}}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	codes := map[int]int{}
+	for range 30 {
+		wg.Go(func() {
+			code, _ := e.api("POST", launch, tok, hello, test)
+			mu.Lock()
+			codes[code]++
+			mu.Unlock()
+		})
+	}
+	wg.Wait()
+	if codes[http.StatusOK] != iri.TestJobBurst || codes[http.StatusTooManyRequests] != 30-iri.TestJobBurst {
+		t.Errorf("answers %v, want %d accepted and the rest 429", codes, iri.TestJobBurst)
+	}
+}
