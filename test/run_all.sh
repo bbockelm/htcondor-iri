@@ -25,6 +25,14 @@ out=$(cd "$out" && pwd)
 runners=${IRI_RUNNERS:-toolkit generated examples validator schemathesis}
 
 declare_rc() { printf '%s %s\n' "$1" "$2" >>"$out/rc.txt"; }
+verdict_name() {
+	case $1 in
+	0) echo PASSED ;;
+	1) echo FAILED ;;
+	2) echo INVALID ;;
+	*) echo "ERROR rc=$1" ;;
+	esac
+}
 : >"$out/rc.txt"
 for r in $runners; do
 	log "=== $r ==="
@@ -42,7 +50,7 @@ for r in $runners; do
 	rc=$?
 	set -e
 	declare_rc "$r" "$rc"
-	log "$r: $(case $rc in 0) echo PASSED ;; 1) echo FAILED ;; 2) echo INVALID ;; *) echo "ERROR rc=$rc" ;; esac) (log: $out/$r.log)"
+	log "$r: $(verdict_name "$rc") (log: $out/$r.log)"
 done
 
 python3 -I - "$out" <<'PY'
