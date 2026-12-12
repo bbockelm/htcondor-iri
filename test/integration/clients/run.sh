@@ -134,8 +134,8 @@ esac
 
 up
 rc=0
-export IRI_UNIMPLEMENTED=chown
-export IRI_GENERATED_ARGS="--fs-dir /tmp --job-dir /tmp --allow-not-ok chown"
+export IRI_UNIMPLEMENTED=$root/test/contract/unimplemented.txt
+export IRI_GENERATED_ARGS="--fs-dir /tmp --job-dir /tmp"
 export IRI_SCHEMATHESIS_MAX_EXAMPLES=${IRI_SCHEMATHESIS_MAX_EXAMPLES:-10}
 rm -rf "$out/run_all"
 "$root/test/run_all.sh" "$BASE_URL" "$(cat "$out/tokens/alice")" "$out/run_all" || rc=$?
