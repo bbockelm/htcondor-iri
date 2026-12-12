@@ -206,6 +206,10 @@ IRI_TOPOLOGY = COLOCATED
 IRI_LISTEN = 127.0.0.1:{{.IRIPort}}
 IRI_PUBLIC_URL = {{.PublicURL}}
 IRI_DROP_PRIVILEGES = false
+# Every page and asset a browser loads without a bearer token counts
+# against its address; here every user is the one loopback address.
+IRI_RATE_LIMIT_CLIENT_RATE = 200
+IRI_RATE_LIMIT_CLIENT_BURST = 2000
 IRI_STATE_DIR = $(LOCAL_DIR)/state
 IRI_FACILITY_NAME = HTCondor Demo
 IRI_FACILITY_SHORT_NAME = demo
