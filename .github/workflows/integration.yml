@@ -9,8 +9,8 @@ name: Integration
 #   Full suites (push to main, nightly, manual, and pull requests labelled
 #   full-integration): every real client and contract runner against the
 #   co-located server, with the differential against the reference
-#   implementation; and the HTCondor-CE first tests and CE compute tests on
-#   ce-condor and ce-slurm.
+#   implementation; the HTCondor-CE first tests and CE compute tests on
+#   ce-condor and ce-slurm; and the off-host topology in front of each CE.
 #
 #   While the repository is private, pushes to main and the nightly run skip
 #   the full suites and the nightly run skips the AP suites too.
@@ -112,6 +112,8 @@ jobs:
           - ce-firsttests-slurm
           - ce-compute-slurm
           - ce-compute-condor
+          - offhost-ce-condor
+          - offhost-ce-slurm
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -16,6 +16,7 @@ import (
 
 	htcconfig "github.com/htcondor/golang-htcondor/config"
 
+	"github.com/bbockelm/htcondor-iri/backend/cecompute"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/privdrop"
 	"github.com/bbockelm/htcondor-iri/issuer"
@@ -262,7 +263,22 @@ func printKeys(w io.Writer, cfg *config.Config, keys []keystore.Key, wraps []str
 	_ = tw.Flush()
 }
 
+// ceStartLocalUniverse is the START_LOCAL_UNIVERSE expression an
+// HTCondor-CE needs in front of an off-host server: it admits the server's
+// filesystem task jobs and route-check jobs, each running exe with fixed
+// arguments, and nothing else.
+func ceStartLocalUniverse(exe string) string {
+	return fmt.Sprintf(`START_LOCAL_UNIVERSE = TARGET.Cmd =?= %q && TARGET.TransferExecutable =?= false && TARGET.Arguments =?= undefined && `+
+		`((TARGET.IriTask =?= true && regexp("^fsop [a-z]+$", TARGET.Args ?: "")) || `+
+		`(TARGET.%s =?= true && regexp("^%s (match|route)$", TARGET.Args ?: "")))`,
+		exe, cecompute.AttrRouteCheck, cecompute.RouteCommandName)
+}
+
 func printScheddConfig(w io.Writer, cfg *config.Config, mapfileOnly bool) {
+	if cfg.Backend == config.BackendCE {
+		printCEConfig(w, cfg, mapfileOnly)
+		return
+	}
 	line := issuer.MapfileLine(cfg.Issuer.URL)
 	if mapfileOnly {
 		fmt.Fprintln(w, line)
@@ -302,4 +318,53 @@ CERTIFICATE_MAPFILE = /etc/condor/condor_mapfile
 #      %s/.well-known/openid-configuration
 #      %s/jwks
 `, issuer.MapfileLineHashKeys(cfg.Issuer.URL), line, cfg.Issuer.URL, cfg.Issuer.URL)
+}
+
+// printCEConfig is printScheddConfig for an HTCondor-CE, whose mapfile
+// regular expressions are written between slashes
+// (CERTIFICATE_MAPFILE_ASSUME_HASH_KEYS) and whose htcondordb and local
+// universe accept nothing from the server by default.
+func printCEConfig(w io.Writer, cfg *config.Config, mapfileOnly bool) {
+	line := issuer.MapfileLineHashKeys(cfg.Issuer.URL)
+	if mapfileOnly {
+		fmt.Fprintln(w, line)
+		return
+	}
+	host := cfg.ScheddName
+	if host == "" {
+		host = cfg.ScheddAddress
+	}
+	fmt.Fprintf(w, `# The HTCondor-CE (%s) trusts this server's SciTokens issuer with the
+# configuration below. Apply it there, then run condor_ce_reconfig and
+# restart htcondordb, which reads its security settings only at start.
+# Removing the mapfile line revokes the server.
+#
+# 1. HTCondor-CE configuration (e.g. /etc/condor-ce/config.d/62-htcondor-iri-offhost.conf;
+#    the package installs it commented out).
+`, host)
+	if cfg.Issuer.Audience != issuer.AnyAudience {
+		fmt.Fprintf(w, "SCITOKENS_SERVER_AUDIENCE = $(SCITOKENS_SERVER_AUDIENCE) %s\n", cfg.Issuer.Audience)
+	}
+	fmt.Fprintf(w, `HTCONDORDB.SEC_DEFAULT_AUTHENTICATION_METHODS = $(SEC_DEFAULT_AUTHENTICATION_METHODS), SCITOKENS
+HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = %[1]s@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_EVENTS_OWNER = %[1]s@$(UID_DOMAIN)
+SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY = 1
+%[2]s
+#
+# 2. The mapfile line, in a file of its own in /etc/condor-ce/mapfiles.d/
+#    (e.g. 50-htcondor-iri.conf): tokens from this issuer map to the CE
+#    account their subject names.
+%[3]s
+#
+# 3. The CE's host certificate (AUTH_SSL_SERVER_CERTFILE) is one this server
+#    trusts through AUTH_SSL_CLIENT_CAFILE or AUTH_SSL_CLIENT_CADIR.
+#
+# 4. The CE's system trust store trusts this server's HTTPS certificate: its
+#    SciTokens library and htcondordb fetch, over HTTPS only,
+#      %[4]s/.well-known/openid-configuration
+#      %[4]s/jwks
+#
+# 5. %[5]s is installed on the CE: task and route-check jobs
+#    run it there as the user.
+`, cfg.Issuer.ServiceUser, ceStartLocalUniverse(cfg.Tasks.Executable), line, cfg.Issuer.URL, cfg.Tasks.Executable)
 }

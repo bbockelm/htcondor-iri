@@ -2,7 +2,7 @@
 
 In the off-host topology (`IRI_TOPOLOGY = REMOTE`) the server runs on its own host and reaches the AP's schedd, on `ap.example.org`, over the network. No signing key leaves the AP. Instead the server is a SciTokens issuer, `https://iri.example.org/issuer`: it signs a short-lived token for each user it acts as, and the AP maps the issuer's tokens to local accounts through one line in its mapfile. Deleting that line revokes the server.
 
-The off-host topology serves an Access Point (`IRI_BACKEND = AP`). An HTCondor-CE runs the server [co-located](ce.md).
+The off-host topology serves an Access Point (`IRI_BACKEND = AP`) or an HTCondor-CE (`IRI_BACKEND = CE`, [In front of an HTCondor-CE](#in-front-of-an-htcondor-ce)).
 
 What differs from a [co-located](colocated.md) deployment:
 
@@ -128,6 +128,79 @@ curl -s -H "Authorization: Bearer $(cat ~/.iri-token)" https://iri.example.org/a
 
 Submit a job with a client tool ([Client tools](../using/clients.md)). On the AP, `condor_q` shows it owned by the mapped user, and the schedd's log (`SCHEDD_DEBUG = D_COMMAND`) shows the user authenticated with `SCITOKENS`. With the mapfile line removed, every request that reaches the schedd fails and nothing is submitted.
 
+## In front of an HTCondor-CE
+
+The server can front an HTCondor-CE from a host of its own. Everything above applies, with the CE in place of the AP; this section lists what differs. The CE's schedd, its collector and htcondordb all answer on the CE's port, 9619.
+
+### On the IRI host
+
+In `/etc/htcondor-iri/config.d/90-htcondor-iri.conf`, in place of the AP's settings:
+
+```
+# The CE's collector.
+COLLECTOR_HOST = ap.example.org:9619
+# The CE's UID_DOMAIN (condor_ce_config_val UID_DOMAIN on the CE).
+UID_DOMAIN = users.htcondor.org
+# Trust the CE's host certificate in the SCITOKENS handshake.
+AUTH_SSL_CLIENT_CADIR = /etc/grid-security/certificates
+
+IRI_BACKEND = CE
+IRI_TOPOLOGY = REMOTE
+IRI_SCHEDD_NAME = ap.example.org
+
+# One compute resource per batch queue, as on a co-located CE.
+IRI_COMPUTE_RESOURCES = debug
+IRI_COMPUTE_debug_QUEUE = debug
+```
+
+The listener, TLS, facility, filesystem and authentication settings are those of the AP example above. Queues, routes and batch requests work as on a co-located CE ([HTCondor-CE](ce.md#queues-and-routes)), except:
+
+- The route check before each submit runs as a local-universe job on the CE, as the user: `htcondor-iri ce-route match`, and `ce-route route` for a multi-node job. It adds about a second to each submit. `IRI_CE_JOB_ROUTER_INFO` is not read; the job runs `/usr/bin/condor_ce_job_router_info`.
+- `IRI_ACCOUNT_SOURCE = slurm` runs `sacctmgr` and `sshare` on the IRI host, so it needs Slurm's client commands there, set up for the cluster.
+
+### On the CE
+
+Install the package on the CE too: task and route-check jobs run `/usr/sbin/htcondor-iri` there. Then run on the IRI host:
+
+```sh
+iri issuer schedd-config
+```
+
+With `IRI_BACKEND = CE` it prints what the CE's administrator adds:
+
+1. Configuration for `/etc/condor-ce/config.d/62-htcondor-iri-offhost.conf`. The package installs that file with every line commented out; the printed lines carry this server's values:
+
+   ```
+   SCITOKENS_SERVER_AUDIENCE = $(SCITOKENS_SERVER_AUDIENCE) ap.example.org
+   HTCONDORDB.SEC_DEFAULT_AUTHENTICATION_METHODS = $(SEC_DEFAULT_AUTHENTICATION_METHODS), SCITOKENS
+   HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = htcondor-iri@$(UID_DOMAIN)
+   HTCONDORDB_TABLE_IRI_EVENTS_OWNER = htcondor-iri@$(UID_DOMAIN)
+   SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY = 1
+   START_LOCAL_UNIVERSE = TARGET.Cmd =?= "/usr/sbin/htcondor-iri" && TARGET.TransferExecutable =?= false && TARGET.Arguments =?= undefined && ((TARGET.IriTask =?= true && regexp("^fsop [a-z]+$", TARGET.Args ?: "")) || (TARGET.IriRouteCheck =?= true && regexp("^ce-route (match|route)$", TARGET.Args ?: "")))
+   ```
+
+   `START_LOCAL_UNIVERSE` admits the server's filesystem task jobs and route-check jobs, each running the installed binary with fixed arguments, and nothing else. It replaces the co-located expression ([HTCondor-CE](ce.md#let-task-jobs-run-in-the-local-universe)); a later file in `config.d` that sets it again wins.
+2. The mapfile line, for a file of its own in `/etc/condor-ce/mapfiles.d/`, such as `50-htcondor-iri.conf`. The CE reads its mapfile with `CERTIFICATE_MAPFILE_ASSUME_HASH_KEYS = True`, so the regular expression is written between slashes:
+
+   ```
+   SCITOKENS /^<issuer URL, as a regular expression>,([A-Za-z_][A-Za-z0-9_.-]*)$/ \1
+   ```
+
+   `iri issuer schedd-config -mapfile-line` prints the exact line alone. A token maps to `<user>@$(UID_DOMAIN)`, which the CE's `ALLOW_WRITE` admits.
+3. The CE's host certificate is one the IRI host trusts.
+4. The CE's system trust store trusts the IRI host's HTTPS certificate: the schedd's SciTokens library and htcondordb fetch the issuer's keys with it.
+
+The CE's schedd accepts `SCITOKENS` for `READ` and `WRITE` by default; the IDTOKENS drop-in, `61-htcondor-iri-idtokens.conf`, is for a co-located server only. Apply the lines, run `condor_ce_reconfig`, and restart htcondordb, which reads its security settings only at start:
+
+```sh
+sudo condor_ce_reconfig
+sudo condor_ce_restart -daemon HTCONDORDB
+```
+
+### Check the CE
+
+As in [Check](#check), with `condor_ce_q` in place of `condor_q`. The CE's `SchedLog`, with `SCHEDD_DEBUG = D_COMMAND D_SECURITY`, shows each user authenticated by `SCITOKENS` with the issuer's URL. With the mapfile line removed, the schedd logs `Failed to map SCITOKENS authenticated identity` and refuses every request.
+
 ## Issuer keys and algorithms
 
 The issuer's keys are in `$(IRI_STATE_DIR)/issuer.json`, sealed with the signing keys in the IRI host's own `SEC_PASSWORD_DIRECTORY`. A writer holds `issuer.json.lock` and renames a complete new file into place. A server started as root gives the keystore to `IRI_SERVICE_USER` before it gives up root.
@@ -166,11 +239,11 @@ Set `IRI_ISSUER_ALGORITHM` to it and restart. The server makes a key that signs 
 ## Commands
 
 ```
-htcondor-iri issuer init            create a key for each configured algorithm; print the AP's configuration
+htcondor-iri issuer init            create a key for each configured algorithm; print the AP's or CE's configuration
 htcondor-iri issuer list            the algorithms, and each key and its state
 htcondor-iri issuer rotate [-now] [-algorithm X]   add a key for each configured algorithm, or for X
 htcondor-iri issuer jwks            the published key set
-htcondor-iri issuer schedd-config   the AP's configuration; -mapfile-line for the mapfile line alone
+htcondor-iri issuer schedd-config   the AP's or CE's configuration; -mapfile-line for the mapfile line alone
 ```
 
 Run them on the IRI host as `htcondor-iri` with `CONDOR_CONFIG=/etc/htcondor-iri/condor_config`, as the `iri` function above does.
