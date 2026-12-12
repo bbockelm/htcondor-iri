@@ -19,9 +19,8 @@ func buildCompute(cfg *config.Config, conn *conditionalConn, log *slog.Logger) (
 	if len(cfg.Compute) == 0 {
 		return nil, nil
 	}
-	if cfg.Backend != config.BackendAP {
-		log.Warn("no compute backend for this mode yet; compute operations answer 501", "backend", cfg.Backend)
-		return nil, nil
+	if cfg.Backend == config.BackendCE {
+		return buildCECompute(cfg, conn, log)
 	}
 	if conn.err != nil {
 		return nil, conn.err

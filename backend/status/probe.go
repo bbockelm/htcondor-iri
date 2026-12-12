@@ -57,6 +57,13 @@ func ScheddProbe(conn *condor.Conn, needSlots bool) ComputeProbe {
 	}
 }
 
+// readPing pings at READ, the level the server's own reads use. A plain
+// DC_NOP is at ALLOW, which takes SEC_DEFAULT_AUTHENTICATION_METHODS: an
+// HTCondor-CE leaves that at FS, so a token there finds no method.
+func readPing() *htcondor.PingOptions {
+	return &htcondor.PingOptions{Command: int(htcondor.DCNopRead)}
+}
+
 // pingSchedd pings the schedd conn names. If the address conn located
 // earlier no longer answers, the schedd is located again through the
 // collector (it may have restarted on a new port) and pinged there.
@@ -65,7 +72,7 @@ func pingSchedd(ctx context.Context, conn *condor.Conn) error {
 	if err != nil {
 		return errors.New("the schedd is not in the collector")
 	}
-	if _, err := sd.Ping(ctx); err == nil {
+	if _, err := sd.PingWithOptions(ctx, readPing()); err == nil {
 		return nil
 	}
 	coll := conn.Collector()
@@ -79,7 +86,7 @@ func pingSchedd(ctx context.Context, conn *condor.Conn) error {
 	if loc.Address == sd.Address() {
 		return errors.New("the schedd does not answer")
 	}
-	if _, err := htcondor.NewSchedd(loc.Name, loc.Address).Ping(ctx); err != nil {
+	if _, err := htcondor.NewSchedd(loc.Name, loc.Address).PingWithOptions(ctx, readPing()); err != nil {
 		return errors.New("the schedd does not answer")
 	}
 	return nil

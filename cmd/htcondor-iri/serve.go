@@ -114,6 +114,7 @@ func runServe(args []string, _, stderr io.Writer) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	defer survivesHangup(log)()
 	if err := serve(ctx, cfg, handler, log); err != nil {
 		log.Error("server failed", "error", err)
 		return 1
@@ -143,6 +144,31 @@ func newLogger(w io.Writer, debug bool) *slog.Logger {
 // lets logrotate's copytruncate work.
 func openLogFile(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+}
+
+// survivesHangup catches SIGHUP until the returned function is called.
+// condor_master sends SIGHUP to the daemons it starts on every
+// condor_reconfig, and its default action would end the server. It is
+// caught rather than ignored: an ignored signal stays ignored in the
+// commands the server runs.
+func survivesHangup(log *slog.Logger) func() {
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	done := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-hup:
+				log.Info("SIGHUP received (condor_reconfig); the configuration is read at start only")
+			case <-done:
+				return
+			}
+		}
+	}()
+	return func() {
+		signal.Stop(hup)
+		close(done)
+	}
 }
 
 // serve listens on cfg.Listen until ctx ends, then shuts down gracefully.

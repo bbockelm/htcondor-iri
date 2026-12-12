@@ -197,6 +197,9 @@ type Config struct {
 	// needs it.
 	LogFile string
 
+	// CE holds the CE-mode knobs (IRI_CE_*).
+	CE CEConfig
+
 	// Jobs holds the compute knobs that are not per resource.
 	Jobs JobsConfig
 
@@ -438,6 +441,7 @@ func FromParams(p Params) (*Config, error) {
 		r.errf("IRI_LOG", "%q is not an absolute path", c.LogFile)
 	}
 
+	c.CE = r.ce()
 	c.Jobs = r.jobs()
 	c.Tasks = r.tasks()
 	c.Issuer = readIssuer(&r, c)
