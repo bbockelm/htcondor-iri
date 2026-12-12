@@ -234,8 +234,10 @@ if [[ $CODE == 404 ]]; then ok "alice cannot read $Q (404)"; else bad "alice rea
 
 # --- holding while nothing is left: API jobs only ---------------------------
 dx su bob -c "cd /tmp && condor_submit -terse -a 'requirements = false' $DIR/p.sub" >/dev/null
-idle() { [[ $(sql "SELECT ClusterId FROM jobs WHERE ProjectName == \"$P\" && JobStatus == 1") == 3 ]]; }
-if poll idle; then ok "3 idle $P jobs in the mirror: bob's 2 condor_submit jobs, alice's API job"; else bad "idle $P jobs in the mirror"; fi
+# The first pass after $P ran out (above) may already have held alice's
+# API job; bob's jobs are new.
+idle() { [[ $(sql "SELECT ClusterId FROM jobs WHERE ProjectName == \"$P\" && Owner == \"bob\" && JobStatus == 1") == 2 ]]; }
+if poll idle; then ok "bob's 2 idle condor_submit jobs of $P in the mirror"; else bad "idle $P jobs in the mirror" "$(dx htcondordb-cli -format json -e "SELECT ClusterId, ProcId, Owner, JobStatus FROM jobs WHERE ProjectName == \"$P\"")"; fi
 alloc reconcile-now >/dev/null 2>&1
 held() { [[ $(dx condor_q -allusers -const "ClusterId == $IDLEC && JobStatus == 5 && regexp(\"^htcondor-iri: project $P has not enough of its allocation left\", HoldReason)" -af ClusterId | wc -l) -eq 1 ]]; }
 if poll held; then ok "a pass held alice's idle API job of $P"; else bad "a pass held alice's API job" "$(dx condor_q -allusers -const "ProjectName == \"$P\"" -af ClusterId JobStatus HoldReason)"; fi
