@@ -25,6 +25,7 @@ For the administrators of an AP or CE.
 - [Authentication](operating/authentication.md): token providers and mapping tokens to local accounts.
 - [Accounts and projects](operating/accounts.md): projects, allocations and usage.
 - [Incidents and events](operating/incidents.md): the `htcondor-iri incident` and `event` commands.
+- [Web interface](operating/web-interface.md): browser login, users' activity, the admin views.
 - [Configuration reference](operating/configuration.md): every `IRI_*` knob.
 - [Troubleshooting](operating/troubleshooting.md)
 - [Upgrades](operating/upgrades.md)

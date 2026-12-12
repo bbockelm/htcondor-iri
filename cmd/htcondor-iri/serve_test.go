@@ -21,7 +21,7 @@ func TestBuildAuthenticators(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	auths, err := buildAuthenticators(cfg, log)
+	auths, _, err := buildAuthenticators(cfg, log)
 	if err != nil || len(auths) != 0 {
 		t.Errorf("no providers: %v %v", auths, err)
 	}
@@ -42,7 +42,7 @@ func TestBuildAuthenticators(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The provider is really built: its missing project map refuses startup.
-	if _, err := buildAuthenticators(cfg, log); err == nil || !strings.Contains(err.Error(), "projects.json") {
+	if _, _, err := buildAuthenticators(cfg, log); err == nil || !strings.Contains(err.Error(), "projects.json") {
 		t.Errorf("missing project map: %v", err)
 	}
 }

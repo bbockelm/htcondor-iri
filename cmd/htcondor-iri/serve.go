@@ -180,12 +180,14 @@ func applyLogLevels(d *daemon.Daemon, c *htcconfig.Config, debug bool) {
 
 // rootParts is what the server reads and binds before it gives up root.
 type rootParts struct {
-	conn    *conditionalConn
-	iss     *issuer.Issuer
-	httpLn  net.Listener
-	tlsCfg  *tls.Config
-	cmdLn   net.Listener // the command socket's own bind, outside condor_master
-	closeFn []func()
+	conn   *conditionalConn
+	iss    *issuer.Issuer
+	httpLn net.Listener
+	tlsCfg *tls.Config
+	cmdLn  net.Listener // the command socket's own bind, outside condor_master
+	// webSecret is IRI_WEB_CLIENT_SECRET_FILE's content, read as root.
+	webSecret string
+	closeFn   []func()
 }
 
 func (rp *rootParts) close() {
@@ -231,6 +233,18 @@ func rootPhase(ctx context.Context, cfg *config.Config, hc *htcconfig.Config, re
 	rp.conn = newConditionalConn(cfg, remote)
 	if rp.conn.err != nil {
 		log.Warn("no schedd connection", "error", rp.conn.err)
+	}
+	// The web interface's client secret, and its session file, which the
+	// server keeps writing after the drop.
+	if rp.webSecret, err = webSecret(cfg); err != nil {
+		rp.close()
+		return nil, err
+	}
+	if drop {
+		if err := prepareWebSessions(cfg, id); err != nil {
+			rp.close()
+			return nil, err
+		}
 	}
 
 	rp.httpLn, rp.tlsCfg, err = bindListener(cfg)
@@ -375,14 +389,14 @@ func serveHTTP(ctx context.Context, cfg *config.Config, ln net.Listener, tlsCfg 
 }
 
 // buildAuthenticators turns IRI_AUTH_PROVIDERS into one chained
-// authenticator. With no provider configured every secured operation
-// answers 401.
-func buildAuthenticators(cfg *config.Config, log *slog.Logger) ([]principal.Authenticator, error) {
+// authenticator, returned also as the chain itself. With no provider
+// configured every secured operation answers 401.
+func buildAuthenticators(cfg *config.Config, log *slog.Logger) ([]principal.Authenticator, *auth.Chain, error) {
 	chain, err := buildChain(cfg.Param, log)
 	if chain == nil || err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return []principal.Authenticator{chain}, nil
+	return []principal.Authenticator{chain}, chain, nil
 }
 
 // buildChain is buildAuthenticators' chain, read through lookup; nil when

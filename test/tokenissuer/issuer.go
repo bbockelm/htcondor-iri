@@ -48,6 +48,8 @@ type Issuer struct {
 	userinfo map[string]bool // jti -> refused at userinfo
 	dnsbl    *DNSBL
 	seq      int
+	grants   map[string]grant  // authorization code -> grant
+	secrets  map[string]string // client id -> secret (confidential clients)
 }
 
 // Options configures New.
@@ -390,7 +392,8 @@ func unsigned(claims map[string]any, kid string) (string, error) {
 	return enc.EncodeToString(h) + "." + enc.EncodeToString(p) + ".", nil
 }
 
-// Handler serves the discovery document, the JWKS, userinfo, and the test
+// Handler serves the discovery document, the JWKS, userinfo, the
+// authorization code flow (AuthorizePath, TokenPath), and the test
 // endpoints MintPath (POST a JSON Token, get the JWT back as text) and
 // RevokePath (POST iss and jti form values; needs a DNSBL).
 func (i *Issuer) Handler() http.Handler {
@@ -404,12 +407,20 @@ func (i *Issuer) Handler() http.Handler {
 			"id_token_signing_alg_values_supported": []string{"RS256", "ES256"},
 			"response_types_supported":              []string{"code"},
 			"subject_types_supported":               []string{"public"},
+			"authorization_endpoint":                u + AuthorizePath,
+			"token_endpoint":                        u + TokenPath,
+			"grant_types_supported":                 []string{"authorization_code"},
+			"code_challenge_methods_supported":      []string{"S256"},
+			"token_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post", "none"},
 		})
 	})
 	mux.HandleFunc("GET "+JWKSPath, func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, i.PublicKeys())
 	})
 	mux.HandleFunc("GET "+UserinfoPath, i.serveUserinfo)
+	mux.HandleFunc("GET "+AuthorizePath, i.authorize)
+	mux.HandleFunc("POST "+AuthorizePath, i.authorize)
+	mux.HandleFunc("POST "+TokenPath, i.token)
 	mux.HandleFunc("POST "+MintPath, func(w http.ResponseWriter, r *http.Request) {
 		var req MintRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {

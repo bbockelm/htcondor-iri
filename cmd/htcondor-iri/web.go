@@ -1,0 +1,186 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/bbockelm/htcondor-iri/auth"
+	"github.com/bbockelm/htcondor-iri/auth/jwtauth"
+	"github.com/bbockelm/htcondor-iri/backend/apcompute"
+	"github.com/bbockelm/htcondor-iri/backend/status"
+	"github.com/bbockelm/htcondor-iri/internal/config"
+	"github.com/bbockelm/htcondor-iri/internal/privdrop"
+	"github.com/bbockelm/htcondor-iri/iri"
+	"github.com/bbockelm/htcondor-iri/webui"
+)
+
+// webSecret reads IRI_WEB_CLIENT_SECRET_FILE, "" for a public client. It
+// runs before the server gives up root; the secret is kept for the life
+// of the process.
+func webSecret(cfg *config.Config) (string, error) {
+	if !cfg.Web.Enable || cfg.Web.ClientSecretFile == "" {
+		return "", nil
+	}
+	b, err := os.ReadFile(cfg.Web.ClientSecretFile)
+	if err != nil {
+		return "", fmt.Errorf("IRI_WEB_CLIENT_SECRET_FILE: %w", err)
+	}
+	secret := strings.TrimSpace(string(b))
+	if secret == "" {
+		return "", errors.New("IRI_WEB_CLIENT_SECRET_FILE is empty")
+	}
+	return secret, nil
+}
+
+// prepareWebSessions gives IRI_STATE_DIR, the session file and its lock
+// file, where they exist, to id, so the server keeps saving web sessions
+// after it gives up root.
+func prepareWebSessions(cfg *config.Config, id privdrop.Identity) error {
+	if !cfg.Web.Enable {
+		return nil
+	}
+	file := filepath.Join(cfg.StateDir, webui.SessionFileName)
+	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
+		return fmt.Errorf("web session file: %w", err)
+	}
+	for _, p := range []string{cfg.StateDir, file, file + ".lock"} {
+		if err := os.Lchown(p, id.UID, id.GID); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("web session file: %w", err)
+		}
+	}
+	return nil
+}
+
+// buildWeb returns the web interface, or nil when IRI_WEB_ENABLE is off.
+// secret is the client secret webSecret read at start.
+func buildWeb(cfg *config.Config, chain *auth.Chain, conn *conditionalConn, st iri.Status, secret string, log *slog.Logger) (*webui.Server, error) {
+	if !cfg.Web.Enable {
+		return nil, nil
+	}
+	noFile := *cfg
+	noFile.Web.ClientSecretFile = ""
+	o, err := webui.FromConfig(&noFile, chain)
+	if err != nil {
+		return nil, err
+	}
+	o.Login.ClientSecret = secret
+	if conn.err == nil {
+		if _, m := apcompute.FromConn(conn.c); m != nil {
+			o.Mirror = m
+		}
+		probe := status.ScheddProbe(conn.c, cfg.Backend == config.BackendAP)
+		mirror := o.Mirror
+		o.Health = func(ctx context.Context) []webui.Check {
+			pr := probe(ctx)
+			checks := []webui.Check{{Name: "schedd", Status: string(pr.Status), Detail: pr.Reason}}
+			return append(checks, mirrorCheck(ctx, mirror))
+		}
+	} else {
+		reason := conn.err.Error()
+		o.Health = func(context.Context) []webui.Check {
+			return []webui.Check{
+				{Name: "schedd", Status: "down", Detail: reason},
+				{Name: "htcondordb", Status: "down", Detail: reason},
+			}
+		}
+	}
+	o.Status = st
+	o.Logger = log
+	if err := checkLoginEndpoints(o.Login, log); err != nil {
+		return nil, err
+	}
+	s, err := webui.New(o)
+	if err != nil {
+		return nil, err
+	}
+	if webui.DistFS() == nil {
+		log.Warn("IRI_WEB_ENABLE: this binary carries no web pages (build it with make build); only login and /web/api are served")
+	}
+	log.Info("web interface", "provider", cfg.Web.Provider, "client_id", cfg.Web.ClientID, "admins", cfg.Web.Admins)
+	return s, nil
+}
+
+// webKey is what the web interface is built from besides the chain, the
+// status backend and the schedd connection: a reconfig that leaves it,
+// the chain and the status backend alone keeps the running interface.
+type webKey struct {
+	Web       config.Web
+	PublicURL string
+	Facility  string
+	Resources []config.ResourceSummary
+	Docs      any
+}
+
+func webKeyOf(cfg *config.Config) webKey {
+	return webKey{Web: cfg.Web, PublicURL: cfg.PublicURL, Facility: cfg.Facility.Name, Resources: cfg.Resources(), Docs: webui.DocsValues(cfg)}
+}
+
+// checkLoginEndpoints reads the login provider's discovery document once
+// at start. A document without authorization and token endpoints is a
+// configuration error; an issuer that cannot be reached now is only
+// logged, since it may be back before anyone logs in. The document is
+// fetched apart from the provider's own cache, so a failure here does not
+// hold back the provider's first fetch.
+func checkLoginEndpoints(l webui.Login, log *slog.Logger) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	url := l.Provider.DiscoveryURL()
+	d, err := fetchDiscovery(ctx, l.Provider.HTTPClient(), url)
+	if err != nil {
+		log.Warn("web interface: the login provider's discovery document cannot be read now", "provider", l.ProviderName, "url", url, "error", err)
+		return nil
+	}
+	if d.AuthorizationEndpoint == "" || d.TokenEndpoint == "" {
+		return fmt.Errorf("IRI_WEB_PROVIDER: the discovery document of %s (%s) names no authorization_endpoint or token_endpoint", l.ProviderName, url)
+	}
+	return nil
+}
+
+func fetchDiscovery(ctx context.Context, client *http.Client, url string) (jwtauth.Discovery, error) {
+	var d jwtauth.Discovery
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return d, err
+	}
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return d, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return d, fmt.Errorf("%s answered %s", url, resp.Status)
+	}
+	err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&d)
+	return d, err
+}
+
+// mirrorCheck asks htcondordb for nothing: it answers when it is reachable
+// and accepts the server's credential.
+func mirrorCheck(ctx context.Context, m webui.Mirror) webui.Check {
+	c := webui.Check{Name: "htcondordb"}
+	if m == nil {
+		c.Status, c.Detail = "down", "no htcondordb is configured (COLLECTOR_HOST or IRI_HTCONDORDB_ADDRESS)"
+		return c
+	}
+	ctx, cancel := context.WithTimeout(ctx, status.ProbeTimeout)
+	defer cancel()
+	if _, err := m.Query(ctx, "jobs", "false", []string{"ClusterId"}, 1); err != nil {
+		c.Status, c.Detail = "down", err.Error()
+		return c
+	}
+	c.Status = "up"
+	return c
+}

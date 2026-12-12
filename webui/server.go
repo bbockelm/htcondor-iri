@@ -1,0 +1,372 @@
+// Package webui is htcondor-iri's browser interface, served beside the IRI
+// API by the same server: login through an OIDC provider, a user's own IRI
+// jobs and filesystem tasks, read-only admin views across users, the
+// documentation, and an interactive reference of the served OpenAPI
+// document.
+//
+// The pages are a Next.js static export embedded in the binary (DistFS,
+// built with `make web` and the embed_web tag). They call the JSON
+// routes under /web/api, which this package answers from the session
+// cookie. The IRI API itself is untouched: it reads only bearer tokens
+// and never the session cookie.
+package webui
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/bbockelm/htcondor-iri/auth/oidc"
+	"github.com/bbockelm/htcondor-iri/iri"
+)
+
+// Options configures the web interface.
+type Options struct {
+	// PublicURL is the origin browsers reach the server at, e.g.
+	// https://iri.example.org (no path).
+	PublicURL string
+	// Facility is the facility's name, shown in page headers.
+	Facility string
+	// Login is browser login. Required.
+	Login Login
+	// Admins are the local accounts that see every user's activity.
+	Admins []string
+	// SessionLifetime is how long a login lasts (default 8 hours).
+	SessionLifetime time.Duration
+	// SessionFile, when set, keeps the sessions across restarts: hashes of
+	// the cookie values with each session's account and expiry.
+	SessionFile string
+	// Mirror is the htcondordb mirror the activity pages read; nil makes
+	// them answer 503.
+	Mirror Mirror
+	// ActivityWindow is how far back history is read (default 14 days).
+	ActivityWindow time.Duration
+	// Resources are the configured resources, for names and status.
+	Resources []Resource
+	// Status supplies incidents, events and resource status to the admin
+	// overview; nil leaves them out.
+	Status iri.Status
+	// Health runs the backend checks of the admin overview.
+	Health HealthFunc
+	// Docs are the rendered documentation pages.
+	Docs *Docs
+	// Pages is the static export; nil means DistFS(), and when that is
+	// nil too, pages answer 404 with a note that none are built in.
+	Pages fs.FS
+	// Logger; nil means slog.Default().
+	Logger *slog.Logger
+	// Now is the clock; nil means time.Now.
+	Now func() time.Time
+}
+
+// Resource is a configured resource.
+type Resource struct {
+	ID   string
+	Name string
+	Kind string // compute, filesystem, service
+}
+
+// Server is the web interface's handler.
+type Server struct {
+	o        Options
+	log      *slog.Logger
+	now      func() time.Time
+	origin   string
+	idTokens *oidc.IDTokens
+	sessions *sessions
+	sealer   *sealer
+	hsts     bool
+	act      *activity
+	pages    http.Handler
+	mux      *http.ServeMux
+}
+
+// New returns the web interface.
+func New(o Options) (*Server, error) {
+	u, err := url.Parse(o.PublicURL)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || strings.Trim(u.Path, "/") != "" {
+		return nil, fmt.Errorf("webui: public URL %q must be an http(s) origin without a path", o.PublicURL)
+	}
+	if o.Login.Provider == nil || o.Login.ClientID == "" || o.Login.RedirectURL == "" {
+		return nil, errors.New("webui: login needs a provider, a client id and a redirect URL")
+	}
+	if !o.Login.Provider.HasDiscovery() {
+		return nil, fmt.Errorf("webui: provider %s has no discovery document (JWKS_URL without DISCOVERY_URL), so no authorization or token endpoint", o.Login.ProviderName)
+	}
+	if !slices.Contains(o.Login.Scopes, "openid") {
+		o.Login.Scopes = append([]string{"openid"}, o.Login.Scopes...)
+	}
+	if o.SessionLifetime <= 0 {
+		o.SessionLifetime = 8 * time.Hour
+	}
+	if o.ActivityWindow <= 0 {
+		o.ActivityWindow = 14 * 24 * time.Hour
+	}
+	if o.Logger == nil {
+		o.Logger = slog.Default()
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	ids, err := o.Login.Provider.IDTokens(o.Login.ClientID)
+	if err != nil {
+		return nil, fmt.Errorf("webui: %w", err)
+	}
+	s := &Server{
+		o:        o,
+		log:      o.Logger,
+		now:      o.Now,
+		origin:   origin(u),
+		idTokens: ids,
+		sessions: newSessions(o.SessionLifetime, o.Now, o.SessionFile, o.Logger),
+		sealer:   newSealer(),
+		hsts:     u.Scheme == "https",
+	}
+	names := map[string]string{}
+	for _, r := range o.Resources {
+		names[r.ID] = r.Name
+	}
+	s.act = &activity{mirror: o.Mirror, window: o.ActivityWindow, now: o.Now, resources: names}
+
+	pages := o.Pages
+	if pages == nil {
+		pages = DistFS()
+	}
+	if pages == nil {
+		s.pages = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "This htcondor-iri was built without its web pages (make build embeds them).", http.StatusNotFound)
+		})
+	} else {
+		s.pages = spa{fsys: pages}
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /login", s.handleLogin)
+	mux.HandleFunc("GET /login/callback", s.handleCallback)
+	mux.HandleFunc("POST /logout", s.handleLogout)
+	mux.HandleFunc("GET /web/api/info", s.handleInfo)
+	mux.HandleFunc("GET /web/api/session", s.handleSession)
+	mux.HandleFunc("GET /web/api/activity", s.user(s.handleActivity))
+	mux.HandleFunc("GET /web/api/activity/{kind}/{id}", s.user(s.handleDetail))
+	mux.HandleFunc("GET /web/api/admin/overview", s.admin(s.handleAdminOverview))
+	mux.HandleFunc("GET /web/api/admin/activity", s.admin(s.handleAdminActivity))
+	mux.HandleFunc("GET /web/api/docs", s.handleDocIndex)
+	mux.HandleFunc("GET /web/api/docs/{section}/{page}", s.handleDocPage)
+	mux.HandleFunc("/web/api/", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such route"})
+	})
+	mux.Handle("/", s.pages)
+	s.mux = mux
+	s.sessions.start()
+	return s, nil
+}
+
+// Close stops the server's background work (the session purge).
+func (s *Server) Close() { s.sessions.close() }
+
+// ChownSessions gives the session file, its lock file and their
+// directory to uid and gid; call it before giving up root.
+func (s *Server) ChownSessions(uid, gid int) error { return s.sessions.chown(uid, gid) }
+
+// Mount returns a handler that sends the IRI API's paths (/api/ and
+// /openapi.json) to api and every other path to the web interface.
+func (s *Server) Mount(api http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/openapi.json" || r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+			api.ServeHTTP(w, r)
+			return
+		}
+		s.ServeHTTP(w, r)
+	})
+}
+
+// ServeHTTP serves the web interface, with its security headers on every
+// response.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	securityHeaders(w.Header())
+	if s.hsts {
+		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+	}
+	start := s.now()
+	sw := &statusWriter{ResponseWriter: w}
+	s.mux.ServeHTTP(sw, r)
+	if strings.HasPrefix(r.URL.Path, "/_next/") {
+		return
+	}
+	s.log.DebugContext(r.Context(), "web access", "method", r.Method, "path", r.URL.Path, "status", sw.code(), "duration_ms", s.now().Sub(start).Milliseconds())
+}
+
+// ContentSecurityPolicy is sent with every web interface response.
+//
+//   - script-src allows 'unsafe-inline': the static export bootstraps
+//     hydration with inline scripts, and a static file cannot carry a
+//     per-response nonce. No 'unsafe-eval'.
+//   - connect-src is 'self': pages call only this server (the session
+//     routes, and the API from the reference page).
+//   - img-src allows data: for the API reference's inline icons.
+const ContentSecurityPolicy = "default-src 'self'; " +
+	"script-src 'self' 'unsafe-inline'; " +
+	"style-src 'self' 'unsafe-inline'; " +
+	"img-src 'self' data:; " +
+	"font-src 'self'; " +
+	"connect-src 'self'; " +
+	"frame-src 'none'; " +
+	"object-src 'none'; " +
+	"frame-ancestors 'none'; " +
+	"base-uri 'self'; " +
+	"form-action 'self'"
+
+func securityHeaders(h http.Header) {
+	h.Set("Content-Security-Policy", ContentSecurityPolicy)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+}
+
+// origin is u's origin as a browser sends it in Origin: scheme and host
+// in lower case, without the scheme's default port.
+func origin(u *url.URL) string {
+	scheme, host, port := strings.ToLower(u.Scheme), strings.ToLower(u.Hostname()), u.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	return scheme + "://" + host
+}
+
+// user wraps a handler that needs a logged-in browser: 401 without one.
+func (s *Server) user(next func(http.ResponseWriter, *http.Request, *session)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sess, ok := s.sessions.get(r)
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not_logged_in"})
+			return
+		}
+		next(w, r, sess)
+	}
+}
+
+// admin wraps a handler for administrators: 401 without a login, 403 for
+// a user not in the admin list.
+func (s *Server) admin(next func(http.ResponseWriter, *http.Request, *session)) http.HandlerFunc {
+	return s.user(func(w http.ResponseWriter, r *http.Request, sess *session) {
+		if !s.isAdmin(sess.p.LocalUser) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
+			return
+		}
+		next(w, r, sess)
+	})
+}
+
+func (s *Server) isAdmin(user string) bool { return slices.Contains(s.o.Admins, user) }
+
+// handleInfo is public: what the pages need before anyone logs in.
+func (s *Server) handleInfo(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"facility": s.o.Facility,
+		"openapi":  iri.APIPrefix + "/openapi.json",
+		"provider": s.o.Login.ProviderName,
+	})
+}
+
+// handleSession reports the logged-in user, or logged_in false.
+func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.sessions.get(r)
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{"logged_in": false})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"logged_in":  true,
+		"user":       sess.p.LocalUser,
+		"provider":   sess.p.Provider,
+		"admin":      s.isAdmin(sess.p.LocalUser),
+		"csrf_token": sess.csrf,
+		"expires_at": sess.expires.Unix(),
+	})
+}
+
+// handleActivity lists the logged-in user's own IRI jobs and tasks.
+func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request, sess *session) {
+	rows, truncated, err := s.act.rows(r.Context(), sess.p.LocalUser, false)
+	if err != nil {
+		s.activityError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user":        sess.p.LocalUser,
+		"window_days": int(s.o.ActivityWindow / (24 * time.Hour)),
+		"rows":        rows,
+		"truncated":   truncated,
+	})
+}
+
+// handleDetail answers one of the logged-in user's jobs or tasks; another
+// user's is 404, as an unknown one is.
+func (s *Server) handleDetail(w http.ResponseWriter, r *http.Request, sess *session) {
+	d, err := s.act.detail(r.Context(), sess.p.LocalUser, r.PathValue("kind"), r.PathValue("id"))
+	if errors.Is(err, errNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "No such job or task of yours."})
+		return
+	}
+	if err != nil {
+		s.activityError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
+}
+
+func (s *Server) activityError(w http.ResponseWriter, r *http.Request, err error) {
+	s.log.WarnContext(r.Context(), "web activity read failed", "error", err)
+	writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Activity cannot be read right now: htcondordb is unavailable."})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(true)
+	_ = enc.Encode(v)
+}
+
+// statusWriter records the status code written.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusWriter) WriteHeader(code int) {
+	if s.status == 0 {
+		s.status = code
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusWriter) Write(b []byte) (int, error) {
+	if s.status == 0 {
+		s.status = http.StatusOK
+	}
+	return s.ResponseWriter.Write(b)
+}
+
+func (s *statusWriter) code() int {
+	if s.status == 0 {
+		return http.StatusOK
+	}
+	return s.status
+}
+
+func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }

@@ -163,6 +163,21 @@ type locatorMirror struct {
 	loc *dbmirror.Locator
 }
 
+// Newest reads the k rows of one table with the largest orderAttr, newest
+// first, ordered by htcondordb (TopK).
+func (m *locatorMirror) Newest(ctx context.Context, table, constraint string, attrs []string, orderAttr string, k int) ([]*classad.ClassAd, error) {
+	dbc, release, _, err := m.loc.Client(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	rows, err := dbc.TopK(ctx, table, constraint, attrs, orderAttr, true, k)
+	if err != nil {
+		return nil, err
+	}
+	return parseRows(table, rows)
+}
+
 // Query reads rows from one table. Both tables answer QueryRawProject in
 // the old ClassAd syntax.
 func (m *locatorMirror) Query(ctx context.Context, table, constraint string, attrs []string, limit int) ([]*classad.ClassAd, error) {
@@ -175,6 +190,11 @@ func (m *locatorMirror) Query(ctx context.Context, table, constraint string, att
 	if err != nil {
 		return nil, err
 	}
+	return parseRows(table, rows)
+}
+
+// parseRows parses old-ClassAd rows of table.
+func parseRows(table string, rows []string) ([]*classad.ClassAd, error) {
 	ads := make([]*classad.ClassAd, 0, len(rows))
 	for _, r := range rows {
 		ad, err := classad.ParseOld(r)

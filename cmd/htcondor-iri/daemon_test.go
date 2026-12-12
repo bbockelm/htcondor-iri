@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -75,7 +76,7 @@ func TestLiveConfig(t *testing.T) {
 	if _, pending := liveConfig(started, started); len(pending) != 0 {
 		t.Errorf("unchanged configuration has pending settings %q", pending)
 	}
-	if len(restartOnly) != 19 {
+	if len(restartOnly) != 21 {
 		t.Errorf("%d restart-only settings", len(restartOnly))
 	}
 }
@@ -306,5 +307,73 @@ func TestBuildKeepsState(t *testing.T) {
 	}
 	if third.chain == second.chain || third.chain == nil {
 		t.Error("a changed audience kept the old chain")
+	}
+}
+
+// TestBuildKeepsWeb: a reconfig keeps the web interface while what it is
+// built from is unchanged, and rebuilds it (closing the old one) when an
+// IRI_WEB_* knob changes; IRI_WEB_ENABLE and the secret file wait for a
+// restart.
+func TestBuildKeepsWeb(t *testing.T) {
+	var issuer *httptest.Server
+	issuer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"issuer": issuer.URL, "jwks_uri": issuer.URL + "/jwks",
+			"authorization_endpoint": issuer.URL + "/authorize", "token_endpoint": issuer.URL + "/token",
+		})
+	}))
+	defer issuer.Close()
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	s := &server{
+		rp:  &rootParts{conn: &conditionalConn{err: errors.New("no schedd in this test")}},
+		rec: iriaudit.New(), log: quiet, httpLog: quiet,
+	}
+	knobs := params{
+		"IRI_FACILITY_NAME": "Test", "IRI_FACILITY_SHORT_NAME": "test",
+		"IRI_PUBLIC_URL": "http://localhost:8443", "IRI_STATE_DIR": t.TempDir(),
+		"IRI_AUTH_PROVIDERS": "web", "IRI_AUTH_web_TYPE": "oidc",
+		"IRI_AUTH_web_ISSUER": issuer.URL, "IRI_AUTH_web_AUDIENCE": "iri", "IRI_AUTH_web_MAPFILE": "/dev/null",
+		"IRI_WEB_ENABLE": "true", "IRI_WEB_PROVIDER": "web", "IRI_WEB_CLIENT_ID": "iri-web",
+	}
+	load := func() *config.Config {
+		t.Helper()
+		cfg, err := config.FromParams(knobs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	_, first, err := s.build(load(), backends{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { first.web.Close() }()
+	if first.web == nil {
+		t.Fatal("no web interface")
+	}
+	knobs["IRI_MAX_REQUEST_BYTES"] = "2048"
+	_, second, err := s.build(load(), first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.web != first.web {
+		t.Error("a reconfig that changed nothing of the web interface rebuilt it")
+	}
+	knobs["IRI_WEB_ADMINS"] = "alice"
+	_, third, err := s.build(load(), second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer third.web.Close()
+	if third.web == second.web || third.web == nil {
+		t.Error("a changed IRI_WEB_ADMINS kept the old web interface")
+	}
+	started := load()
+	knobs["IRI_WEB_ENABLE"] = "false"
+	knobs["IRI_WEB_CLIENT_SECRET_FILE"] = "/etc/secret"
+	cur := load()
+	merged, pending := liveConfig(started, cur)
+	if !merged.Web.Enable || merged.Web.ClientSecretFile != "" || !slices.Contains(pending, "IRI_WEB_ENABLE") || !slices.Contains(pending, "IRI_WEB_CLIENT_SECRET_FILE") {
+		t.Errorf("IRI_WEB_ENABLE and IRI_WEB_CLIENT_SECRET_FILE applied live: %+v %q", merged.Web, pending)
 	}
 }

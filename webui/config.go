@@ -1,0 +1,105 @@
+package webui
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/bbockelm/htcondor-iri/auth"
+	"github.com/bbockelm/htcondor-iri/auth/oidc"
+	"github.com/bbockelm/htcondor-iri/docs"
+	"github.com/bbockelm/htcondor-iri/internal/config"
+)
+
+// FromConfig returns the Options for cfg's IRI_WEB_* knobs: login through
+// the provider IRI_WEB_PROVIDER names in chain, the admins, the
+// resources and the documentation with this deployment's values. It
+// reads IRI_WEB_CLIENT_SECRET_FILE, so it runs before the server gives up
+// root. Mirror, Status and Health are the caller's to fill.
+func FromConfig(cfg *config.Config, chain *auth.Chain) (Options, error) {
+	w := cfg.Web
+	if chain == nil {
+		return Options{}, errors.New("IRI_WEB_PROVIDER: no authentication provider is configured")
+	}
+	p, ok := chain.Provider(w.Provider)
+	if !ok {
+		return Options{}, fmt.Errorf("IRI_WEB_PROVIDER: no provider %q", w.Provider)
+	}
+	op, ok := p.(*oidc.Authenticator)
+	if !ok {
+		return Options{}, fmt.Errorf("IRI_WEB_PROVIDER: provider %q is not of type oidc", w.Provider)
+	}
+	var secret string
+	if w.ClientSecretFile != "" {
+		b, err := os.ReadFile(w.ClientSecretFile)
+		if err != nil {
+			return Options{}, fmt.Errorf("IRI_WEB_CLIENT_SECRET_FILE: %w", err)
+		}
+		secret = strings.TrimSpace(string(b))
+		if secret == "" {
+			return Options{}, errors.New("IRI_WEB_CLIENT_SECRET_FILE is empty")
+		}
+	}
+	var resources []Resource
+	for _, r := range cfg.Resources() {
+		resources = append(resources, Resource{ID: r.ID, Name: r.Name, Kind: r.Kind})
+	}
+	return Options{
+		PublicURL: cfg.PublicURL,
+		Facility:  cfg.Facility.Name,
+		Login: Login{
+			Provider:     op,
+			ProviderName: w.Provider,
+			ClientID:     w.ClientID,
+			ClientSecret: secret,
+			Scopes:       w.Scopes,
+			RedirectURL:  w.RedirectURL(cfg.PublicURL),
+		},
+		Admins:          w.Admins,
+		SessionLifetime: w.SessionLifetime,
+		SessionFile:     filepath.Join(cfg.StateDir, SessionFileName),
+		ActivityWindow:  w.ActivityWindow,
+		Resources:       resources,
+		Docs:            &Docs{FS: docs.FS, Values: DocsValues(cfg)},
+	}, nil
+}
+
+// SessionFileName is the session file's name in IRI_STATE_DIR.
+const SessionFileName = "web-sessions.json"
+
+// DocsValues are this deployment's values for the documentation's
+// canonical examples. The issuer URL is given only in the REMOTE topology,
+// the only one with an issuer; a value the deployment does not have is
+// left out, and the pages keep the canonical value.
+func DocsValues(cfg *config.Config) map[docs.Key]string {
+	v := map[docs.Key]string{
+		docs.KeyPublicURL:    cfg.PublicURL,
+		docs.KeyScheddHost:   scheddHost(cfg),
+		docs.KeyFacilityName: cfg.Facility.Name,
+	}
+	if cfg.Topology == config.TopologyRemote {
+		v[docs.KeyIssuerURL] = cfg.Issuer.URL
+	}
+	return v
+}
+
+// scheddHost is the host of the schedd the server fronts: the host part
+// of IRI_SCHEDD_NAME or IRI_SCHEDD_ADDRESS, else (co-located) this host.
+func scheddHost(cfg *config.Config) string {
+	if n := cfg.ScheddName; n != "" {
+		return n[strings.LastIndexByte(n, '@')+1:]
+	}
+	if a := cfg.ScheddAddress; a != "" {
+		// A sinful string, <host:port?...>.
+		if u, err := url.Parse("x://" + strings.Trim(a, "<>")); err == nil && u.Hostname() != "" {
+			return u.Hostname()
+		}
+	}
+	if h, ok := cfg.Param("FULL_HOSTNAME"); ok && h != "" {
+		return h
+	}
+	return ""
+}

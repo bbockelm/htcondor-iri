@@ -31,6 +31,7 @@ import (
 	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
 	"github.com/bbockelm/htcondor-iri/iri"
 	"github.com/bbockelm/htcondor-iri/principal"
+	"github.com/bbockelm/htcondor-iri/webui"
 )
 
 // AdType is the MyType of the server's collector ad.
@@ -70,6 +71,13 @@ func runDaemon(ctx context.Context, d *daemon.Daemon, cfg *config.Config, rp *ro
 	if err != nil {
 		return err
 	}
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.backends.web != nil {
+			s.backends.web.Close()
+		}
+	}()
 	s.handler.Store(&h)
 	s.backends = b
 	s.cfg.Store(cfg)
@@ -166,6 +174,22 @@ type backends struct {
 	// the knobs it was built from, with their values.
 	chain     *auth.Chain
 	authKnobs map[string]knobValue
+	// web is the web interface (nil: IRI_WEB_ENABLE off), built from
+	// webKey, chain and status.
+	web    *webui.Server
+	webKey webKey
+}
+
+// statusKey is what the Status backend is built from.
+type statusKey struct {
+	Compute     []config.ComputeResource
+	Filesystems []config.Filesystem
+	Pelican     string
+	FacilityID  string
+}
+
+func statusKeyOf(cfg *config.Config) statusKey {
+	return statusKey{cfg.Compute, cfg.Filesystems, cfg.PelicanFederation, cfg.Facility.ID}
 }
 
 // knobValue is a knob's value as a lookup returned it.
@@ -226,11 +250,25 @@ func (s *server) build(cfg *config.Config, prev backends) (http.Handler, backend
 			return nil, prev, fmt.Errorf("filesystem task setup: %w", err)
 		}
 	}
+	// The Status backend is kept while its resources are unchanged; an
+	// in-memory one is kept always, with its incidents.
 	st := prev.status
-	if _, mem := prev.status.(*memstatus.Store); !mem {
+	_, mem := prev.status.(*memstatus.Store)
+	if prev.cfg == nil || (!mem && !reflect.DeepEqual(statusKeyOf(prev.cfg), statusKeyOf(cfg))) {
 		st = buildStatus(cfg, s.rp.conn, s.log)
 	}
 	next.status = st
+	// The web interface is kept while what it is built from is unchanged;
+	// rebuilt, it reads the sessions from IRI_STATE_DIR, so logins carry
+	// over.
+	next.webKey = webKeyOf(cfg)
+	if prev.web == nil || prev.chain != chain || prev.status != st || !reflect.DeepEqual(prev.webKey, next.webKey) {
+		if next.web, err = buildWeb(cfg, chain, s.rp.conn, st, s.rp.webSecret, s.log); err != nil {
+			return nil, prev, fmt.Errorf("web interface setup: %w", err)
+		}
+	} else {
+		next.web = prev.web
+	}
 	h := iri.New(iri.Deps{
 		Catalog:        cfg.Catalog(time.Now()),
 		PublicURL:      cfg.PublicURL,
@@ -250,6 +288,9 @@ func (s *server) build(cfg *config.Config, prev backends) (http.Handler, backend
 			s.rec.AuthRefusedFunc(ctx, err)
 		},
 	})
+	if next.web != nil {
+		h = next.web.Mount(h)
+	}
 	if s.rp.iss != nil {
 		h = s.rp.iss.Mount(h)
 	}
@@ -277,10 +318,18 @@ func (s *server) reload(hc *htcconfig.Config) {
 	}
 	h, b, err := s.build(merged, s.backends)
 	if err != nil {
+		if b.web != nil && b.web != s.backends.web {
+			b.web.Close()
+		}
 		s.log.Error("reconfig: the running configuration stays", "error", err)
 		return
 	}
 	s.handler.Store(&h)
+	if old := s.backends.web; old != nil && old != b.web {
+		// Requests still in flight on the old interface finish; it only
+		// stops purging sessions, which the new one does.
+		old.Close()
+	}
 	s.backends = b
 	s.cfg.Store(merged)
 	s.pending.Store(&pending)
@@ -315,6 +364,8 @@ var restartOnly = []struct {
 	{"IRI_LOG", func(c *config.Config) any { return c.LogFile }, func(d, s *config.Config) { d.LogFile = s.LogFile }},
 	{"IRI_COMMAND_LISTEN", func(c *config.Config) any { return c.CommandListen }, func(d, s *config.Config) { d.CommandListen = s.CommandListen }},
 	{"IRI_ADVERTISE", func(c *config.Config) any { return c.Advertise }, func(d, s *config.Config) { d.Advertise = s.Advertise }},
+	{"IRI_WEB_ENABLE", func(c *config.Config) any { return c.Web.Enable }, func(d, s *config.Config) { d.Web.Enable = s.Web.Enable }},
+	{"IRI_WEB_CLIENT_SECRET_FILE", func(c *config.Config) any { return c.Web.ClientSecretFile }, func(d, s *config.Config) { d.Web.ClientSecretFile = s.Web.ClientSecretFile }},
 	{"IRI_ISSUER_*", issuerSettings, func(d, s *config.Config) { d.Issuer = s.Issuer }},
 }
 
