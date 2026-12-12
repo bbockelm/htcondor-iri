@@ -20,3 +20,7 @@ IRI_TOPOLOGY = REMOTE
 # address in IRI_SCHEDD_ADDRESS.
 #IRI_SCHEDD_NAME = ap.example.org
 #COLLECTOR_HOST = ap.example.org
+
+# The address to listen on; :8443 when unset. htcondor-iri.service lets the
+# server bind port 443.
+#IRI_LISTEN = :443

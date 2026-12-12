@@ -1,7 +1,8 @@
 #!/bin/bash
 # The co-located server gives up root (IRI_DROP_PRIVILEGES, default true):
-# started by condor_master as root, it runs as htcondor-iri, still submits
-# a job owned by alice, and survives condor_master's SIGHUP.
+# started by condor_master as root, it listens on a port below 1024
+# (IRI_LISTEN = :443), runs as htcondor-iri, still submits a job owned by
+# alice, and survives condor_master's SIGHUP.
 #
 #   privdrop-check.sh AP-CONTAINER BASE-URL ALICE-TOKEN-FILE
 set -euo pipefail
@@ -21,6 +22,11 @@ echo "$lines" | sed 's/^/privdrop: pid '"$pid"' /'
 [[ $(awk '/^Gid:/{print $2,$3,$4,$5}' <<<"$lines") == "$wantg $wantg $wantg $wantg" ]] || fail "gids are not all $wantg"
 [[ $(awk '/^Groups:/{print $2}' <<<"$lines") == "$wantg" ]] || fail "supplementary groups are not just $wantg"
 docker exec "$AP" grep -q 'gave up root' /var/log/condor/IriLog || fail "IriLog does not record the drop"
+ports=$("$(dirname "$0")/../../lib/listen_ports.sh" "$AP" "$pid" | tr '\n' ' ')
+echo "privdrop: pid $pid listens on: $ports"
+[[ " $ports" == *" 443 "* ]] || fail "the server does not listen on 443 (IRI_LISTEN)"
+[[ $(docker exec "$AP" cat /proc/sys/net/ipv4/ip_unprivileged_port_start) == 1024 ]] ||
+	fail "ports below 1024 are not privileged in $AP"
 
 # A job submitted as alice is still owned by alice: the IDTOKEN is minted
 # from the key read before the drop.
@@ -41,4 +47,4 @@ until docker exec "$AP" grep -q 'SIGHUP received' /var/log/condor/IriLog; do
 done
 [[ $(docker exec "$AP" pgrep -x htcondor-iri) == "$pid" ]] || fail "the server did not survive SIGHUP (pid changed)"
 api -o /dev/null "$BASE_URL/api/v2/compute/resources" || fail "the server stopped answering after SIGHUP"
-echo "privdrop: PASS (uid $want, job $job owned by alice, survived SIGHUP)"
+echo "privdrop: PASS (port 443 bound as root, then uid $want; job $job owned by alice, survived SIGHUP)"
