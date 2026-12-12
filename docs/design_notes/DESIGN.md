@@ -269,7 +269,7 @@ IRI_ARGS = serve
   - refuse a token whose `(iss, jti)` is listed in the AmSC revocation DNSBL (`revoked.americansciencecloud.org`);
   - optionally call the AmSC userinfo endpoint.
 
-  `amsc_project_context` maps to a local user through a facility-maintained file. An entry may restrict a project to specific `sub` values. No entry means `401`.
+  `amsc_project_context` maps to a local user through a facility-maintained file. An entry may restrict a project to specific `sub` values. With `MAPPING_URL`, a project the file does not list goes to the mapping service described under `oidc`, which is always sent `amsc_project_context`; a `sub` an entry does not allow is refused without asking. Otherwise no entry means `401`.
 - `oidc`: any OIDC issuer (CILogon first), with `(iss, sub)` mapped to a local user by an HTCondor-syntax mapfile, a site's HTTPS mapping service (`MAPPING_URL`), or both, the mapfile first. The service receives the verified `iss`, `sub` and configured claims, never the token, and answers `{"user": "<name>"}` or `{"user": null}`; answers are cached, and any failure refuses the caller. It maps identities only: projects still come from `IRI_ACCOUNT_SOURCE`.
 
 Both refuse `alg: none` and symmetric algorithms, and both refuse a token that maps to no local user.

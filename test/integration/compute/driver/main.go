@@ -28,8 +28,12 @@ var (
 	// to alice and the second to no one.
 	calloutTok  = flag.String("callout-token", "", "file holding a token only the mapping service maps (to alice)")
 	unmappedTok = flag.String("unmapped-token", "", "file holding a token neither the mapfile nor the mapping service maps")
-	workDir     = flag.String("dir", "/home/alice/iri-compute", "alice's working directory for the jobs")
-	deadline    = flag.Duration("deadline", 4*time.Minute, "how long a job may take to reach its final state")
+	// AmSC Keycards from a provider with no project map: the mapping
+	// service maps the first to alice and the second to no one.
+	keycardTok         = flag.String("keycard-token", "", "file holding a Keycard the mapping service maps (to alice)")
+	keycardUnmappedTok = flag.String("keycard-unmapped-token", "", "file holding a Keycard the mapping service does not map")
+	workDir            = flag.String("dir", "/home/alice/iri-compute", "alice's working directory for the jobs")
+	deadline           = flag.Duration("deadline", 4*time.Minute, "how long a job may take to reach its final state")
 )
 
 type caller struct {
@@ -301,6 +305,19 @@ func main() {
 		ru, err := nobody.do("GET", statusPath(okID), nil, nil)
 		result("mapping-service-unmapped", err == nil && ru.status == 401,
 			"GET alice's job with a token neither the mapfile nor the mapping service maps: %d %v", ru.status, err)
+	}
+
+	if *keycardTok != "" {
+		kc := caller{"alice's Keycard via the mapping service", readToken(*keycardTok)}
+		rv, err := kc.do("GET", statusPath(okID), nil, nil)
+		result("mapping-service-keycard", err == nil && rv.status == 200 && str(rv.json(), "id") == okID,
+			"GET alice's job %s with a Keycard the mapping service maps: %d %v", okID, rv.status, err)
+	}
+	if *keycardUnmappedTok != "" {
+		kc := caller{"unmapped Keycard", readToken(*keycardUnmappedTok)}
+		ru, err := kc.do("GET", statusPath(okID), nil, nil)
+		result("mapping-service-keycard-unmapped", err == nil && ru.status == 401,
+			"GET alice's job with a Keycard the mapping service does not map: %d %v", ru.status, err)
 	}
 
 	// A failing job and a long one.

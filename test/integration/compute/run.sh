@@ -33,6 +33,7 @@ export IRI_ENABLE=false
 AP=iri-compute-ap-ap
 AUD=https://iri.test
 ISS=http://127.0.0.1:8900
+KISS=http://127.0.0.1:8901  # the Keycard issuer
 
 compose() { docker compose -f "$envdir/compose.yaml" -f "$here/compose.compute.yaml" "$@"; }
 
@@ -67,11 +68,14 @@ build "$COMPUTE_DIR/iri-compute-driver" ./test/integration/compute/driver
 cp "$here/iri.conf" "$IRI_SLOT_DIR/config.d/compute.conf"
 cp "$here/test.map" "$IRI_SLOT_DIR/etc/test.map"
 # The example mapping service from the docs, mapping its one CILogon
-# subject, as issued by the test issuer, to alice.
+# subject, as issued by either test issuer, to alice.
 awk '/^```python/{f=1;next} f&&/^```/{f=0} f' "$root/docs/operating/authentication.md" |
-    sed -e 's#/etc/idmap/#/etc/iri-mapping/#g' -e "/^USERS = /s#\"https://cilogon.org\"#\"$ISS\"#" \
+    sed -e 's#/etc/idmap/#/etc/iri-mapping/#g' -e "/^USERS = /s#\"https://cilogon.org\"#\"$ISS\"#" |
+    awk -v k="$KISS" '{print} /^USERS = /{printf "USERS[(\"%s\", \"http://cilogon.org/serverA/users/1234\")] = \"alice\"\n", k}' \
     > "$COMPUTE_DIR/mapping-service.py"
-grep -q "^USERS = {(\"$ISS\"," "$COMPUTE_DIR/mapping-service.py" || { echo "mapping service example not found in the docs" >&2; exit 1; }
+grep -q "^USERS = {(\"$ISS\"," "$COMPUTE_DIR/mapping-service.py" &&
+    grep -q "^USERS\[(\"$KISS\"," "$COMPUTE_DIR/mapping-service.py" ||
+    { echo "mapping service example not found in the docs" >&2; exit 1; }
 
 if ! docker image inspect iri-ap:dev >/dev/null 2>&1; then
     "$envdir/env.sh" build
@@ -92,7 +96,10 @@ docker exec -u 0 $AP pkill -x iri-test-issuer || true
 docker exec -u 0 $AP pkill -x htcondor-iri || true
 docker exec -d -u 0 $AP bash -c "exec /opt/compute/iri-test-issuer serve -listen 127.0.0.1:8900 -alg ES256 \
     -keys /root/iri-tokens/keys.json > /tmp/iri-issuer.log 2>&1"
+docker exec -d -u 0 $AP bash -c "exec /opt/compute/iri-test-issuer serve -listen 127.0.0.1:8901 -alg ES256 \
+    -keys /root/iri-tokens/keycard-keys.json > /tmp/iri-keycard-issuer.log 2>&1"
 poll 30 "issuer" docker exec $AP curl -sf $ISS/.well-known/openid-configuration
+poll 30 "Keycard issuer" docker exec $AP curl -sf $KISS/.well-known/openid-configuration
 for u in alice bob; do
     docker exec -u 0 $AP bash -c "umask 077; /opt/compute/iri-test-issuer mint -keys /root/iri-tokens/keys.json \
         -iss $ISS -aud $AUD -sub $u -ttl 2h > /root/iri-tokens/$u"
@@ -100,7 +107,11 @@ done
 docker exec -u 0 $AP bash -c "umask 077; /opt/compute/iri-test-issuer mint -keys /root/iri-tokens/keys.json \
     -iss $ISS -aud $AUD -sub http://cilogon.org/serverA/users/1234 -ttl 2h > /root/iri-tokens/callout
     /opt/compute/iri-test-issuer mint -keys /root/iri-tokens/keys.json \
-    -iss $ISS -aud $AUD -sub unmapped-anywhere -ttl 2h > /root/iri-tokens/unmapped"
+    -iss $ISS -aud $AUD -sub unmapped-anywhere -ttl 2h > /root/iri-tokens/unmapped
+    /opt/compute/iri-test-issuer mint -keys /root/iri-tokens/keycard-keys.json \
+    -iss $KISS -aud $AUD -sub http://cilogon.org/serverA/users/1234 -project physics-lab -ttl 2h > /root/iri-tokens/keycard
+    /opt/compute/iri-test-issuer mint -keys /root/iri-tokens/keycard-keys.json \
+    -iss $KISS -aud $AUD -sub unmapped-anywhere -project physics-lab -ttl 2h > /root/iri-tokens/keycard-unmapped"
 
 echo "== mapping service (AP, localhost:8444)"
 docker exec -u 0 $AP pkill -f mapping-service.py || true
@@ -123,6 +134,7 @@ echo "== iri-compute-driver"
 set +e
 docker exec -u 0 $AP /opt/compute/iri-compute-driver -alice-token /root/iri-tokens/alice -bob-token /root/iri-tokens/bob \
     -callout-token /root/iri-tokens/callout -unmapped-token /root/iri-tokens/unmapped \
+    -keycard-token /root/iri-tokens/keycard -keycard-unmapped-token /root/iri-tokens/keycard-unmapped \
     > "$out/driver.out" 2> "$out/driver.log"
 rc=$?
 set -e

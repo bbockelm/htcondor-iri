@@ -19,7 +19,8 @@
 //
 // amsc_keycard only:
 //
-//	IRI_AUTH_<name>_PROJECT_MAP           project mapping file (required)
+//	IRI_AUTH_<name>_PROJECT_MAP           project mapping file (this, MAPPING_URL or both;
+//	                                      the file is looked up first)
 //	IRI_AUTH_<name>_REVOCATION_CHECK      bool (default true)
 //	IRI_AUTH_<name>_REVOCATION_ZONE       default revoked.americansciencecloud.org
 //	IRI_AUTH_<name>_REVOCATION_TIMEOUT    seconds (default 2)
@@ -33,6 +34,9 @@
 //
 //	IRI_AUTH_<name>_MAPFILE               HTCondor mapfile
 //	IRI_AUTH_<name>_MAPFILE_METHOD        default SCITOKENS; the principal is "<iss>,<sub>"
+//
+// Both types (amsc_keycard always sends amsc_project_context too):
+//
 //	IRI_AUTH_<name>_MAPPING_URL           https mapping service (package mapcallout)
 //	IRI_AUTH_<name>_MAPPING_TOKEN_FILE    bearer credential sent to it; reread when it changes
 //	IRI_AUTH_<name>_MAPPING_CLAIMS        token claims sent beside iss and sub, list
@@ -48,6 +52,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -267,7 +272,7 @@ func build(lookup Lookup, name string, o options) (Issuing, error) {
 			Leeway:                 k.seconds("LEEWAY"),
 			JWKSCacheTTL:           k.seconds("JWKS_CACHE_TTL"),
 			JWKSMinRefresh:         k.seconds("JWKS_MIN_REFRESH"),
-			ProjectMapFile:         k.require("PROJECT_MAP"),
+			ProjectMapFile:         k.str("PROJECT_MAP"),
 			DisableRevocationCheck: !k.boolean("REVOCATION_CHECK", true),
 			RevocationZone:         k.str("REVOCATION_ZONE"),
 			RevocationTimeout:      k.seconds("REVOCATION_TIMEOUT"),
@@ -287,7 +292,20 @@ func build(lookup Lookup, name string, o options) (Issuing, error) {
 		if lw := k.str("LEEWAY"); lw == "0" {
 			cfg.Leeway = -1
 		}
-		build = func() (Issuing, error) { return amsc.New(cfg) }
+		mc, hasMapping := mappingConfig(k, name, o, logger, amsc.ProjectClaim)
+		if cfg.ProjectMapFile == "" && !hasMapping {
+			k.errs = append(k.errs, fmt.Errorf("%sPROJECT_MAP or %sMAPPING_URL is required", k.prefix, k.prefix))
+		}
+		build = func() (Issuing, error) {
+			if hasMapping {
+				c, err := mapcallout.New(mc)
+				if err != nil {
+					return nil, fmt.Errorf("%sMAPPING_*: %w", k.prefix, err)
+				}
+				cfg.Callout = c
+			}
+			return amsc.New(cfg)
+		}
 	case TypeOIDC:
 		cfg := oidc.Config{
 			Name:           name,
@@ -338,13 +356,20 @@ func build(lookup Lookup, name string, o options) (Issuing, error) {
 }
 
 // mappingConfig reads the MAPPING_* knobs. Every one is read whether or
-// not MAPPING_URL is set, and setting any without it is an error.
-func mappingConfig(k *knobs, name string, o options, logger *slog.Logger) (mapcallout.Config, bool) {
+// not MAPPING_URL is set, and setting any without it is an error. The
+// claims in always are sent whatever MAPPING_CLAIMS lists.
+func mappingConfig(k *knobs, name string, o options, logger *slog.Logger, always ...string) (mapcallout.Config, bool) {
+	claims := k.list("MAPPING_CLAIMS")
+	for _, c := range always {
+		if !slices.Contains(claims, c) {
+			claims = append(claims, c)
+		}
+	}
 	cfg := mapcallout.Config{
 		Provider:         name,
 		URL:              k.str("MAPPING_URL"),
 		TokenFile:        k.str("MAPPING_TOKEN_FILE"),
-		Claims:           k.list("MAPPING_CLAIMS"),
+		Claims:           claims,
 		Timeout:          k.seconds("MAPPING_TIMEOUT"),
 		CacheTTL:         k.seconds("MAPPING_CACHE_TTL"),
 		NegativeCacheTTL: k.seconds("MAPPING_NEGATIVE_CACHE_TTL"),

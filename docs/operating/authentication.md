@@ -35,11 +35,11 @@ A Keycard must carry `sub` and `amsc_project_context`. The project maps to a loc
 }}
 ```
 
-- A project not in the map is refused.
-- `allowed_sub`, when present, admits only the listed AmSC subjects to the project.
+- A project not in the map is refused, or, with `MAPPING_URL` set, goes to the mapping service ([Mapping service](#mapping-service)).
+- `allowed_sub`, when present, admits only the listed AmSC subjects to the project. A subject it does not list is refused without asking the mapping service.
 - Any other key in an entry is an error, so a misspelled `allowed_sub` cannot open a project to everyone.
 
-The server rereads the map when it changes; it must be readable by `htcondor-iri`.
+The server rereads the map when it changes; it must be readable by `htcondor-iri`. At least one of `PROJECT_MAP` and `MAPPING_URL` is required.
 
 Each Keycard's `(iss, jti)` is looked up in AmSC's revocation list, a DNS zone (`REVOCATION_ZONE`, default `revoked.americansciencecloud.org`), after its signature verifies. A listed token is refused. A token without `jti` is refused while the check is on. When the lookup itself fails (a timeout, no DNS server), the token is accepted with a warning in the log; `REVOCATION_FAIL_OPEN = false` refuses it instead. `REVOCATION_CHECK = false` turns the lookup off.
 
@@ -71,7 +71,7 @@ Instead of the mapfile, or for the identities it does not map, the server can as
 
 ## Mapping service
 
-An `oidc` provider with `MAPPING_URL` asks a service the site runs for the local account of each verified token:
+A provider of either type with `MAPPING_URL` asks a service the site runs for the local account of each verified token:
 
 ```
 IRI_AUTH_cilogon_MAPPING_URL = https://mapper.example.com/iri/map
@@ -81,8 +81,8 @@ IRI_AUTH_cilogon_MAPPING_CLAIMS = email
 
 `mapper.example.com` stands for the site's own service.
 
-- With `MAPFILE` also set, the mapfile is looked up first; the service is asked only when it has no match.
-- The service is asked only after the token's signature, issuer, audience and lifetime are verified. The token itself is never sent.
+- With `MAPFILE` (`oidc`) or `PROJECT_MAP` (`amsc_keycard`) also set, the file is looked up first; the service is asked only when it has no match.
+- The service is asked only after the token passes every other check: signature, issuer, audience and lifetime, and for a Keycard the project claim, revocation and userinfo checks. The token itself is never sent.
 - `MAPPING_TOKEN_FILE` holds a credential the server sends as `Authorization: Bearer <credential>`: one line, no spaces. The file must be readable by `htcondor-iri` and not accessible to other users (`chown htcondor-iri: idmap.token; chmod 0600 idmap.token`). The server rereads it when it changes, so a new credential takes effect without a restart. It is never logged.
 - The service's certificate is verified against the system's CAs plus `MAPPING_CA_FILE`. Redirects are not followed.
 - Answers are cached per identity: a mapped one for `MAPPING_CACHE_TTL` seconds (default 300), an unmapped one for `MAPPING_NEGATIVE_CACHE_TTL` (default 60). Errors are not cached. Requests for the same identity at the same time share one call.
@@ -108,7 +108,7 @@ The service decides the account only. A caller's projects come from `IRI_ACCOUNT
 | `provider` | The provider's name in `IRI_AUTH_PROVIDERS`. |
 | `issuer` | The token's `iss`. |
 | `subject` | The token's `sub`. |
-| `claims` | Each claim listed in `MAPPING_CLAIMS` that the token carries, with its value as in the token (a string, a list, any JSON value). An object, empty when there are none. |
+| `claims` | Each claim listed in `MAPPING_CLAIMS` that the token carries, with its value as in the token (a string, a list, any JSON value). An object, empty when there are none. From an `amsc_keycard` provider it always holds `amsc_project_context`. |
 
 ### Response
 

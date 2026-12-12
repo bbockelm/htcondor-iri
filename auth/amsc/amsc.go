@@ -13,7 +13,11 @@
 //     (on by default; a token without jti is refused while it is on);
 //  5. optionally, the issuer's userinfo endpoint still accepts the token;
 //  6. amsc_project_context maps to a local user through the project
-//     mapping file, and the entry's allowed_sub, if any, lists the sub.
+//     mapping file, and the entry's allowed_sub, if any, lists the sub;
+//     when the project is not in the file, or there is no file, the
+//     mapping service (package mapcallout) is asked, with the project
+//     among the claims it is sent. A project in the file whose
+//     allowed_sub does not list the sub is refused without asking.
 //
 // The revocation lookup is made only after the signature verifies, so a
 // forged token cannot drive DNS queries.
@@ -31,6 +35,7 @@ import (
 	"time"
 
 	"github.com/bbockelm/htcondor-iri/auth/jwtauth"
+	"github.com/bbockelm/htcondor-iri/auth/mapcallout"
 	"github.com/bbockelm/htcondor-iri/internal/reload"
 	"github.com/bbockelm/htcondor-iri/principal"
 )
@@ -75,6 +80,11 @@ type Config struct {
 	// ProjectMapFile is the project mapping file (see LoadProjectMap). It
 	// is reread when it changes.
 	ProjectMapFile string
+	// Callout is the mapping service, asked when the project mapping file
+	// does not list the project. At least one of ProjectMapFile and
+	// Callout is required. Configure it to send ProjectClaim (FromConfig
+	// in package auth always does).
+	Callout *mapcallout.Client
 
 	// DisableRevocationCheck turns the DNSBL lookup off.
 	DisableRevocationCheck bool
@@ -112,11 +122,12 @@ type Authenticator struct {
 	log      *slog.Logger
 	keys     *jwtauth.KeySource
 	verifier *jwtauth.Verifier
-	projects *reload.File[ProjectMap]
+	projects *reload.File[ProjectMap] // nil: no project mapping file
 }
 
 // New returns an Authenticator. It reads the project mapping file now and
-// fails if it is missing or invalid; it does not contact the issuer.
+// fails if it is missing or invalid; it contacts neither the issuer nor
+// the mapping service.
 func New(cfg Config) (*Authenticator, error) {
 	if cfg.Issuer == "" {
 		return nil, errors.New("amsc: issuer is required")
@@ -124,8 +135,8 @@ func New(cfg Config) (*Authenticator, error) {
 	if len(cfg.Audiences) == 0 {
 		return nil, errors.New("amsc: at least one audience is required")
 	}
-	if cfg.ProjectMapFile == "" {
-		return nil, errors.New("amsc: a project mapping file is required")
+	if cfg.ProjectMapFile == "" && cfg.Callout == nil {
+		return nil, errors.New("amsc: a project mapping file or a mapping URL is required")
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -171,11 +182,13 @@ func New(cfg Config) (*Authenticator, error) {
 	if err != nil {
 		return nil, fmt.Errorf("amsc: %w", err)
 	}
-	projects, err := reload.New(cfg.ProjectMapFile, LoadProjectMap)
-	if err != nil {
-		return nil, fmt.Errorf("amsc: project mapping: %w", err)
+	a := &Authenticator{cfg: cfg, log: cfg.Logger, keys: keys, verifier: v}
+	if cfg.ProjectMapFile != "" {
+		if a.projects, err = reload.New(cfg.ProjectMapFile, LoadProjectMap); err != nil {
+			return nil, fmt.Errorf("amsc: project mapping: %w", err)
+		}
 	}
-	return &Authenticator{cfg: cfg, log: cfg.Logger, keys: keys, verifier: v, projects: projects}, nil
+	return a, nil
 }
 
 // Issuer returns the configured issuer.
@@ -205,12 +218,7 @@ func (a *Authenticator) Authenticate(ctx context.Context, bearer string) (princi
 			return principal.Principal{}, err
 		}
 	}
-	table, err := a.projects.Get()
-	if err != nil {
-		a.log.Error("amsc: project mapping file unusable", "provider", a.cfg.Name, "error", err)
-		return principal.Principal{}, fmt.Errorf("amsc: project mapping: %w", err)
-	}
-	user, err := table.Resolve(project, sub)
+	user, err := a.mapUser(ctx, claims, project, sub)
 	if err != nil {
 		return principal.Principal{}, err
 	}
@@ -250,4 +258,35 @@ func (a *Authenticator) checkUserinfo(ctx context.Context, bearer string) error 
 		return fmt.Errorf("%w: status %d", ErrUserinfoRefused, resp.StatusCode)
 	}
 	return nil
+}
+
+// mapUser resolves the project in the project mapping file, then asks the
+// mapping service for a project the file does not list.
+func (a *Authenticator) mapUser(ctx context.Context, claims jwtauth.Claims, project, sub string) (string, error) {
+	unmapped := fmt.Errorf("%w %q", ErrUnmappedProject, project)
+	if a.projects != nil {
+		table, err := a.projects.Get()
+		if err != nil {
+			a.log.Error("amsc: project mapping file unusable", "provider", a.cfg.Name, "error", err)
+			return "", fmt.Errorf("amsc: project mapping: %w", err)
+		}
+		user, err := table.Resolve(project, sub)
+		if err == nil {
+			return user, nil
+		}
+		if !errors.Is(err, ErrUnmappedProject) {
+			return "", err
+		}
+		unmapped = err
+	}
+	if a.cfg.Callout != nil {
+		user, ok, err := a.cfg.Callout.Map(ctx, claims.Issuer, sub, claims.Raw)
+		if err != nil {
+			return "", fmt.Errorf("amsc: %w", err)
+		}
+		if ok {
+			return user, nil
+		}
+	}
+	return "", unmapped
 }
