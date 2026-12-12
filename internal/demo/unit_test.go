@@ -204,3 +204,27 @@ func TestListenFront(t *testing.T) {
 		t.Error("listenFront on a busy port succeeded")
 	}
 }
+
+// TestBannerKeepsTokenOutOfArguments: the banner's commands write the
+// token's header to a file with printf, a shell builtin, and curl reads it
+// from there.
+func TestBannerKeepsTokenOutOfArguments(t *testing.T) {
+	var b strings.Builder
+	printBanner(&b, bannerInfo{
+		State: State{Users: []string{"alice"}, URL: "http://localhost:8743", Issuer: "http://localhost:8743/idp", CLIClientID: "cli", Admin: "alice"},
+		Dir:   "/tmp/demo", Password: "pw", Config: "/tmp/demo/condor_config", Self: "htcondor-iri",
+	})
+	out := b.String()
+	n := 0
+	for line := range strings.SplitSeq(out, "\n") {
+		if strings.Contains(line, "Bearer") {
+			n++
+			if want := `  (umask 077; printf 'Authorization: Bearer %s\n' "$IRI_TOKEN" > ~/.iri-demo-auth)`; line != want {
+				t.Errorf("banner line %q, want %q", line, want)
+			}
+		}
+	}
+	if n != 1 || !strings.Contains(out, "curl -s -H @$HOME/.iri-demo-auth http://localhost:8743/api/v2/account/whoami") {
+		t.Errorf("banner:\n%s", out)
+	}
+}

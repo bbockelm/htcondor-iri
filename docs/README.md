@@ -37,10 +37,12 @@ For the administrators of an AP or CE.
 
 ## Design notes
 
-- [Design](design_notes/DESIGN.md): architecture, behavior and the test plan.
-- [Allocations in htcondordb](design_notes/allocations.md): the ledger, the reconciler and the policy.
-- [The web interface and the API](design_notes/web-interface.md): session tokens, live updates, test jobs, submit and files.
-- [Admin actions](design_notes/admin-actions.md): one operation layer for the API, the CLI and the web interface; the service mode.
+The design notes are in the repository on GitHub.
+
+- [Design](https://github.com/bbockelm/htcondor-iri/blob/main/docs/design_notes/DESIGN.md): architecture, behavior and the test plan.
+- [Allocations in htcondordb](https://github.com/bbockelm/htcondor-iri/blob/main/docs/design_notes/allocations.md): the ledger, the reconciler and the policy.
+- [The web interface and the API](https://github.com/bbockelm/htcondor-iri/blob/main/docs/design_notes/web-interface.md): session tokens, live updates, test jobs, submit and files.
+- [Admin actions](https://github.com/bbockelm/htcondor-iri/blob/main/docs/design_notes/admin-actions.md): one operation layer for the API, the CLI and the web interface; the service mode.
 
 ## Example values
 

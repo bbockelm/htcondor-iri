@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 
 import { loginHref, useJSON, useSession, type Info } from '@/lib/api';
@@ -7,6 +8,7 @@ import { sessionToken } from '@/lib/token';
 
 interface SwaggerUI {
   authActions: { authorize: (a: Record<string, unknown>) => void };
+  fn: { requestSnippetGenerator_curl_bash?: (req: unknown) => string };
 }
 
 interface SwaggerUIBundle {
@@ -39,6 +41,15 @@ function loadScript(src: string): Promise<void> {
 /** The security scheme the API's document names for bearer tokens. */
 const scheme = 'HTTPBearer';
 
+/**
+ * The curl command Swagger UI shows for a request, with the bearer token's
+ * header read from ~/.iri-auth (as the documentation's examples do), so
+ * that a copied command does not put the token in its arguments.
+ */
+function curlWithHeaderFile(cmd: string): string {
+  return cmd.replace(/-H\s+'Authorization:\s*Bearer\s+[^']*'/gi, '-H @$HOME/.iri-auth');
+}
+
 function authorize(ui: SwaggerUI, token: string) {
   ui.authActions.authorize({ [scheme]: { name: scheme, schema: { type: 'http', scheme: 'bearer' }, value: token } });
 }
@@ -70,6 +81,7 @@ export default function APIReference() {
     loadScript('/swagger/swagger-ui-bundle.js').then(
       () => {
         if (!live || !ref.current || !window.SwaggerUIBundle) return;
+        let built: SwaggerUI | undefined;
         const ui = window.SwaggerUIBundle({
           domNode: ref.current,
           url,
@@ -77,12 +89,25 @@ export default function APIReference() {
           deepLinking: false,
           tryItOutEnabled: false,
           persistAuthorization: false,
+          // The one snippet: Swagger UI's bash curl command, with the token's
+          // header read from a file.
+          requestSnippetsEnabled: true,
+          requestSnippets: {
+            generators: { curl_file: { title: 'curl', syntax: 'bash' } },
+            languages: ['curl_file'],
+            defaultExpanded: true,
+          },
+          fn: {
+            requestSnippetGenerator_curl_file: (req: unknown) =>
+              curlWithHeaderFile(built?.fn.requestSnippetGenerator_curl_bash?.(req) ?? ''),
+          },
           // The filled document is asked for with the CSRF token.
           requestInterceptor: (req: { url: string; headers: Record<string, string> }) => {
             if (csrf && new URL(req.url, window.location.origin).pathname === '/web/api/openapi.json') req.headers['X-CSRF-Token'] = csrf;
             return req;
           },
         });
+        built = ui;
         if (!user) return;
         // Authorize now, and again a minute before each token expires.
         const renew = async () => {
@@ -125,6 +150,10 @@ export default function APIReference() {
           </p>
         )
       )}
+      <p className="muted" id="curl-note">
+        The curl commands read the token&apos;s header from <code>~/.iri-auth</code>, as in{' '}
+        <Link href="/docs/using/clients#curl">Client tools</Link>.
+      </p>
       {err && <p className="error">{err}</p>}
       <div ref={ref} id="swagger" />
     </section>

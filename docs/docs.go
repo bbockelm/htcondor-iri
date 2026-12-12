@@ -12,11 +12,19 @@ import (
 	"strings"
 )
 
-// FS holds the documentation: README.md (the index) and the using,
-// operating and design_notes trees, at those paths.
+// FS holds the documentation the web UI serves: README.md (the index)
+// and the using and operating trees, at those paths. The design notes in
+// design_notes are not part of it; the index links them on GitHub.
 //
-//go:embed README.md using operating design_notes
+//go:embed README.md using operating
 var FS embed.FS
+
+// Sections are the directories of FS that hold pages.
+var Sections = []string{"using", "operating"}
+
+// RepoURL is the base the index's links to files outside FS start with:
+// the repository's main branch on GitHub.
+const RepoURL = "https://github.com/bbockelm/htcondor-iri/blob/main/"
 
 // Key names the deployment value that replaces a canonical example value.
 type Key string

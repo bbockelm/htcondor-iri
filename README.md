@@ -83,7 +83,8 @@ The server runs on the AP, `ap.example.org`, started by its `condor_master`. You
    ```sh
    curl -s https://iri.example.org/api/v2/facility
    curl -s https://iri.example.org/api/v2/status/resources
-   curl -s -H "Authorization: Bearer $(cat ~/.iri-token)" https://iri.example.org/api/v2/account/whoami
+   (umask 077; printf 'Authorization: Bearer %s\n' "$(cat ~/.iri-token)" > ~/.iri-auth)
+   curl -s -H @$HOME/.iri-auth https://iri.example.org/api/v2/account/whoami
    ```
 
 5. Verify with a client, as alice, using the generated client (`pip install amsc-iri-v2`):

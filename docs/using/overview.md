@@ -46,10 +46,45 @@ curl -s https://iri.example.org/api/v2/facility
 | Data transfer | A Pelican or OSDF federation, when the facility names one | Same |
 
 ```sh
-curl -s https://iri.example.org/api/v2/status/resources | jq '.[] | {id, name, resource_type, current_status}'
+curl -s https://iri.example.org/api/v2/status/resources
 ```
 
-`GET /compute/resources` and `GET /filesystem/resources` list only the resources of their kind. Every path a job or filesystem operation names must lie under one of the filesystem resources' roots.
+```json
+[
+  {
+    "_links": {
+      "self": {
+        "href": "https://iri.example.org/api/v2/status/resources/8f0b46ed-fd21-550d-8412-c5d083384c7d",
+        "profile": "https://iri.science/profiles/status/resource",
+        "type": "application/hal+json"
+      }
+    },
+    "attributes": {
+      "schema_version": "1.0.0",
+      "system_capabilities": [
+        "urn:doe-iri:compute:system-capability:batch-scheduling"
+      ]
+    },
+    "capability_uris": [
+      "https://iri.example.org/api/v2/account/capabilities/99a6020d-f34d-5f8d-8897-40054aa9f168"
+    ],
+    "current_status": "up",
+    "description": "The HTCondor pool behind ap.example.org",
+    "group": "compute",
+    "id": "8f0b46ed-fd21-550d-8412-c5d083384c7d",
+    "last_modified": "2026-12-12T18:46:52.768162Z",
+    "name": "pool",
+    "resource_type": "urn:doe-iri:resource:compute:system",
+    "self_uri": "https://iri.example.org/api/v2/status/resources/8f0b46ed-fd21-550d-8412-c5d083384c7d",
+    "site_uri": "https://iri.example.org/api/v2/facility/sites/b96ee11a-a30b-50df-9332-a7b0f7793e78",
+    "supported_endpoints": [
+      "compute"
+    ]
+  }
+]
+```
+
+`GET /compute/resources` and `POST /filesystem/resources` list only the resources of their kind. Every path a job or filesystem operation names must lie under one of the filesystem resources' roots.
 
 ## Status, incidents and events
 
@@ -68,6 +103,37 @@ Every operation that needs a token runs as one local account on the schedd's hos
 - `GET /account/projects`: the projects you may charge. A job names one in `attributes.account`.
 - `GET /account/capabilities`: what an allocation is for, such as time on the compute resource.
 - `GET /account/projects/{project_id}/project_allocations`: a project's allocation, in node-hours, and its usage. A project with no allocation configured has none listed.
+
+```sh
+curl -s -H @$HOME/.iri-auth https://iri.example.org/api/v2/account/projects
+```
+
+```json
+[
+  {
+    "description": "Jobs whose ProjectName is \"climate-model\".",
+    "id": "climate-model",
+    "last_modified": "2026-12-12T18:46:52Z",
+    "name": "climate-model",
+    "self_uri": "https://iri.example.org/api/v2/account/projects/climate-model",
+    "user_ids": [
+      "alice"
+    ]
+  },
+  {
+    "description": "Jobs whose ProjectName is \"physics-lab\".",
+    "id": "physics-lab",
+    "last_modified": "2026-12-12T18:46:52Z",
+    "name": "physics-lab",
+    "self_uri": "https://iri.example.org/api/v2/account/projects/physics-lab",
+    "user_ids": [
+      "alice"
+    ]
+  }
+]
+```
+
+`~/.iri-auth` holds the token's header ([Getting a token](tokens.md#check-the-token)).
 
 ## Jobs
 

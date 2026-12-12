@@ -4,3 +4,4 @@
 ./internal/demo
 ./test/integration/compute
 ./test/integration/admin
+./test/integration/docsamples
