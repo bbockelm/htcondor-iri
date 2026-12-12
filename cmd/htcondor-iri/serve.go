@@ -212,6 +212,10 @@ func rootPhase(ctx context.Context, cfg *config.Config, hc *htcconfig.Config, re
 		if err := prepareFiles(cfg, hc, id); err != nil {
 			return nil, err
 		}
+	} else if cfg.LogFile != "" {
+		// The log falls back to standard error when its directory is
+		// missing.
+		_ = os.MkdirAll(filepath.Dir(cfg.LogFile), 0o755)
 	}
 
 	// Off-host, the SciTokens issuer is how the server acts as a user

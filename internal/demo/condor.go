@@ -137,7 +137,7 @@ NETWORK_INTERFACE = 127.0.0.1
 BIND_ALL_INTERFACES = false
 USE_SHARED_PORT = false
 DAEMON_LIST = MASTER COLLECTOR NEGOTIATOR SCHEDD STARTD HTCONDORDB IRI
-DC_DAEMON_LIST = +HTCONDORDB
+DC_DAEMON_LIST = +HTCONDORDB, IRI
 COLLECTOR_NAME = htcondor-iri demo
 SCHEDD_NAME = iri-demo
 
@@ -198,6 +198,9 @@ HTCONDORDB_TABLE_IRI_EVENTS_OWNER = htcondor-iri@$(UID_DOMAIN)
 IRI = {{.Bin.Self}}
 IRI_ARGS = serve
 IRI_LOG = $(LOG)/IriLog
+# The tools (condor_restart -daemon IRI, htcondor-iri test-token) find the
+# server's command socket here.
+IRI_ADDRESS_FILE = $(LOG)/.iri_address
 IRI_BACKEND = AP
 IRI_TOPOLOGY = COLOCATED
 IRI_LISTEN = 127.0.0.1:{{.IRIPort}}
