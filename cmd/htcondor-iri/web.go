@@ -6,11 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -20,6 +18,7 @@ import (
 	"github.com/bbockelm/htcondor-iri/backend/status"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/privdrop"
+	"github.com/bbockelm/htcondor-iri/internal/safefs"
 	"github.com/bbockelm/htcondor-iri/iri"
 	"github.com/bbockelm/htcondor-iri/webui"
 )
@@ -44,19 +43,19 @@ func webSecret(cfg *config.Config) (string, error) {
 
 // prepareWebSessions gives IRI_STATE_DIR, the session file and its lock
 // file, where they exist, to id, so the server keeps saving web sessions
-// after it gives up root.
+// after it gives up root. The directory and files are opened without
+// following symbolic links and changed through their descriptors; a file
+// with more than one link, or owned by another account, is refused.
 func prepareWebSessions(cfg *config.Config, id privdrop.Identity) error {
 	if !cfg.Web.Enable {
 		return nil
 	}
-	file := filepath.Join(cfg.StateDir, webui.SessionFileName)
-	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
-		return fmt.Errorf("web session file: %w", err)
+	o := safefs.Owner{UID: id.UID, GID: id.GID, Chown: true}
+	if err := safefs.EnsureDir(cfg.StateDir, 0o700, o); err != nil {
+		return fmt.Errorf("web session file: IRI_STATE_DIR: %w", err)
 	}
-	for _, p := range []string{cfg.StateDir, file, file + ".lock"} {
-		if err := os.Lchown(p, id.UID, id.GID); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("web session file: %w", err)
-		}
+	if err := safefs.ChownFiles(cfg.StateDir, o, webui.SessionFileName, webui.SessionFileName+".lock"); err != nil {
+		return fmt.Errorf("web session file: %w", err)
 	}
 	return nil
 }

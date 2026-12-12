@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,13 +21,12 @@ import (
 	"github.com/htcondor/golang-htcondor/daemon"
 	"github.com/htcondor/golang-htcondor/logging"
 
-	htcondor "github.com/htcondor/golang-htcondor"
-
 	"github.com/bbockelm/htcondor-iri/auth"
 	"github.com/bbockelm/htcondor-iri/condor"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
 	"github.com/bbockelm/htcondor-iri/internal/privdrop"
+	"github.com/bbockelm/htcondor-iri/internal/safefs"
 	"github.com/bbockelm/htcondor-iri/issuer"
 	"github.com/bbockelm/htcondor-iri/principal"
 	"github.com/bbockelm/htcondor-iri/store/keystore"
@@ -88,7 +88,6 @@ func runServe(args []string, _, stderr io.Writer) int {
 	for _, w := range cfg.Warnings {
 		log.Warn("configuration", "warning", w)
 	}
-	defaultAuditLog(hc)
 	rec := iriaudit.New()
 	ctx := context.Background()
 
@@ -121,20 +120,29 @@ func runServe(args []string, _, stderr io.Writer) int {
 			return 1
 		}
 	}
-	// The daemon package keeps CEDAR sessions across restarts sealed
-	// with the pool signing key, which the server no longer reads once it
-	// has given up root.
-	hc.Set("SEC_PERSIST_SESSIONS", "false")
-	if os.Geteuid() == 0 {
-		// Still root (IRI_DROP_PRIVILEGES = false, or not Linux): the
-		// daemon package would otherwise make the condor account the
-		// effective user.
+	switch {
+	case rp.drop:
+		// The daemon package makes the service account the effective one,
+		// root kept as the saved uid.
+		hc.Set("CONDOR_IDS", fmt.Sprintf("%d.%d", rp.id.UID, rp.id.GID))
+		hc.Set("DROP_PRIVILEGES", "true")
+	case os.Geteuid() == 0:
+		// IRI_DROP_PRIVILEGES = false, or not Linux: stay root.
 		hc.Set("DROP_PRIVILEGES", "false")
 	}
 	d, err := daemon.New(opts)
 	if err != nil {
 		log.Error("daemon setup failed", "error", err)
 		return 1
+	}
+	if rp.drop {
+		// A switch that did not happen as it should is fatal.
+		if err := privdrop.Check(rp.id); err != nil {
+			log.Error("switching to the service account failed", "error", err)
+			return 1
+		}
+		log.Info("running as the service account, with root saved", "user", rp.id.Name, "uid", rp.id.UID, "gid", rp.id.GID)
+		rec.PrivilegesDropped(ctx, rp.id.Name, rp.id.UID, rp.id.GID)
 	}
 	applyLogLevels(d, hc, f.debug)
 	d.OnReconfig(func(c *htcconfig.Config) { applyLogLevels(d, c, f.debug) })
@@ -192,7 +200,10 @@ type rootParts struct {
 	cmdLn  net.Listener // the command socket's own bind, outside condor_master
 	// webSecret is IRI_WEB_CLIENT_SECRET_FILE's content, read as root.
 	webSecret string
-	closeFn   []func()
+	// id is the account the server runs as when drop (started as root).
+	id      privdrop.Identity
+	drop    bool
+	closeFn []func()
 }
 
 func (rp *rootParts) close() {
@@ -201,27 +212,30 @@ func (rp *rootParts) close() {
 	}
 }
 
-// rootPhase does, in order, everything that may need root: prepares the
-// directories of the files the server writes after the drop, sets up the
-// off-host issuer, reads the signing key (into the schedd connection's
-// minter), reads the TLS key pair, binds IRI_LISTEN (which may be a
-// privileged port) and, outside condor_master, the command socket; then it
-// gives up root for good when it applies.
+// rootPhase does, in order, everything that needs root before the server
+// switches to its account: checks the directories of the files it writes
+// as that account, sets up the off-host issuer, reads the signing key
+// (into the schedd connection's minter), reads the web client secret and
+// hands over the web session files, reads the TLS key pair, binds
+// IRI_LISTEN (which may be a privileged port) and, outside condor_master,
+// the command socket. The daemon package then makes the account the
+// effective one, with root saved, as HTCondor's daemons run.
 func rootPhase(ctx context.Context, cfg *config.Config, hc *htcconfig.Config, rec *iriaudit.Recorder, log *slog.Logger) (*rootParts, error) {
 	rp := &rootParts{}
 	id, drop, err := dropTarget(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
+	// The files the server writes as its account are in directories that
+	// account can use.
+	owner := safefs.Process()
 	if drop {
-		if err := prepareFiles(cfg, hc, id); err != nil {
-			return nil, err
-		}
-	} else if cfg.LogFile != "" {
-		// The log falls back to standard error when its directory is
-		// missing.
-		_ = os.MkdirAll(filepath.Dir(cfg.LogFile), 0o755)
+		owner = safefs.Owner{UID: id.UID, GID: id.GID, Chown: true}
 	}
+	if err := prepareFiles(cfg, hc, owner, log); err != nil {
+		return nil, err
+	}
+	rp.id, rp.drop = id, drop
 
 	// Off-host, the SciTokens issuer is how the server acts as a user
 	// toward the schedd, and its metadata and JWKS are served beside the
@@ -286,52 +300,51 @@ func rootPhase(ctx context.Context, cfg *config.Config, hc *htcconfig.Config, re
 		log.Info("gave up CAP_NET_BIND_SERVICE after binding the listeners")
 	}
 
-	if drop {
-		if err := dropPrivileges(id, log); err != nil {
-			rp.close()
-			return nil, fmt.Errorf("cannot give up root: %w", err)
-		}
-		rec.PrivilegesDropped(ctx, id.Name, id.UID, id.GID)
-	} else if os.Geteuid() == 0 {
+	if !drop && os.Geteuid() == 0 {
 		log.Warn("running as root: IRI_DROP_PRIVILEGES is false or this is not Linux")
 	}
 	return rp, nil
 }
 
-// defaultAuditLog sets IRI_AUDIT_LOG, when unset, to $(LOG)/iri/IriAuditLog:
-// in a directory of the server's own, as the journal rotates there. A
-// server that is not root creates the directory if it can.
-func defaultAuditLog(hc *htcconfig.Config) {
-	if _, set := hc.Get(Subsys + "_AUDIT_LOG"); set {
-		return
+// addressFile is IRI_ADDRESS_FILE, by default $(LOG)/.iri_address; ""
+// without LOG.
+func addressFile(p interface{ Get(string) (string, bool) }) string {
+	if v, ok := p.Get(Subsys + "_ADDRESS_FILE"); ok && strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v)
 	}
-	logDir, ok := hc.Get("LOG")
-	if !ok || logDir == "" {
-		return
+	if logDir, ok := p.Get("LOG"); ok && strings.TrimSpace(logDir) != "" {
+		return filepath.Join(strings.TrimSpace(logDir), ".iri_address")
 	}
-	dir := filepath.Join(logDir, "iri")
-	hc.Set(Subsys+"_AUDIT_LOG", filepath.Join(dir, "IriAuditLog"))
-	if os.Geteuid() != 0 {
-		_ = os.MkdirAll(dir, 0o755)
-	}
+	return ""
 }
 
-// prepareFiles makes the directories of IRI_LOG and IRI_AUDIT_LOG, and the
-// address file, usable by id, the account the server becomes.
-func prepareFiles(cfg *config.Config, hc *htcconfig.Config, id privdrop.Identity) error {
+// prepareFiles makes the directories of IRI_LOG, IRI_AUDIT_LOG and
+// IRI_ADDRESS_FILE usable by o, the account the server runs as, or
+// refuses them: a directory set in the configuration that o cannot use
+// stops the server; the audit journal's and address file's by default
+// only lose them, with a warning.
+func prepareFiles(cfg *config.Config, hc *htcconfig.Config, o safefs.Owner, log *slog.Logger) error {
 	if cfg.LogFile != "" {
-		if err := prepareDir("IRI_LOG", filepath.Dir(cfg.LogFile), id); err != nil {
+		if err := prepareDir("IRI_LOG", filepath.Dir(cfg.LogFile), o); err != nil {
 			return err
 		}
+	}
+	optional := func(knob, path string) error {
+		err := prepareDir(knob, filepath.Dir(path), o)
+		if _, set := hc.Get(knob); err == nil || set {
+			return err
+		}
+		log.Warn("the default file's directory is not usable", "knob", knob, "error", err)
+		return nil
 	}
 	if ao, err := audit.OptionsFromConfig(hc, Subsys); err == nil && ao.Path != "" {
-		if err := prepareDir("IRI_AUDIT_LOG", filepath.Dir(ao.Path), id); err != nil {
+		if err := optional(Subsys+"_AUDIT_LOG", ao.Path); err != nil {
 			return err
 		}
 	}
-	if p := htcondor.AddressFilePath(hc, Subsys); p != "" {
-		if err := prepareFile(p, id); err != nil {
-			return fmt.Errorf("IRI_ADDRESS_FILE: %w", err)
+	if p := addressFile(hc); p != "" {
+		if err := optional(Subsys+"_ADDRESS_FILE", p); err != nil {
+			return err
 		}
 	}
 	return nil

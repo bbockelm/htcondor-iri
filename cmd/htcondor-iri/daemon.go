@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -17,7 +16,6 @@ import (
 	"github.com/PelicanPlatform/classad/classad"
 	cedarcmd "github.com/htcondor/cedar/commands"
 	cedarserver "github.com/htcondor/cedar/server"
-	htcondor "github.com/htcondor/golang-htcondor"
 	htcconfig "github.com/htcondor/golang-htcondor/config"
 	"github.com/htcondor/golang-htcondor/daemon"
 	"github.com/htcondor/golang-htcondor/logging"
@@ -30,6 +28,7 @@ import (
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/daemoncmd"
 	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
+	"github.com/bbockelm/htcondor-iri/internal/safefs"
 	"github.com/bbockelm/htcondor-iri/iri"
 	"github.com/bbockelm/htcondor-iri/principal"
 	"github.com/bbockelm/htcondor-iri/webui"
@@ -97,8 +96,8 @@ func runDaemon(ctx context.Context, d *daemon.Daemon, cfg *config.Config, rp *ro
 	if err != nil {
 		return err
 	}
-	addrFile := writeAddressFile(d, log)
-	defer removeAddressFile(addrFile)
+	addrFile, sinful := writeAddressFile(d, log)
+	defer removeAddressFile(addrFile, sinful)
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -504,42 +503,36 @@ func init() {
 }
 
 // writeAddressFile writes the command address to IRI_ADDRESS_FILE
-// (default $(LOG)/.iri_address), where the server's own commands find it.
-func writeAddressFile(d *daemon.Daemon, log *slog.Logger) string {
-	path := htcondor.AddressFilePath(d.Config(), Subsys)
+// (default $(LOG)/iri/.iri_address), where HTCondor's tools and the
+// server's own commands find it: a new file renamed into place, in a
+// directory the server owns.
+func writeAddressFile(d *daemon.Daemon, log *slog.Logger) (path, sinful string) {
+	path = addressFile(d.Config())
 	addr := d.AdvertisedAddress()
 	if path == "" || addr == "" {
-		return ""
+		return "", ""
 	}
 	if !strings.HasPrefix(addr, "<") {
 		addr = "<" + addr + ">"
 	}
 	body := addr + "\n" + daemon.CondorVersion() + "\n" + daemon.CondorPlatform() + "\n"
-	tmp := path + ".new"
-	if err := os.WriteFile(tmp, []byte(body), 0o644); err == nil {
-		if err := os.Rename(tmp, path); err == nil {
-			return path
-		}
-		_ = os.Remove(tmp)
+	if err := safefs.WriteFile(path, []byte(body), 0o644, safefs.Process()); err != nil {
+		log.Warn("cannot write the address file; HTCondor's tools and the incident, event and issuer commands will not find the server", "path", path, "error", err)
+		return "", ""
 	}
-	// The directory may not be writable by the server: write the file
-	// prepared for it in place.
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-		log.Warn("cannot write the address file; the incident, event and issuer commands will not reach the server", "path", path, "error", err)
-		return ""
-	}
-	return path
+	return path, addr
 }
 
-// removeAddressFile empties the address file, or removes it where the
-// server may.
-func removeAddressFile(path string) {
+// removeAddressFile removes the address file if it still names sinful:
+// one another server has written since stays.
+func removeAddressFile(path, sinful string) {
 	if path == "" {
 		return
 	}
-	if err := os.Remove(path); err != nil {
-		_ = os.Truncate(path, 0)
-	}
+	_ = safefs.RemoveIf(path, func(head []byte) bool {
+		first, _, _ := strings.Cut(string(head), "\n")
+		return strings.TrimSpace(first) == sinful
+	})
 }
 
 // probeSchedd returns a function that probes the schedd and keeps the

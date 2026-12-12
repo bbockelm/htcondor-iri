@@ -80,7 +80,8 @@ func TestExampleConfig(t *testing.T) {
 	if c.IdempotencyHistoryWindow != 24*time.Hour {
 		t.Errorf("window = %v", c.IdempotencyHistoryWindow)
 	}
-	if c.StateDir != "/var/lib/htcondor-iri" {
+	// Co-located with SPOOL, the state directory is in it.
+	if c.StateDir != "/spool/iri" {
 		t.Errorf("state dir = %s", c.StateDir)
 	}
 	// The ids `config check` prints for the example; they must never change.
@@ -122,7 +123,7 @@ func TestDefaults(t *testing.T) {
 	if len(c.Warnings) != 2 {
 		t.Errorf("warnings = %q, want the empty compute and auth warnings", c.Warnings)
 	}
-	if c.ServiceUser != "htcondor-iri" || c.StatusStore != StatusStoreHTCondorDB || c.AccountCoresPerNode != 0 ||
+	if c.ServiceUser != "condor" || c.StatusStore != StatusStoreHTCondorDB || c.AccountCoresPerNode != 0 ||
 		c.AccountDefaultAllocation != 0 || c.AccountAllocations != nil || c.AccountHistoryLimit != 100000 || c.PelicanFederation != "" {
 		t.Errorf("status/account defaults: %+v", c)
 	}
@@ -145,7 +146,7 @@ func TestLogFile(t *testing.T) {
 		p    params
 		want string
 	}{
-		{"co-located", with(minimal(), "LOG", "/var/log/condor"), "/var/log/condor/iri/IriLog"},
+		{"co-located", with(minimal(), "LOG", "/var/log/condor"), "/var/log/condor/IriLog"},
 		{"co-located, set to nothing", with(minimal(), "LOG", "/var/log/condor", "IRI_LOG", ""), ""},
 		{"off-host", with(minimal(), "LOG", "/var/log/condor", "IRI_TOPOLOGY", "REMOTE", "IRI_SCHEDD_NAME", "ap.example.org",
 			"IRI_PUBLIC_URL", "https://iri.example.org"), ""},

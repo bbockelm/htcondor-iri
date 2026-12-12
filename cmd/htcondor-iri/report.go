@@ -27,7 +27,7 @@ var reportEvent = func(cfg *config.Config, e daemoncmd.Event) error {
 	if !ok || hc == nil {
 		return errors.New("no HTCondor configuration")
 	}
-	path := htcondor.AddressFilePath(hc, Subsys)
+	path := addressFile(hc)
 	if path == "" {
 		return errors.New("neither IRI_ADDRESS_FILE nor LOG is set")
 	}

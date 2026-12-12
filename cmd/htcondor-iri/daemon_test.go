@@ -124,8 +124,8 @@ func TestServeStandalone(t *testing.T) {
 		<-exited
 	})
 
-	// IRI_LOG is unset: co-located, it defaults to $(LOG)/iri/IriLog.
-	logFile := filepath.Join(logDir, "iri", "IriLog")
+	// IRI_LOG is unset: co-located, it defaults to $(LOG)/IriLog.
+	logFile := filepath.Join(logDir, "IriLog")
 	addrFile := filepath.Join(logDir, ".iri_address")
 	var addr string
 	waitFor(t, exited, &stderr, "the address file and the HTTP listener", func() bool {
@@ -176,7 +176,7 @@ func TestServeStandalone(t *testing.T) {
 		t.Errorf("address file left behind: %q", b)
 	}
 
-	journal := filepath.Join(logDir, "iri", "IriAuditLog")
+	journal := filepath.Join(logDir, "IriAuditLog")
 	if rep := audit.Verify(journal); !rep.OK() || rep.Records == 0 {
 		t.Errorf("audit journal: %d records, breaks %v", rep.Records, rep.Breaks)
 	}

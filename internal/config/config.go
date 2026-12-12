@@ -203,12 +203,15 @@ type Config struct {
 	// Allocations configures allocation tracking and enforcement.
 	Allocations Allocations
 
-	// ServiceUser (IRI_SERVICE_USER) is the server's own local account,
-	// the identity it uses toward htcondordb and that owns the iri_*
-	// tables. Default htcondor-iri.
+	// ServiceUser (IRI_SERVICE_USER) is the server's own local account:
+	// the effective account of a server started as root, which keeps root
+	// only as its saved id, as HTCondor's daemons do; and the identity it
+	// uses toward htcondordb, which owns the iri_* tables. Default condor
+	// co-located, htcondor-iri off-host.
 	ServiceUser string
 	// DropPrivileges (IRI_DROP_PRIVILEGES, default true): a server started
-	// as root on Linux reads what needs root, then runs as ServiceUser.
+	// as root runs as ServiceUser, raising itself to root only to read
+	// root's files. false keeps root.
 	DropPrivileges bool
 	// StatusStore (IRI_STATUS_STORE) keeps incidents and events: htcondordb
 	// (the default) or memory (lost on restart; for development).
@@ -222,12 +225,14 @@ type Config struct {
 
 	IdempotencyHistoryWindow time.Duration // IRI_IDEMPOTENCY_HISTORY_WINDOW (seconds), default 1 day
 
-	StateDir string // IRI_STATE_DIR, default /var/lib/htcondor-iri
+	// StateDir (IRI_STATE_DIR) holds the off-host issuer's keystore and the
+	// web interface's sessions. Default $(SPOOL)/iri co-located,
+	// /var/lib/htcondor-iri off-host.
+	StateDir string
 
 	// LogFile (IRI_LOG) is the file serve appends its log to. Co-located,
 	// where condor_master starts the server with standard error on
-	// /dev/null, it defaults to $(LOG)/iri/IriLog, in a directory the
-	// server's account owns (the log rotates there); off-host, to nothing.
+	// /dev/null, it defaults to $(LOG)/IriLog; off-host, to nothing.
 	// Empty: standard error.
 	LogFile string
 
@@ -480,7 +485,11 @@ func FromParams(p Params) (*Config, error) {
 		c.Warnings = append(c.Warnings, "IRI_ACCOUNT_ALLOCATIONS is imported into the iri_allocations table at start, for projects that never had an imported allocation, and is not read after that: manage allocations with `htcondor-iri allocation` and remove the knob")
 	}
 
-	c.ServiceUser = r.str("IRI_SERVICE_USER", "htcondor-iri")
+	serviceUser := "htcondor-iri"
+	if c.Topology == TopologyColocated {
+		serviceUser = "condor"
+	}
+	c.ServiceUser = r.str("IRI_SERVICE_USER", serviceUser)
 	c.DropPrivileges = r.boolean("IRI_DROP_PRIVILEGES", true)
 	c.TestTokens = r.boolean("IRI_TEST_TOKENS", false)
 	c.TestTokensLocalOnly = r.boolean("IRI_TEST_TOKENS_LOCAL_ONLY", true)
@@ -505,7 +514,11 @@ func FromParams(p Params) (*Config, error) {
 		c.IdempotencyHistoryWindow = time.Duration(secs) * time.Second
 	}
 
-	c.StateDir = r.str("IRI_STATE_DIR", "/var/lib/htcondor-iri")
+	stateDir := "/var/lib/htcondor-iri"
+	if spool, _ := r.raw("SPOOL"); c.Topology == TopologyColocated && spool != "" {
+		stateDir = filepath.Join(spool, "iri")
+	}
+	c.StateDir = r.str("IRI_STATE_DIR", stateDir)
 	if !filepath.IsAbs(c.StateDir) {
 		r.errf("IRI_STATE_DIR", "%q is not an absolute path", c.StateDir)
 	}
@@ -536,7 +549,7 @@ func (r *reader) logFile(t Topology) string {
 		return v
 	}
 	if log, _ := r.raw("LOG"); t == TopologyColocated && log != "" {
-		return filepath.Join(log, "iri", "IriLog")
+		return filepath.Join(log, "IriLog")
 	}
 	return ""
 }
