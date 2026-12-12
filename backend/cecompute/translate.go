@@ -11,10 +11,7 @@
 package cecompute
 
 import (
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -23,17 +20,25 @@ import (
 	"strings"
 
 	"github.com/bbockelm/htcondor-iri/api"
+	"github.com/bbockelm/htcondor-iri/backend/jobspec"
 	"github.com/bbockelm/htcondor-iri/iri"
 )
 
-// Job attributes htcondor-iri sets on every job it submits. The names and
-// encodings are the AP backend's, so one reader serves both modes.
+// Job attributes htcondor-iri sets on every job it submits, shared with
+// the AP backend so one reader serves both modes.
 const (
-	AttrIriJob         = "IriJob"         // true
-	AttrIriJobSpec     = "IriJobSpec"     // the JobSpec as JSON, base64
-	AttrIriRequestHash = "IriRequestHash" // RequestHash of the submit
-	AttrIriResource    = "IriResource"    // the compute resource id
-	AttrIriNotes       = "IriNotes"       // fields accepted but ignored, "; "-separated
+	AttrIriJob         = jobspec.AttrIriJob
+	AttrIriJobSpec     = jobspec.AttrIriJobSpec
+	AttrIriRequestHash = jobspec.AttrIriRequestHash
+	AttrIriResource    = jobspec.AttrIriResource
+	AttrIriNotes       = jobspec.AttrIriNotes
+)
+
+// RequestHash, EncodeSpec and DecodeSpec are the AP backend's.
+var (
+	RequestHash = jobspec.RequestHash
+	EncodeSpec  = jobspec.EncodeSpec
+	DecodeSpec  = jobspec.DecodeSpec
 )
 
 // ScriptEnv is the environment variable carrying the job's script.
@@ -107,42 +112,7 @@ type Translation struct {
 	Hash string
 }
 
-// RequestHash is the SHA-256 of a submit or update request: the resource
-// and the canonical JSON of the spec.
-func RequestHash(resourceID string, spec api.JobSpec) string {
-	b, err := json.Marshal(spec)
-	if err != nil {
-		// api.JobSpec holds only JSON-native values.
-		panic(fmt.Sprintf("cecompute: marshal JobSpec: %v", err))
-	}
-	h := sha256.New()
-	h.Write([]byte(resourceID))
-	h.Write([]byte{0})
-	h.Write(b)
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-// EncodeSpec is the value of IriJobSpec for spec.
-func EncodeSpec(spec api.JobSpec) string {
-	b, _ := json.Marshal(spec)
-	return base64.StdEncoding.EncodeToString(b)
-}
-
-// DecodeSpec reads an IriJobSpec value.
-func DecodeSpec(v string) (*api.JobSpec, error) {
-	b, err := base64.StdEncoding.DecodeString(v)
-	if err != nil {
-		return nil, err
-	}
-	var spec api.JobSpec
-	if err := json.Unmarshal(b, &spec); err != nil {
-		return nil, err
-	}
-	return &spec, nil
-}
-
 var (
-	envNameRE  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	accountRE  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$`)
 	launcherRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.+-]*$`)
 	jobNameRE  = regexp.MustCompile(`^[^\x00-\x1f\x7f]{1,256}$`)
@@ -234,7 +204,7 @@ func Translate(spec api.JobSpec, o TranslateOptions) (*Translation, error) {
 	env := map[string]string{}
 	if spec.Environment != nil {
 		for k, v := range *spec.Environment {
-			if !envNameRE.MatchString(k) {
+			if !jobspec.ValidEnvName(k) {
 				return nil, iri.Unprocessable("environment", fmt.Sprintf("%q is not a valid environment variable name", k))
 			}
 			if k == ScriptEnv {

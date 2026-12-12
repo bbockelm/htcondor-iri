@@ -15,8 +15,10 @@ import (
 	"time"
 
 	"github.com/bbockelm/htcondor-iri/auth"
+	"github.com/bbockelm/htcondor-iri/condor"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/iri"
+	"github.com/bbockelm/htcondor-iri/issuer"
 	"github.com/bbockelm/htcondor-iri/principal"
 )
 
@@ -59,14 +61,40 @@ func runServe(args []string, _, stderr io.Writer) int {
 		log.Error("authentication setup failed", "error", err)
 		return 1
 	}
+	// Off-host, the SciTokens issuer is how the server acts as a user
+	// toward the schedd, and its metadata and JWKS are served beside the
+	// API for the schedd host to fetch. It exists before the schedd
+	// connection, which presents its tokens.
+	var iss *issuer.Issuer
+	var remote condor.Credentials
+	if cfg.Topology == config.TopologyRemote {
+		var closeIssuer func()
+		iss, closeIssuer, err = remoteIssuer(context.Background(), cfg, log)
+		if err != nil {
+			log.Error("SciTokens issuer setup failed", "error", err)
+			return 1
+		}
+		defer closeIssuer()
+		remote = iss
+	}
 
-	conn := newConditionalConn(cfg)
+	conn := newConditionalConn(cfg, remote)
 	if conn.err != nil {
 		log.Warn("no schedd connection", "error", conn.err)
 	}
 	account, err := buildAccount(cfg, conn, log)
 	if err != nil {
 		log.Error("account setup failed", "error", err)
+		return 1
+	}
+	compute, err := buildCompute(cfg, conn, log)
+	if err != nil {
+		log.Error("compute setup failed", "error", err)
+		return 1
+	}
+	tasks, err := buildTasks(cfg, conn, log)
+	if err != nil {
+		log.Error("filesystem task setup failed", "error", err)
 		return 1
 	}
 
@@ -77,46 +105,17 @@ func runServe(args []string, _, stderr io.Writer) int {
 		Status:         buildStatus(cfg, conn, log),
 		Account:        account,
 		Storage:        buildStorage(cfg),
+		Compute:        compute,
+		Tasks:          tasks,
 		Logger:         log,
 	}
-
-	if cfg.Backend == config.BackendCE {
-		comp, err := buildCECompute(cfg, conn, log)
-		if err != nil {
-			log.Error("CE compute backend", "error", err)
-			return 1
-		}
-		deps.Compute = comp
-	}
-
 	handler := iri.New(deps)
-	if cfg.Topology == config.TopologyRemote {
-		// Off-host: the SciTokens issuer is how the server acts as a
-		// user toward the schedd, and its metadata and JWKS are served
-		// beside the API for the schedd host to fetch.
-		iss, closeIssuer, err := remoteIssuer(context.Background(), cfg, log)
-		if err != nil {
-			log.Error("SciTokens issuer setup failed", "error", err)
-			return 1
-		}
-		defer closeIssuer()
+	if iss != nil {
 		handler = iss.Mount(handler)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	// condor_master sends SIGHUP to the daemons it starts on every
-	// condor_reconfig, and its default action would end the server. It
-	// is caught rather than ignored: an ignored signal stays ignored in
-	// the commands the server runs.
-	hup := make(chan os.Signal, 1)
-	signal.Notify(hup, syscall.SIGHUP)
-	defer signal.Stop(hup)
-	go func() {
-		for range hup {
-			log.Info("SIGHUP received (condor_reconfig); the configuration is read at start only")
-		}
-	}()
 	if err := serve(ctx, cfg, handler, log); err != nil {
 		log.Error("server failed", "error", err)
 		return 1

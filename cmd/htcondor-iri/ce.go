@@ -36,16 +36,18 @@ func buildCECompute(cfg *config.Config, conn *conditionalConn, log *slog.Logger)
 	}
 	log.Info("CE compute backend", "resources", len(res), "exclusive", cfg.CE.Exclusive, "multinode", cfg.CE.MultiNode)
 	c, err := cecompute.New(cecompute.Options{
-		Resources:     res,
-		Roots:         roots,
-		UIDDomain:     uidDomain,
-		Exclusive:     cfg.CE.Exclusive,
-		MultiNode:     cfg.CE.MultiNode,
-		Schedd:        cecompute.ConnSchedd{Conn: conn.c},
-		Mirror:        cecompute.ConnMirror{Conn: conn.c},
-		Routes:        &cecompute.ExecRouteChecker{Command: cfg.CE.RouterInfo},
-		HistoryWindow: cfg.IdempotencyHistoryWindow,
-		Logger:        log,
+		Resources:        res,
+		Roots:            roots,
+		UIDDomain:        uidDomain,
+		Exclusive:        cfg.CE.Exclusive,
+		MultiNode:        cfg.CE.MultiNode,
+		CustomAttributes: cfg.Jobs.CustomAttributes,
+		RecentWindow:     cfg.Jobs.RecentWindow,
+		Schedd:           cecompute.ConnSchedd{Conn: conn.c},
+		Mirror:           cecompute.ConnMirror{Conn: conn.c},
+		Routes:           &cecompute.ExecRouteChecker{Command: cfg.CE.RouterInfo},
+		HistoryWindow:    cfg.IdempotencyHistoryWindow,
+		Logger:           log,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("CE compute: %w", err)
