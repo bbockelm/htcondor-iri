@@ -25,6 +25,7 @@ import (
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/daemoncmd"
 	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
+	"github.com/bbockelm/htcondor-iri/internal/metrics"
 	"github.com/bbockelm/htcondor-iri/store"
 )
 
@@ -92,8 +93,17 @@ func reconcilerOptions(cfg *config.Config, st *allocation.Store, m allocation.Mi
 // startReconciler registers the allocation reconciler as background
 // work: it imports IRI_ACCOUNT_ALLOCATIONS (retrying each interval until
 // that succeeds), then passes every IRI_ALLOCATION_RECONCILE_INTERVAL.
-func startReconciler(cfg *config.Config, conn *condor.Conn, st *allocation.Store, mirror allocation.Mirror, hlog allocation.HistoryLog, log *slog.Logger) error {
+func startReconciler(cfg *config.Config, conn *condor.Conn, st *allocation.Store, mirror allocation.Mirror, hlog allocation.HistoryLog, m *metrics.Metrics, log *slog.Logger) error {
 	o := reconcilerOptions(cfg, st, mirror, hlog, log)
+	if m != nil {
+		o.Observe = func(res allocation.PassResult, err error, took time.Duration) {
+			var lag time.Duration
+			if res.Behind && res.Checkpoint.LastHistoryTime > 0 {
+				lag = time.Since(time.Unix(res.Checkpoint.LastHistoryTime, 0))
+			}
+			m.ReconcilePass(took, res.HistoryRead, res.Charged, lag, err)
+		}
+	}
 	if cfg.Allocations.HoldIdleJobs {
 		o.Enforcer = &allocation.HoldEnforcer{Store: st, Mirror: mirror, Holder: condorHolder{conn}, Policy: cfg.Policy(), Logger: log}
 	}

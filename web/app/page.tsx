@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 
 import { StateBadge, shortID } from '@/components/ActivityTable';
+import { Dashboard } from '@/components/Dashboard';
 import { PageHead, Panel } from '@/components/ui';
 import { fmtShort, fmtTime, loginHref, useJSON, useSession, type Info, type Row } from '@/lib/api';
 import { fmtUnits, unitName, useAccounts, type Allocation } from '@/lib/account';
@@ -177,19 +178,23 @@ function Allocations({ enabled }: { enabled: boolean }) {
 function YourJobs({ enabled }: { enabled: boolean }) {
   const { list, rows, live } = useLiveActivity('/web/api/activity', enabled);
   const jobs = rows.filter((r) => r.kind === 'job');
-  const count = (f: (r: Row) => boolean) => jobs.filter(f).length;
-  const day = Date.now() / 1000 - 86400;
-  const tiles = [
-    { id: 'running', label: 'Running', n: count((r) => r.in_queue && r.state === 'active') },
-    { id: 'waiting', label: 'Waiting', n: count((r) => r.in_queue && (r.state === 'queued' || r.state === 'new')) },
-    { id: 'held', label: 'Held', n: count((r) => r.in_queue && r.state === 'held') },
-    { id: 'done', label: 'Done today', n: count((r) => !r.in_queue && r.state === 'completed' && (r.finished ?? 0) >= day) },
-    { id: 'failed', label: 'Failed today', n: count((r) => !r.in_queue && r.state === 'failed' && (r.finished ?? 0) >= day) },
-  ];
+  const queue = jobs.filter((r) => r.in_queue).slice(0, 5);
   const recent = jobs
     .filter((r) => !r.in_queue)
     .sort((a, b) => (b.finished ?? 0) - (a.finished ?? 0))
     .slice(0, 6);
+  const item = (r: Row, t?: number) => (
+    <li key={r.id}>
+      <Link href={`/activity/job/${encodeURIComponent(r.id)}`} className="mono">
+        {shortID(r)}
+      </Link>
+      <span className="what">{r.name || <span className="muted">(no name)</span>}</span>
+      <StateBadge state={r.state} />
+      <span className="muted small-text nowrap" title={fmtTime(t)}>
+        {r.leaving ? 'just now' : fmtShort(t)}
+      </span>
+    </li>
+  );
   return (
     <Panel
       title="Your jobs"
@@ -204,14 +209,17 @@ function YourJobs({ enabled }: { enabled: boolean }) {
         <p className="empty">Your activity cannot be read: {list.error.message}</p>
       ) : (
         <>
-          <div className="stats">
-            {tiles.map((t) => (
-              <Link key={t.id} href="/activity" className="stat" data-stat={t.id}>
-                <div className="label">{t.label}</div>
-                <div className="value">{list.state === 'ok' ? t.n : '…'}</div>
-              </Link>
-            ))}
+          <div className="section-head first">
+            <h2>In the queue</h2>
+            <span className="count">{list.state === 'ok' ? jobs.filter((r) => r.in_queue).length : ''}</span>
           </div>
+          {list.state === 'ok' && queue.length === 0 ? (
+            <p className="empty">No jobs in the queue.</p>
+          ) : (
+            <ul className="recent" id="home-queue">
+              {queue.map((r) => item(r, r.submitted))}
+            </ul>
+          )}
           <div className="section-head">
             <h2>Recently finished</h2>
             <Link href="/activity" className="small-text">
@@ -222,18 +230,7 @@ function YourJobs({ enabled }: { enabled: boolean }) {
             <p className="empty">No jobs finished in the last {list.data.window_days} days.</p>
           ) : (
             <ul className="recent" id="home-recent">
-              {recent.map((r) => (
-                <li key={r.id}>
-                  <Link href={`/activity/job/${encodeURIComponent(r.id)}`} className="mono">
-                    {shortID(r)}
-                  </Link>
-                  <span className="what">{r.name || <span className="muted">(no name)</span>}</span>
-                  <StateBadge state={r.state} />
-                  <span className="muted small-text nowrap" title={fmtTime(r.finished)}>
-                    {r.leaving ? 'just now' : fmtShort(r.finished)}
-                  </span>
-                </li>
-              ))}
+              {recent.map((r) => item(r, r.finished))}
             </ul>
           )}
         </>
@@ -287,6 +284,9 @@ export default function Home() {
               Your activity
             </Link>
           </div>
+          <Panel title="At a glance" id="home-metrics">
+            <Dashboard />
+          </Panel>
           <div className="grid cols-2 home-top">
             <YourJobs enabled />
             <div>
@@ -294,8 +294,6 @@ export default function Home() {
               <Allocations enabled />
             </div>
           </div>
-          {/* The server's own usage numbers: what is running for you now and what ran recently. */}
-          <section id="home-metrics" />
           {about}
         </>
       ) : (

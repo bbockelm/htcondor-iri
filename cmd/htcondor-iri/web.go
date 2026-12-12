@@ -63,7 +63,7 @@ func prepareWebSessions(cfg *config.Config, id privdrop.Identity) error {
 
 // buildWeb returns the web interface, or nil when IRI_WEB_ENABLE is off.
 // secret is the client secret webSecret read at start.
-func buildWeb(cfg *config.Config, chain *auth.Chain, conn *conditionalConn, st iri.Status, secret string, log *slog.Logger) (*webui.Server, error) {
+func buildWeb(cfg *config.Config, chain *auth.Chain, conn *conditionalConn, st iri.Status, secret string, hours webui.Hours, log *slog.Logger) (*webui.Server, error) {
 	if !cfg.Web.Enable {
 		return nil, nil
 	}
@@ -99,6 +99,11 @@ func buildWeb(cfg *config.Config, chain *auth.Chain, conn *conditionalConn, st i
 	}
 	o.Status = st
 	o.Logger = log
+	o.Metrics = conn.m
+	if hours != nil {
+		o.Hours = hours
+	}
+	o.CoresPerNode = cfg.AccountCoresPerNode
 	if err := checkLoginEndpoints(o.Login, log); err != nil {
 		return nil, err
 	}

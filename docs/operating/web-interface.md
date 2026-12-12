@@ -66,6 +66,10 @@ The activity pages read the jobs and their history from [htcondordb](htcondordb.
 
 The admin views show a failed task's result and leave out the results of other tasks, which hold users' file contents and listings.
 
+## Dashboards
+
+The home page shows a logged-in user what is running for them now and what finished for them in the last day and week; the admin page shows the same for the whole site, with request and error rates. [Monitoring](monitoring.md#dashboards) lists the numbers and where they come from.
+
 ## Live updates
 
 The activity, job and admin pages follow changes through a stream fed by htcondordb's watch of the `jobs` and `history` tables: one watch per table for the server, whatever the number of browsers. The two watches are long-lived streams, not calls: they take no slot of the htcondordb rate limits' lanes. A browser keeps at most 4 streams per account; the pages also read everything again every 3 minutes, and when a hidden tab is shown again. Without htcondordb the pages read again on those occasions only.

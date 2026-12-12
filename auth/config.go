@@ -127,6 +127,18 @@ type Chain struct {
 	log        *slog.Logger
 }
 
+// ProviderError is a provider's refusal of a token: the chain's error
+// holds one for each provider the token was offered to.
+type ProviderError struct {
+	// Provider is the IRI_AUTH_PROVIDERS entry.
+	Provider string
+	Err      error
+}
+
+func (e *ProviderError) Error() string { return e.Provider + ": " + e.Err.Error() }
+
+func (e *ProviderError) Unwrap() error { return e.Err }
+
 // ErrUnknownIssuer: no configured provider is for the token's issuer.
 var ErrUnknownIssuer = errors.New("auth: no provider is configured for the token's issuer")
 
@@ -192,7 +204,7 @@ func (c *Chain) Authenticate(ctx context.Context, bearer string) (principal.Prin
 		if err == nil {
 			return pr, nil
 		}
-		errs = append(errs, fmt.Errorf("%s: %w", p.name, err))
+		errs = append(errs, &ProviderError{Provider: p.name, Err: err})
 	}
 	if len(errs) == 0 {
 		return principal.Principal{}, fmt.Errorf("%w: %q", ErrUnknownIssuer, iss)

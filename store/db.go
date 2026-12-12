@@ -57,6 +57,29 @@ func (m Mirror) Query(ctx context.Context, table, constraint string, limit int) 
 	return nil, err
 }
 
+// QueryKeys returns the keys of table's ads matching constraint. A table
+// that does not exist yet has none.
+func (m Mirror) QueryKeys(ctx context.Context, table, constraint string) ([]string, error) {
+	done, err := m.Gate.Enter(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	dbc, release, _, err := m.Locator.Client(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	keys, err := dbc.QueryKeysTable(ctx, table, constraint)
+	if err == nil {
+		return keys, nil
+	}
+	if names, lerr := dbc.Tables(ctx); lerr == nil && !slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, table) }) {
+		return nil, nil
+	}
+	return nil, err
+}
+
 // Put implements DB. Each ad replaces the stored ad under its key: the old
 // ad is destroyed and the new one created in the same transaction.
 func (m Mirror) Put(ctx context.Context, table string, ads map[string]string) error {
@@ -253,6 +276,30 @@ func (m *Memory) Query(_ context.Context, table, constraint string, limit int) (
 		out = append(out, text)
 		if limit > 0 && len(out) >= limit {
 			break
+		}
+	}
+	return out, nil
+}
+
+// QueryKeys implements Mirror.QueryKeys in memory.
+func (m *Memory) QueryKeys(_ context.Context, table, constraint string) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.Fail != nil {
+		return nil, m.Fail
+	}
+	expr, err := classad.ParseExpr(constraint)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, key := range slices.Sorted(maps.Keys(m.tables[table])) {
+		ad, err := parseAd(m.tables[table][key])
+		if err != nil {
+			return nil, err
+		}
+		if b, err := expr.Eval(ad).BoolValue(); err == nil && b {
+			out = append(out, key)
 		}
 	}
 	return out, nil

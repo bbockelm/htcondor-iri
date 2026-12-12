@@ -199,6 +199,7 @@ HTCONDORDB_TABLE_IRI_ALLOCATIONS_OWNER = condor@$(UID_DOMAIN)
 HTCONDORDB_TABLE_IRI_ALLOCATION_CHANGES_OWNER = condor@$(UID_DOMAIN)
 HTCONDORDB_TABLE_IRI_USAGE_LEDGER_OWNER = condor@$(UID_DOMAIN)
 HTCONDORDB_TABLE_IRI_USAGE_RUNNING_OWNER = condor@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_METRICS_OWNER = condor@$(UID_DOMAIN)
 
 # --- htcondor-iri, co-located; the demo's front end serves
 # {{.PublicURL}} and passes everything but /idp to it ---

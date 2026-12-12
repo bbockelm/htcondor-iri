@@ -26,6 +26,7 @@ import (
 	"github.com/bbockelm/htcondor-iri/condor"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
+	"github.com/bbockelm/htcondor-iri/internal/metrics"
 	"github.com/bbockelm/htcondor-iri/internal/privdrop"
 	"github.com/bbockelm/htcondor-iri/internal/safefs"
 	"github.com/bbockelm/htcondor-iri/issuer"
@@ -92,9 +93,11 @@ func runServe(args []string, _, stderr io.Writer) int {
 	}
 	rec := iriaudit.New()
 	ctx := context.Background()
+	m := metrics.New(metrics.BuildInfo{Version: version, Backend: string(cfg.Backend), Topology: string(cfg.Topology)})
+	m.SetResources(resourceIDs(cfg))
 
 	// As root: everything that needs it, then give it up for good.
-	rp, err := rootPhase(ctx, cfg, hc, rec, log)
+	rp, err := rootPhase(ctx, cfg, hc, rec, m, log)
 	if err != nil {
 		log.Error("startup failed", "error", err)
 		return 1
@@ -216,6 +219,11 @@ type rootParts struct {
 	cmdLn  net.Listener // the command socket's own bind, outside condor_master
 	// webSecret is IRI_WEB_CLIENT_SECRET_FILE's content, read as root.
 	webSecret string
+	// m is the server's metrics; metricsToken is IRI_METRICS_TOKEN_FILE's
+	// content, read as root; metricsLn is IRI_METRICS_LISTEN's listener.
+	m            *metrics.Metrics
+	metricsToken string
+	metricsLn    net.Listener
 	// id is the account the server runs as when drop (started as root).
 	id      privdrop.Identity
 	drop    bool
@@ -236,8 +244,8 @@ func (rp *rootParts) close() {
 // IRI_LISTEN (which may be a privileged port) and, outside condor_master,
 // the command socket. The daemon package then makes the account the
 // effective one, with root saved, as HTCondor's daemons run.
-func rootPhase(ctx context.Context, cfg *config.Config, hc *htcconfig.Config, rec *iriaudit.Recorder, log *slog.Logger) (*rootParts, error) {
-	rp := &rootParts{}
+func rootPhase(ctx context.Context, cfg *config.Config, hc *htcconfig.Config, rec *iriaudit.Recorder, m *metrics.Metrics, log *slog.Logger) (*rootParts, error) {
+	rp := &rootParts{m: m}
 	id, drop, err := dropTarget(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -274,7 +282,7 @@ func rootPhase(ctx context.Context, cfg *config.Config, hc *htcconfig.Config, re
 		rp.iss = iss
 		remote = rec.Credentials(iss, iss.URL())
 	}
-	rp.conn = newConditionalConn(cfg, remote)
+	rp.conn = newConditionalConnWith(cfg, remote, m)
 	if rp.conn.err != nil {
 		log.Warn("no schedd connection", "error", rp.conn.err)
 	}
@@ -291,12 +299,24 @@ func rootPhase(ctx context.Context, cfg *config.Config, hc *htcconfig.Config, re
 		}
 	}
 
+	if rp.metricsToken, err = metricsToken(cfg); err != nil {
+		rp.close()
+		return nil, err
+	}
+
 	rp.httpLn, rp.tlsCfg, err = bindListener(cfg)
 	if err != nil {
 		rp.close()
 		return nil, fmt.Errorf("cannot listen: %w", err)
 	}
 	rp.closeFn = append(rp.closeFn, func() { _ = rp.httpLn.Close() })
+	if cfg.Metrics.Listen != "" {
+		if rp.metricsLn, err = net.Listen("tcp", cfg.Metrics.Listen); err != nil {
+			rp.close()
+			return nil, fmt.Errorf("IRI_METRICS_LISTEN: %w", err)
+		}
+		rp.closeFn = append(rp.closeFn, func() { _ = rp.metricsLn.Close() })
+	}
 	if !daemon.UnderCondorMaster() {
 		// condor_master hands its daemons their command socket; anywhere
 		// else it is bound here, in case IRI_COMMAND_LISTEN is privileged.

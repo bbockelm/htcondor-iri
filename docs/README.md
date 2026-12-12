@@ -31,6 +31,7 @@ For the administrators of an AP or CE.
 - [Admin actions](operating/admin-actions.md): read-only and maintenance modes, incidents, events and resource status from the API, the CLI and the web interface.
 - [Resource IDs](operating/resource-ids.md): where IDs come from, renaming a resource, setting IDs in the configuration.
 - [Web interface](operating/web-interface.md): browser login, users' activity, the admin views.
+- [Monitoring](operating/monitoring.md): Prometheus metrics at `/metrics`, their persistence in htcondordb, and the dashboards.
 - [Configuration reference](operating/configuration.md): every `IRI_*` knob.
 - [Self-test](operating/self-test.md): `htcondor-iri self-test`, end to end with `-e2e`, and test tokens.
 - [Troubleshooting](operating/troubleshooting.md)

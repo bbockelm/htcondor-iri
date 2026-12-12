@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/bbockelm/htcondor-iri/api"
+	"github.com/bbockelm/htcondor-iri/internal/opname"
 	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 	"github.com/bbockelm/htcondor-iri/principal"
 )
@@ -84,6 +85,10 @@ type Deps struct {
 	// authenticators' errors. The request context carries RequestID and
 	// ClientAddr.
 	AuthRefused func(ctx context.Context, err error)
+
+	// AuthAccepted, when set, is called for every bearer token a secured
+	// operation accepts, with the caller it maps to.
+	AuthAccepted func(ctx context.Context, p principal.Principal)
 }
 
 type handler struct {
@@ -290,11 +295,15 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, slot *principalS
 			h.writeProblem(w, r, NewError(http.StatusMethodNotAllowed, "%s is not allowed here.", r.Method))
 			return
 		}
+		opname.Set(r.Context(), "openapi")
 		h.serveOpenAPI(w, r)
 		return
 	}
 
 	op, status, allow := h.classifier.classify(r)
+	if status == 0 {
+		opname.Set(r.Context(), op.ID)
+	}
 	switch status {
 	case 0:
 	case http.StatusMethodNotAllowed:
@@ -399,6 +408,7 @@ func (h *handler) authenticate(r *http.Request) (principal.Principal, *Error) {
 		return principal.Principal{}, e
 	}
 	if p, ok := inProcessPrincipal(r.Context(), token); ok {
+		h.authAccepted(r.Context(), p)
 		return p, nil
 	}
 	var errs []error
@@ -409,6 +419,7 @@ func (h *handler) authenticate(r *http.Request) (principal.Principal, *Error) {
 				errs = append(errs, errors.New("authenticator returned no local user"))
 				continue
 			}
+			h.authAccepted(r.Context(), p)
 			return p, nil
 		}
 		errs = append(errs, err)

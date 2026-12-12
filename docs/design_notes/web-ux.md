@@ -30,10 +30,10 @@ For a visitor who is not logged in: the facility's name, one sentence on what th
 
 For a logged-in user, an at-a-glance dashboard:
 
-1. Facility and resource status: the service mode, each resource's current status, and open incidents.
-2. Your jobs: running, waiting and held counts, and the most recent completions, from the activity list.
-3. Your allocations: per project, the allocation, usage, remaining and reserved node-hours, from the API's account endpoints.
-4. A section reserved for the server's own usage numbers (what is running for you now, and what ran recently).
+1. At a glance: the dashboard of `/web/api/dashboard` (what is running for the user now, and what finished, the core-hours used and the data moved in the last 24 hours or 7 days, with charts).
+2. Your jobs: the jobs in the queue and the most recent completions, live from the activity list.
+3. Facility and resource status: the service mode, each resource's current status, and open incidents.
+4. Your allocations: per project, the allocation, usage, remaining and reserved node-hours, from the API's account endpoints.
 
 The introduction is one short paragraph below these.
 

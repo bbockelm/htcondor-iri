@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bbockelm/htcondor-iri/internal/opname"
 	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 )
 
@@ -80,6 +81,7 @@ func (t *throttle) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		req, ref = t.in.Begin(clientAddr(r, t.h.deps.TrustedProxies), t.login[r.URL.Path], t.credential(r))
 	}
 	if ref != nil {
+		opname.Set(r.Context(), "throttled")
 		t.h.refuse(w, r, ref)
 		return
 	}
@@ -94,7 +96,7 @@ func (t *throttle) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // the request is charged to its address.
 func (t *throttle) credential(r *http.Request) ratelimit.Credential {
 	p := r.URL.Path
-	if r.Header.Get("Authorization") != "" && (p == "/openapi.json" || p == "/api" || strings.HasPrefix(p, "/api/")) {
+	if r.Header.Get("Authorization") != "" && (p == "/openapi.json" || p == "/api" || strings.HasPrefix(p, "/api/") || p == MetricsPath) {
 		return ratelimit.Bearer
 	}
 	if t.o.SessionCookie != "" && t.o.SessionPrefix != "" && strings.HasPrefix(p, t.o.SessionPrefix) {
@@ -104,6 +106,10 @@ func (t *throttle) credential(r *http.Request) ratelimit.Credential {
 	}
 	return ratelimit.NoCredential
 }
+
+// MetricsPath is the server's Prometheus metrics, read with a bearer
+// token on the API's listener.
+const MetricsPath = "/metrics"
 
 func newRefusalSampler() *ratelimit.Sampler { return ratelimit.NewSampler(10 * time.Second) }
 

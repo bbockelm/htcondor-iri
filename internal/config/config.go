@@ -277,6 +277,8 @@ type Config struct {
 	// operations: the API's under /api/v2/x-htcondor/admin, with any
 	// accepted token, and the web interface's admin pages.
 	Admins []string
+	// Metrics configures the Prometheus metrics (IRI_METRICS_*).
+	Metrics Metrics
 
 	// Warnings are problems that do not stop the server.
 	Warnings []string
@@ -541,6 +543,7 @@ func FromParams(p Params) (*Config, error) {
 	c.Issuer = readIssuer(&r, c)
 	c.Web = r.web(c)
 	c.Admins = r.admins(c)
+	c.Metrics = r.metrics()
 	r.readIDs(c)
 
 	if len(r.errs) > 0 {

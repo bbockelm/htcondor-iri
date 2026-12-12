@@ -7,6 +7,7 @@ Every deployment needs htcondordb on the schedd's host, in ScheddSync mode, mirr
 - the job history the `Idempotency-Key` check searches, and the usage behind allocations;
 - incidents and events, which it also writes, in the tables `iri_incidents` and `iri_events`, and the service mode and resource status overrides in `iri_service` ([Admin actions](admin-actions.md));
 - allocations and usage, which it also writes, in `iri_allocations`, `iri_allocation_changes`, `iri_usage_ledger` and `iri_usage_running` ([Allocations](allocations.md)).
+- its own counters, which it writes, in `iri_metrics` ([Monitoring](monitoring.md#persistence)).
 
 What still goes to the schedd: submits, cancels and updates, the live-queue part of the `Idempotency-Key` check, unfinished tasks, and a job read in the seconds before the mirror has it.
 
@@ -41,6 +42,7 @@ HTCONDORDB_TABLE_IRI_ALLOCATIONS_OWNER = condor@$(UID_DOMAIN)
 HTCONDORDB_TABLE_IRI_ALLOCATION_CHANGES_OWNER = condor@$(UID_DOMAIN)
 HTCONDORDB_TABLE_IRI_USAGE_LEDGER_OWNER = condor@$(UID_DOMAIN)
 HTCONDORDB_TABLE_IRI_USAGE_RUNNING_OWNER = condor@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_METRICS_OWNER = condor@$(UID_DOMAIN)
 ```
 
 Who may read and write htcondordb is the administrator's to decide; on a host configured by hand, set the owner of every table above, `HTCONDORDB_TABLE_IRI_SERVICE_OWNER` (new in this release, the service mode) included.

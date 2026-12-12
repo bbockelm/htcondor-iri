@@ -29,6 +29,7 @@ import (
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/daemoncmd"
 	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
+	"github.com/bbockelm/htcondor-iri/internal/metrics"
 	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 	"github.com/bbockelm/htcondor-iri/internal/safefs"
 	"github.com/bbockelm/htcondor-iri/internal/websessions"
@@ -61,13 +62,13 @@ type server struct {
 	backends backends                 // the running backends, guarded by mu
 	lim      *limits                  // the rate limits, kept across reconfig
 	pending  atomic.Pointer[[]string] // settings that take effect at restart
+	persist  *metrics.Persister       // the counters' store, kept across reconfig
 
 	// admin is the running admin operations, for the daemon ad and the
 	// mode's periodic read.
 	admin atomic.Pointer[admin.Service]
 
-	requests, serverErrors, authRefused atomic.Int64
-	scheddProbe                         atomic.Pointer[status.Probe]
+	scheddProbe atomic.Pointer[status.Probe]
 }
 
 func runDaemon(ctx context.Context, d *daemon.Daemon, cfg *config.Config, rp *rootParts, rec *iriaudit.Recorder, log *slog.Logger, listen string) error {
@@ -81,6 +82,8 @@ func runDaemon(ctx context.Context, d *daemon.Daemon, cfg *config.Config, rp *ro
 	// built on the connection.
 	s.lim = buildLimits(cfg, s.httpLog)
 	s.lim.attach(rp.conn)
+	rp.m.SetLimits(s.lim.in, s.lim.schedd, s.lim.db)
+	s.persist = newPersister(cfg, rp.conn, rp.m, log)
 	h, b, err := s.build(cfg, backends{})
 	if err != nil {
 		return err
@@ -109,6 +112,9 @@ func runDaemon(ctx context.Context, d *daemon.Daemon, cfg *config.Config, rp *ro
 	}
 	addrFile, sinful := writeAddressFile(d, log)
 	defer removeAddressFile(addrFile, sinful)
+	// The stored counters, before anything is served: /metrics continues
+	// from them only if they are in place before its first answer.
+	loadMetrics(ctx, s.persist, log)
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -131,21 +137,35 @@ func runDaemon(ctx context.Context, d *daemon.Daemon, cfg *config.Config, rp *ro
 		for _, f := range bg {
 			wg.Go(func() { f(bctx) })
 		}
-		if cfg.Advertise {
+		// The counters' last write comes after the HTTP servers stop.
+		pctx, pcancel := context.WithCancel(ratelimit.Background(context.WithoutCancel(ctx)))
+		defer pcancel()
+		wg.Go(func() { s.persist.Run(pctx) })
+		if rp.metricsLn != nil {
 			wg.Go(func() {
-				// The first ad already says whether the schedd answers.
-				probe := s.probeSchedd()
-				probe(ctx)
-				wg.Go(func() { s.probeLoop(ctx, probe) })
-				d.Advertise(ctx, daemon.AdvertiseConfig{MyType: AdType, Augment: s.augment, Logger: d.Logger().Slog(logging.DestinationCollector)})
+				if err := serveMetrics(ctx, rp.metricsLn, rp.m, s.httpLog); err != nil && !errors.Is(err, net.ErrClosed) {
+					log.Error("metrics listener failed", "error", err)
+				}
 			})
 		}
+		wg.Go(func() {
+			// The first ad already says whether the schedd answers.
+			probe := s.probeAll()
+			probe(ctx)
+			if cfg.Advertise {
+				wg.Go(func() {
+					d.Advertise(ctx, daemon.AdvertiseConfig{MyType: AdType, Augment: s.augment, Logger: d.Logger().Slog(logging.DestinationCollector)})
+				})
+			}
+			s.probeLoop(ctx, probe)
+		})
 		errc := make(chan error, 2)
 		go func() { errc <- serveCmd(ctx, ln) }()
 		go func() { errc <- serveHTTP(ctx, cfg, rp.httpLn, rp.tlsCfg, s, s.httpLog) }()
 		err := <-errc
 		cancel()
 		err2 := <-errc
+		pcancel()
 		wg.Wait()
 		if ctx.Err() != nil && (errors.Is(err, context.Canceled) || err == nil) {
 			err = err2
@@ -157,38 +177,13 @@ func runDaemon(ctx context.Context, d *daemon.Daemon, cfg *config.Config, rp *ro
 	})
 }
 
-// ServeHTTP counts the request and hands it to the current API handler.
+// ServeHTTP hands the request to the current API handler, counted under
+// the operation the handlers name.
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.requests.Add(1)
-	sw := &statusWriter{ResponseWriter: w}
-	(*s.handler.Load()).ServeHTTP(sw, r)
-	if sw.status >= 500 {
-		s.serverErrors.Add(1)
-	}
+	s.rp.m.Instrument(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		(*s.handler.Load()).ServeHTTP(w, r)
+	})).ServeHTTP(w, r)
 }
-
-// statusWriter notes the status of a response.
-type statusWriter struct {
-	http.ResponseWriter
-	status int
-}
-
-func (w *statusWriter) WriteHeader(code int) {
-	if w.status == 0 {
-		w.status = code
-	}
-	w.ResponseWriter.WriteHeader(code)
-}
-
-func (w *statusWriter) Write(b []byte) (int, error) {
-	if w.status == 0 {
-		w.status = http.StatusOK
-	}
-	return w.ResponseWriter.Write(b)
-}
-
-// Unwrap lets http.ResponseController reach the underlying writer.
-func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // backends are the backends that keep state between requests, which a
 // reconfig carries over when it can.
@@ -292,7 +287,7 @@ func (s *server) build(cfg *config.Config, prev backends) (http.Handler, backend
 	// over.
 	next.webKey = webKeyOf(cfg)
 	if prev.web == nil || prev.chain != chain || prev.status.status != sp.status || !reflect.DeepEqual(prev.webKey, next.webKey) {
-		if next.web, err = buildWeb(cfg, chain, s.rp.conn, st, s.rp.webSecret, s.log); err != nil {
+		if next.web, err = buildWeb(cfg, chain, s.rp.conn, st, s.rp.webSecret, s.persist, s.log); err != nil {
 			return nil, prev, fmt.Errorf("web interface setup: %w", err)
 		}
 	} else {
@@ -303,6 +298,7 @@ func (s *server) build(cfg *config.Config, prev backends) (http.Handler, backend
 		// The pages call the API with session tokens.
 		apiAuths = append([]principal.Authenticator{next.web.SessionTokens()}, auths...)
 	}
+	s.rp.m.SetResources(resourceIDs(cfg))
 	h := iri.New(iri.Deps{
 		Catalog:        cfg.Catalog(time.Now()),
 		PublicURL:      cfg.PublicURL,
@@ -314,23 +310,34 @@ func (s *server) build(cfg *config.Config, prev backends) (http.Handler, backend
 		Status:          st,
 		Account:         account,
 		Storage:         buildStorage(cfg),
-		Compute:         s.rec.Compute(compute),
-		Tasks:           s.rec.Tasks(next.tasks),
+		Compute:         s.rp.m.Compute(s.rec.Compute(compute)),
+		Tasks:           s.rp.m.Tasks(s.rec.Tasks(next.tasks)),
 		Extensions:      sp.admin.Extensions(),
 		Admins:          func(p principal.Principal) bool { return admin.IsAdmin(cfg.Admins, p) },
 		WriteGate:       sp.admin.WriteGate,
 		Logger:          s.httpLog,
 		AuthRefused: func(ctx context.Context, err error) {
-			s.authRefused.Add(1)
+			s.rp.m.Auth(refusedProvider(err), metrics.AuthRefused, iriaudit.RefusalReason(err))
 			s.rec.AuthRefusedFunc(ctx, err)
+		},
+		AuthAccepted: func(_ context.Context, p principal.Principal) {
+			provider := p.Provider
+			if p.Session != "" {
+				provider = "web_session"
+			}
+			s.rp.m.Auth(provider, metrics.AuthAccepted, "")
 		},
 	})
 	if next.web != nil {
 		h = next.web.Mount(h)
+		s.rp.m.SetWebGauges(next.web.ActiveSessions, next.web.ActiveStreams)
+	} else {
+		s.rp.m.SetWebGauges(nil, nil)
 	}
 	if s.rp.iss != nil {
 		h = s.rp.iss.Mount(h)
 	}
+	h = metricsRoute(h, s.rp.m.Protected(s.metricsAccess(cfg, apiAuths)))
 	if s.lim != nil {
 		h = s.lim.wrap(h, cfg, s.rp.iss, s.httpLog)
 	}
@@ -441,6 +448,7 @@ var restartOnly = []struct {
 	{"IRI_ALLOCATION_*", func(c *config.Config) any { return c.Allocations }, func(d, s *config.Config) { d.Allocations = s.Allocations }},
 	{"IRI_RATE_LIMIT_*", func(c *config.Config) any { return c.Limits }, func(d, s *config.Config) { d.Limits = s.Limits }},
 	{"IRI_ISSUER_*", issuerSettings, func(d, s *config.Config) { d.Issuer = s.Issuer }},
+	{"IRI_METRICS_*", func(c *config.Config) any { return c.Metrics }, func(d, s *config.Config) { d.Metrics = s.Metrics }},
 }
 
 // tlsSettings are the knobs the TLS key pair comes from, as configured:
@@ -583,6 +591,16 @@ func removeAddressFile(path, sinful string) {
 	})
 }
 
+// refusedProvider is the provider that refused a token: the first one
+// the chain offered it to, or "none".
+func refusedProvider(err error) string {
+	var pe *auth.ProviderError
+	if errors.As(err, &pe) {
+		return pe.Provider
+	}
+	return "none"
+}
+
 // probeSchedd returns a function that probes the schedd and keeps the
 // result for the daemon ad; it does nothing without a schedd connection.
 func (s *server) probeSchedd() func(context.Context) {
@@ -683,9 +701,13 @@ func (s *server) augment(ad *classad.ClassAd) {
 	if n := joinNonEmpty(" ", cfg.ScheddName, cfg.ScheddAddress); n != "" {
 		ad.InsertAttrString("IriSchedd", n)
 	}
-	ad.InsertAttr("IriRequests", s.requests.Load())
-	ad.InsertAttr("IriServerErrors", s.serverErrors.Load())
-	ad.InsertAttr("IriAuthRefused", s.authRefused.Load())
+	// The counters are the ones /metrics serves.
+	served := s.rp.m.Served()
+	ad.InsertAttr("IriRequests", int64(served.Sum(metrics.Namespace+"_http_requests_total")))
+	ad.InsertAttr("IriServerErrors", int64(served.SumIf(metrics.Namespace+"_http_requests_total", func(l map[string]string) bool {
+		return strings.HasPrefix(l["code"], "5")
+	})))
+	ad.InsertAttr("IriAuthRefused", int64(served.Sum(metrics.Namespace+"_auth_total", "outcome", metrics.AuthRefused)))
 	if p := s.scheddProbe.Load(); p != nil {
 		ad.InsertAttrBool("IriScheddReachable", p.Status == api.Up)
 		if p.Reason != "" {
@@ -716,7 +738,7 @@ func (s *server) augment(ad *classad.ClassAd) {
 		}
 	}
 	if s.lim != nil {
-		for k, v := range s.lim.attrs() {
+		for k, v := range s.lim.servedAttrs(served) {
 			ad.InsertAttr(k, v)
 		}
 	}

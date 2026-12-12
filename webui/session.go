@@ -253,6 +253,20 @@ func (s *sessions) remove(r *http.Request) {
 	}
 }
 
+// count is the number of sessions that have not expired.
+func (s *sessions) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	n := 0
+	for _, v := range s.m {
+		if now.Before(v.expires) {
+			n++
+		}
+	}
+	return n
+}
+
 // purge drops expired sessions.
 func (s *sessions) purge() {
 	s.mu.Lock()

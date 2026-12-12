@@ -18,6 +18,7 @@ import (
 	"github.com/bbockelm/htcondor-iri/condor"
 	"github.com/bbockelm/htcondor-iri/internal/admin"
 	"github.com/bbockelm/htcondor-iri/internal/config"
+	"github.com/bbockelm/htcondor-iri/internal/metrics"
 	"github.com/bbockelm/htcondor-iri/internal/privdrop"
 	"github.com/bbockelm/htcondor-iri/iri"
 	"github.com/bbockelm/htcondor-iri/storage"
@@ -29,6 +30,12 @@ import (
 // key, read into memory before the server gives up root; off-host it presents the
 // SciTokens issuer's tokens (remote), which must exist first.
 func condorConn(cfg *config.Config, remote condor.Credentials) (*condor.Conn, error) {
+	return condorConnWith(cfg, remote, nil)
+}
+
+// condorConnWith is condorConn with the user tokens counted by m (nil:
+// not counted).
+func condorConnWith(cfg *config.Config, remote condor.Credentials, m *metrics.Metrics) (*condor.Conn, error) {
 	hc, ok := cfg.Params().(*htcconfig.Config)
 	if !ok || hc == nil {
 		return nil, errors.New("no HTCondor configuration to reach the schedd with")
@@ -46,12 +53,12 @@ func condorConn(cfg *config.Config, remote condor.Credentials) (*condor.Conn, er
 				return nil, err
 			}
 		}
-		creds = t
+		creds = m.Credentials(t, metrics.TokenIDToken)
 	case config.TopologyRemote:
 		if remote == nil {
 			return nil, errors.New("REMOTE topology: the SciTokens issuer is not set up")
 		}
-		creds = remote
+		creds = m.Credentials(remote, metrics.TokenSciToken)
 	default:
 		return nil, fmt.Errorf("%s topology: no credentials for the schedd", cfg.Topology)
 	}
@@ -214,7 +221,7 @@ func buildAccount(cfg *config.Config, conn *conditionalConn, log *slog.Logger) (
 		if err != nil {
 			return nil, err
 		}
-		if err := startReconciler(cfg, conn.c, st, mirror, hlog, log); err != nil {
+		if err := startReconciler(cfg, conn.c, st, mirror, hlog, conn.m, log); err != nil {
 			return nil, err
 		}
 		return src, nil
@@ -256,13 +263,19 @@ func buildStorage(cfg *config.Config) iri.Storage {
 	return storage.New(fss)
 }
 
-// conditionalConn is a schedd connection, or why there is none.
+// conditionalConn is a schedd connection, or why there is none, and the
+// metrics the backends built on it count into (nil: none).
 type conditionalConn struct {
 	c   *condor.Conn
 	err error
+	m   *metrics.Metrics
 }
 
 func newConditionalConn(cfg *config.Config, remote condor.Credentials) *conditionalConn {
-	c, err := condorConn(cfg, remote)
-	return &conditionalConn{c: c, err: err}
+	return newConditionalConnWith(cfg, remote, nil)
+}
+
+func newConditionalConnWith(cfg *config.Config, remote condor.Credentials, m *metrics.Metrics) *conditionalConn {
+	c, err := condorConnWith(cfg, remote, m)
+	return &conditionalConn{c: c, err: err, m: m}
 }

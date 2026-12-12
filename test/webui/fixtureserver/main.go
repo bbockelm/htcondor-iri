@@ -32,6 +32,7 @@ import (
 	"github.com/bbockelm/htcondor-iri/backend/status"
 	"github.com/bbockelm/htcondor-iri/internal/admin"
 	"github.com/bbockelm/htcondor-iri/internal/config"
+	"github.com/bbockelm/htcondor-iri/internal/metrics"
 	"github.com/bbockelm/htcondor-iri/iri"
 	"github.com/bbockelm/htcondor-iri/principal"
 	"github.com/bbockelm/htcondor-iri/store"
@@ -125,6 +126,16 @@ func run(cfgFile, fixFile string) error {
 		return []webui.Check{{Name: "schedd", Status: "up"}, {Name: "htcondordb", Status: "up", Detail: "fixture"}}
 	}
 	o.Logger = log
+	// Metrics as the server keeps them, with a week of hour counts from
+	// two instances in an in-memory table.
+	m := metrics.New(metrics.BuildInfo{Version: "fixture", Backend: "AP", Topology: "COLOCATED"})
+	hours, err := fixtureHours(m, log)
+	if err != nil {
+		return err
+	}
+	o.Metrics, o.Hours = m, hours
+	m.Probe("schedd", true, 12*time.Millisecond)
+	m.Probe("htcondordb", true, 3*time.Millisecond)
 	web, err := webui.New(o)
 	if err != nil {
 		return err
@@ -141,7 +152,8 @@ func run(cfgFile, fixFile string) error {
 		WriteGate:      adm.WriteGate,
 		Logger:         log,
 	})
-	srv := &http.Server{Addr: cfg.Listen, Handler: web.Mount(api), ReadHeaderTimeout: 10 * time.Second}
+	m.SetWebGauges(web.ActiveSessions, web.ActiveStreams)
+	srv := &http.Server{Addr: cfg.Listen, Handler: m.Instrument(web.Mount(api)), ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	errc := make(chan error, 1)
@@ -153,6 +165,42 @@ func run(cfgFile, fixFile string) error {
 	case <-ctx.Done():
 		return srv.Shutdown(context.Background())
 	}
+}
+
+// fixtureHours is a persister over an in-memory table holding the last
+// week's hour counts of two server instances: a daily pattern of
+// requests, with a few errors and refusals.
+func fixtureHours(m *metrics.Metrics, log *slog.Logger) (*metrics.Persister, error) {
+	db := store.NewMemory()
+	rows := map[string]string{}
+	now := time.Now().Unix() / 3600 * 3600
+	for i := int64(0); i < 7*24; i++ {
+		h := now - i*3600
+		hourOfDay := (h / 3600) % 24
+		for n, inst := range []string{"iri-a:8443", "iri-b:8443"} {
+			load := float64(40 + 30*((hourOfDay+int64(n)*3)%12))
+			b := metrics.Bucket{
+				Hour: h, Requests: load, ClientErrors: float64(int(load) % 7), ServerErrors: float64((h / 3600) % 5 / 4),
+				AuthRefused: float64(hourOfDay % 3), RateLimited: float64((h / 3600 % 17) / 15 * 4),
+				JobsSubmitted: float64(int(load) / 20), TasksSubmitted: float64(int(load) / 10), Logins: float64(hourOfDay % 2),
+				TokensMinted: float64(int(load) / 15),
+			}
+			k, text := metrics.HourRow(inst, b)
+			rows[k] = text
+		}
+	}
+	if err := db.Put(context.Background(), metrics.Table, rows); err != nil {
+		return nil, err
+	}
+	p := m.NewPersister(metrics.PersistOptions{DB: db, Instance: "fixture", Logger: log})
+	if err := p.Load(context.Background()); err != nil {
+		return nil, err
+	}
+	// alice moved a few files through the API.
+	m.Transfer("alice", true, 3<<20)
+	m.Transfer("alice", true, 640<<10)
+	m.Transfer("alice", false, 12<<20)
+	return p, nil
 }
 
 // watcher streams the fake compute backend's job ads as the mirror's
