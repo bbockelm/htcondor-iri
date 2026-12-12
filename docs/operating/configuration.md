@@ -137,7 +137,7 @@ IRI_TRUSTED_PROXIES = 127.0.0.1
 | `IRI_AUTH_<name>_JWKS_MIN_REFRESH` | `30` | Least time between refetches for an unknown key id. |
 | `IRI_AUTH_<name>_HTTP_TIMEOUT` | `5` | Timeout of each request to the issuer. |
 | `IRI_AUTH_<name>_CA_FILE` | | PEM CA certificates trusted for the issuer's HTTPS, beside the system's. |
-| `IRI_AUTH_<name>_PROJECT_MAP` | `amsc_keycard`: required | The AmSC project map ([Authentication](authentication.md#amsc-keycard-amsc_keycard)). |
+| `IRI_AUTH_<name>_PROJECT_MAP` | `amsc_keycard`: this, `MAPPING_URL` or both | The AmSC project map ([Authentication](authentication.md#amsc-keycard-amsc_keycard)). Looked up before the mapping service. |
 | `IRI_AUTH_<name>_REVOCATION_CHECK` | `true` | `amsc_keycard`: look each token up in AmSC's revocation list. |
 | `IRI_AUTH_<name>_REVOCATION_ZONE` | `revoked.americansciencecloud.org` | `amsc_keycard`: the revocation list's DNS zone. |
 | `IRI_AUTH_<name>_REVOCATION_TIMEOUT` | `2` | `amsc_keycard`: timeout of one lookup. |
@@ -145,8 +145,15 @@ IRI_TRUSTED_PROXIES = 127.0.0.1
 | `IRI_AUTH_<name>_REVOCATION_FAIL_OPEN` | `true` | `amsc_keycard`: accept a token, with a warning, when the lookup fails other than by "not listed". `false` refuses it. |
 | `IRI_AUTH_<name>_USERINFO_CHECK` | `false` | `amsc_keycard`: ask the userinfo endpoint about every token; refuse it unless the answer is `200`. |
 | `IRI_AUTH_<name>_USERINFO_URL` | from discovery | `amsc_keycard`: the userinfo endpoint. |
-| `IRI_AUTH_<name>_MAPFILE` | `oidc`: required | The HTCondor mapfile from `<iss>,<sub>` to a local account. |
+| `IRI_AUTH_<name>_MAPFILE` | `oidc`: this, `MAPPING_URL` or both | The HTCondor mapfile from `<iss>,<sub>` to a local account. Looked up before the mapping service. |
 | `IRI_AUTH_<name>_MAPFILE_METHOD` | `SCITOKENS` | `oidc`: the method field the mapfile is searched under. |
+| `IRI_AUTH_<name>_MAPPING_URL` | | The `https` URL of a mapping service, asked for identities the mapfile (`oidc`) or project map (`amsc_keycard`) does not map ([Mapping service](authentication.md#mapping-service)). |
+| `IRI_AUTH_<name>_MAPPING_TOKEN_FILE` | | A file holding the bearer credential sent to the mapping service. Reread when it changes; must not be accessible to other users. |
+| `IRI_AUTH_<name>_MAPPING_CLAIMS` | | Token claims sent to the mapping service beside `iss` and `sub`, a list. `amsc_keycard` always sends `amsc_project_context`. |
+| `IRI_AUTH_<name>_MAPPING_TIMEOUT` | `5` | Timeout of one request to the mapping service. |
+| `IRI_AUTH_<name>_MAPPING_CACHE_TTL` | `300` | Seconds a mapped answer is kept; `0` asks on every request. |
+| `IRI_AUTH_<name>_MAPPING_NEGATIVE_CACHE_TTL` | `60` | Seconds an unmapped answer is kept; `0` asks on every request. |
+| `IRI_AUTH_<name>_MAPPING_CA_FILE` | | PEM CA certificates trusted for the mapping service's HTTPS, beside the system's. |
 
 ## Accounting
 

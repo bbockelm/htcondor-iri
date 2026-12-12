@@ -42,8 +42,9 @@ func dropTarget(ctx context.Context, cfg *config.Config) (privdrop.Identity, boo
 // dropPrivileges makes the process id for good. What needed root has been
 // read before: the signing key, the TLS key pair, the listeners; off-host,
 // the issuer keystore has been given to id. After the drop, files the
-// server re-reads (the OIDC mapfile, the AmSC project map, the account
-// project map, on change and on condor_reconfig) must be readable by id,
+// server re-reads (the OIDC mapfile, the mapping service's token file, the
+// AmSC project map, the account project map, on change and on
+// condor_reconfig) must be readable by id,
 // and a replaced signing key or TLS key takes effect only on restart.
 func dropPrivileges(id privdrop.Identity, log *slog.Logger) error {
 	if err := privdrop.To(id); err != nil {
