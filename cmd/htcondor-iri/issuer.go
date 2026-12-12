@@ -317,6 +317,7 @@ CERTIFICATE_MAPFILE = /etc/condor/condor_mapfile
 	if cfg.Issuer.Audience != issuer.AnyAudience {
 		fmt.Fprintf(w, "SCITOKENS_SERVER_AUDIENCE = $(SCITOKENS_SERVER_AUDIENCE) %s\n", cfg.Issuer.Audience)
 	}
+	fmt.Fprint(w, tableOwners(cfg))
 	fmt.Fprintf(w, `#
 # 2. The CERTIFICATE_MAPFILE line: tokens from this issuer map to the
 #    local account their subject names. The name field is a regular
@@ -363,10 +364,10 @@ func printCEConfig(w io.Writer, cfg *config.Config, mapfileOnly bool) {
 		fmt.Fprintf(w, "SCITOKENS_SERVER_AUDIENCE = $(SCITOKENS_SERVER_AUDIENCE) %s\n", cfg.Issuer.Audience)
 	}
 	fmt.Fprintf(w, `HTCONDORDB.SEC_DEFAULT_AUTHENTICATION_METHODS = $(SEC_DEFAULT_AUTHENTICATION_METHODS), SCITOKENS
-HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = %[1]s@$(UID_DOMAIN)
-HTCONDORDB_TABLE_IRI_EVENTS_OWNER = %[1]s@$(UID_DOMAIN)
-SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY = 1
-%[2]s
+%[1]s%[2]s
+# Optional: job states reach htcondordb within 1 second rather than 5, at
+# the cost of more frequent writes by the schedd.
+#SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY = 1
 #
 # 2. The mapfile line, in a file of its own in /etc/condor-ce/mapfiles.d/
 #    (e.g. 50-htcondor-iri.conf): tokens from this issuer map to the CE
@@ -383,5 +384,20 @@ SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY = 1
 #
 # 5. %[5]s is installed on the CE: task and route-check jobs
 #    run it there as the user.
-`, cfg.Issuer.ServiceUser, ceStartLocalUniverse(cfg.Tasks.Executable), line, cfg.Issuer.URL, cfg.Tasks.Executable)
+`, tableOwners(cfg), ceStartLocalUniverse(cfg.Tasks.Executable), line, cfg.Issuer.URL, cfg.Tasks.Executable)
+}
+
+// packagedServiceUser is the account the package's 60-htcondor-iri.conf
+// gives htcondordb's iri_* tables to.
+const packagedServiceUser = "htcondor-iri"
+
+// tableOwners is the configuration that gives htcondordb's iri_* tables to
+// the server's identity when it is not the one the package's
+// 60-htcondor-iri.conf names, and nothing when it is.
+func tableOwners(cfg *config.Config) string {
+	if cfg.Issuer.ServiceUser == packagedServiceUser {
+		return ""
+	}
+	return fmt.Sprintf("HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = %[1]s@$(UID_DOMAIN)\n"+
+		"HTCONDORDB_TABLE_IRI_EVENTS_OWNER = %[1]s@$(UID_DOMAIN)\n", cfg.Issuer.ServiceUser)
 }

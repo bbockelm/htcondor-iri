@@ -31,23 +31,18 @@ See [Installing](docs/operating/install.md) for the Debian package and what each
 
 The server runs on the AP, `ap.example.org`, started by its `condor_master`. You need:
 
-- htcondordb running on the AP in ScheddSync mode;
-- the AP's signing key in `$(SEC_PASSWORD_DIRECTORY)/POOL`, and `TRUST_DOMAIN` and `UID_DOMAIN` set;
-- a TLS certificate for `https://iri.example.org` in `/etc/htcondor-iri/tls.crt` and `tls.key`;
-- a CILogon client whose tokens carry the audience `https://iri.example.org`.
+- an AP installed as HTCondor's [Administrative Quick Start Guide](https://htcondor.readthedocs.io/en/latest/getting-htcondor/admin-quick-start.html) sets one up; the server signs its IDTOKENs with the signing key that installation leaves in `$(SEC_PASSWORD_DIRECTORY)/POOL`;
+- [htcondordb](https://github.com/htcondor/htcondordb) on the AP in ScheddSync mode: install its RPM and uncomment the three lines in its `50-htcondordb.conf` ([htcondordb](docs/operating/htcondordb.md#install));
+- a TLS certificate valid for `https://iri.example.org`: the AP's HTCondor host certificate (`AUTH_SSL_SERVER_CERTFILE`), or another named in `IRI_TLS_CERTIFICATE_FILE` and `IRI_TLS_KEY_FILE`;
+- a CILogon client, registered at [cilogon.org/oauth2/register](https://cilogon.org/oauth2/register), whose tokens carry the audience `https://iri.example.org` ([Authentication](docs/operating/authentication.md#oidc-oidc)).
 
-1. Write `/etc/condor/config.d/90-htcondor-iri.conf`:
+1. Write `/etc/condor/config.d/90-htcondor-iri.conf`. The package's `60-htcondor-iri.conf` sets the rest.
 
    ```
    DAEMON_LIST = $(DAEMON_LIST) IRI
-   IRI = /usr/sbin/htcondor-iri
-   IRI_ARGS = serve
-   IRI_LOG = $(LOG)/IriLog
 
    IRI_LISTEN = :443
    IRI_PUBLIC_URL = https://iri.example.org
-   IRI_TLS_CERTIFICATE_FILE = /etc/htcondor-iri/tls.crt
-   IRI_TLS_KEY_FILE = /etc/htcondor-iri/tls.key
 
    IRI_FACILITY_NAME = Example Facility
    IRI_FACILITY_SHORT_NAME = example
@@ -60,10 +55,6 @@ The server runs on the AP, `ap.example.org`, started by its `condor_master`. You
    IRI_AUTH_cilogon_ISSUER = https://cilogon.org
    IRI_AUTH_cilogon_AUDIENCE = https://iri.example.org
    IRI_AUTH_cilogon_MAPFILE = /etc/htcondor-iri/cilogon.map
-
-   SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY = 1
-   HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = htcondor-iri@$(UID_DOMAIN)
-   HTCONDORDB_TABLE_IRI_EVENTS_OWNER = htcondor-iri@$(UID_DOMAIN)
    ```
 
 2. Map each CILogon identity to a local account in `/etc/htcondor-iri/cilogon.map`, readable by `htcondor-iri`:

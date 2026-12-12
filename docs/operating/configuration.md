@@ -15,7 +15,7 @@ Names in the list knobs (`IRI_COMPUTE_RESOURCES`, `IRI_FILESYSTEMS`, `IRI_AUTH_P
 | `IRI_HTCONDORDB_ADDRESS` | | htcondordb's address. Empty: located through the collector. |
 | `IRI_SERVICE_USER` | `htcondor-iri` | The server's own local account: the account it runs as after start, and its identity toward htcondordb, which owns the incident and event tables. |
 | `IRI_DROP_PRIVILEGES` | `true` | Started as root on Linux, the server reads what needs root and then runs as `IRI_SERVICE_USER` for good. `false` keeps root. |
-| `IRI_LOG` | | The file the server appends its log to, such as `$(LOG)/IriLog`. Empty: standard error, which `condor_master` sends to `/dev/null`. |
+| `IRI_LOG` | co-located: `$(LOG)/IriLog`; off-host: none | The file the server appends its log to. Set to nothing: standard error, which `condor_master` sends to `/dev/null` and `htcondor-iri.service` to the journal. |
 | `IRI_STATE_DIR` | `/var/lib/htcondor-iri` | Off-host: where the issuer's keystore, `issuer.json`, lives. |
 | `IRI_STATUS_STORE` | `htcondordb` | Where incidents and events are kept: `htcondordb`, or `memory` (lost on restart; for development). |
 
@@ -26,8 +26,8 @@ Names in the list knobs (`IRI_COMPUTE_RESOURCES`, `IRI_FILESYSTEMS`, `IRI_AUTH_P
 | `IRI_LISTEN` | `:8443` | The address the server listens on, such as `:443`. A port below 1024 works when the server starts as root (under `condor_master`) and under the package's `htcondor-iri.service`, which grants `CAP_NET_BIND_SERVICE`. |
 | `IRI_PUBLIC_URL` | | The URL clients reach the server at, without `/api/v2`, such as `https://iri.example.org`. It appears in links and in the OpenAPI document. Empty: derived from each request ([Behind a reverse proxy](#behind-a-reverse-proxy)). |
 | `IRI_TRUSTED_PROXIES` | | IP addresses and CIDR networks, such as `127.0.0.1, 10.0.0.0/8`. With `IRI_PUBLIC_URL` empty, a request from one of them takes its URL from the `X-Forwarded-Host`, `X-Forwarded-Proto` and `X-Forwarded-Prefix` headers. Requests from any other address ignore those headers. |
-| `IRI_TLS_CERTIFICATE_FILE` | | PEM certificate chain. With `IRI_TLS_KEY_FILE`, the server serves HTTPS; set both or neither. |
-| `IRI_TLS_KEY_FILE` | | PEM private key. Read before the server gives up root. |
+| `IRI_TLS_CERTIFICATE_FILE` | `AUTH_SSL_SERVER_CERTFILE` | PEM certificate chains, a comma-separated list; the n-th goes with the n-th `IRI_TLS_KEY_FILE`, and the last pair whose files are readable is served. Set both knobs or neither; both set to nothing serve plain HTTP. When pairs are named and none is readable, the server does not start ([HTTPS](colocated.md#https)). |
+| `IRI_TLS_KEY_FILE` | `AUTH_SSL_SERVER_KEYFILE` | PEM private keys, a list like `IRI_TLS_CERTIFICATE_FILE`. Read before the server gives up root. |
 | `IRI_MAX_REQUEST_BYTES` | `1048576` | The largest JSON request body; a larger one answers `422`. An upload is bounded by `IRI_TASK_UPLOAD_SIZE_LIMIT` instead. |
 | `IRI_HTTP_READ_TIMEOUT` | `300` | Time to read a whole request, body included. |
 | `IRI_HTTP_WRITE_TIMEOUT` | `300` | Time from the end of a request's headers to the end of its answer. |
@@ -49,11 +49,13 @@ The server reads the last value of each header, the one the nearest proxy set. A
 
 The issuer's URL (`IRI_ISSUER_URL`), its discovery document and key set, and the tokens it signs never depend on a request.
 
-On the server's host, a proxy that terminates TLS on port 443 forwards to the server on another port:
+On the server's host, a proxy that terminates TLS on port 443 forwards to the server on another port, in plain HTTP:
 
 ```
 IRI_LISTEN = 127.0.0.1:8443
 IRI_TRUSTED_PROXIES = 127.0.0.1
+IRI_TLS_CERTIFICATE_FILE =
+IRI_TLS_KEY_FILE =
 ```
 
 ## Facility and site
@@ -169,15 +171,18 @@ Co-located, the schedd host's `condor_master` starts the server:
 | `IRI` | `/usr/sbin/htcondor-iri` | The program. |
 | `IRI_ARGS` | `serve` | Its arguments. |
 
+The package's `60-htcondor-iri.conf` sets `IRI` and `IRI_ARGS`.
+
 ## HTCondor settings the server relies on
 
 | Knob | Where | Meaning |
 |---|---|---|
-| `SEC_PASSWORD_DIRECTORY` | server's host | Holds the signing key `POOL`. Co-located it signs IDTOKENs; off-host it seals the issuer's keys. |
-| `TRUST_DOMAIN`, `UID_DOMAIN` | co-located | The IDTOKENs' issuer and the domain of each user's identity, `<user>@$(UID_DOMAIN)`. |
+| `SEC_PASSWORD_DIRECTORY` | server's host | Holds the signing key `POOL`. Co-located it signs IDTOKENs: HTCondor's AP installation puts it there, and a CE's collector creates it. Off-host it seals the issuer's keys, and `issuer init` or the server's first start creates it. |
+| `TRUST_DOMAIN`, `UID_DOMAIN` | co-located | The IDTOKENs' issuer and the domain of each user's identity, `<user>@$(UID_DOMAIN)`. HTCondor's defaults (`$(UID_DOMAIN)`, `$(FULL_HOSTNAME)`) serve. |
+| `AUTH_SSL_SERVER_CERTFILE`, `AUTH_SSL_SERVER_KEYFILE` | server's host | The host's certificate, served when `IRI_TLS_CERTIFICATE_FILE` and `IRI_TLS_KEY_FILE` are unset. |
 | `COLLECTOR_HOST` | server's host | Where the schedd and htcondordb are located. |
-| `SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY` | schedd's host | Set to `1` ([htcondordb](htcondordb.md)). |
-| `HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER`, `HTCONDORDB_TABLE_IRI_EVENTS_OWNER` | schedd's host | `htcondor-iri@$(UID_DOMAIN)` ([htcondordb](htcondordb.md)). |
+| `SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY` | schedd's host | Optional: `1` brings job states to htcondordb within a second ([htcondordb](htcondordb.md)). |
+| `HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER`, `HTCONDORDB_TABLE_IRI_EVENTS_OWNER` | schedd's host | `htcondor-iri@$(UID_DOMAIN)`, set by the package's `60-htcondor-iri.conf` ([htcondordb](htcondordb.md)). |
 | `START_LOCAL_UNIVERSE` | CE | Admits the task jobs ([HTCondor-CE](ce.md#let-task-jobs-run-in-the-local-universe)), and off-host the route-check jobs ([Off-host](offhost.md#on-the-ce)). |
 | `CERTIFICATE_MAPFILE`, `SCITOKENS_SERVER_AUDIENCE` | AP, off-host | Trust the issuer ([Off-host](offhost.md#on-the-ap)). |
 | `SCITOKENS_SERVER_AUDIENCE`, `HTCONDORDB.SEC_DEFAULT_AUTHENTICATION_METHODS` | CE, off-host | Trust the issuer; the mapfile line goes in `/etc/condor-ce/mapfiles.d/` ([Off-host](offhost.md#on-the-ce)). |

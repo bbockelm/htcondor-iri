@@ -323,7 +323,6 @@ func TestIssuerScheddConfigCE(t *testing.T) {
 		"\n" + wantLine + "\n",
 		"\nSCITOKENS_SERVER_AUDIENCE = $(SCITOKENS_SERVER_AUDIENCE) ap.example.org\n",
 		"\nHTCONDORDB.SEC_DEFAULT_AUTHENTICATION_METHODS = $(SEC_DEFAULT_AUTHENTICATION_METHODS), SCITOKENS\n",
-		"\nHTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = htcondor-iri@$(UID_DOMAIN)\n",
 		"\n" + start + "\n",
 		"condor_ce_reconfig", "/etc/condor-ce/mapfiles.d/",
 	} {
@@ -346,8 +345,28 @@ func TestIssuerScheddConfigCE(t *testing.T) {
 		}
 		cfgLines++
 	}
-	if cfgLines != 6 {
-		t.Errorf("%d configuration lines, want 6:\n%s", cfgLines, out)
+	if cfgLines != 3 {
+		t.Errorf("%d configuration lines, want 3:\n%s", cfgLines, out)
+	}
+	// The package's 60-htcondor-iri.conf gives htcondordb's tables to
+	// htcondor-iri; schedd-config names another service account itself.
+	if strings.Contains(out, "_OWNER") {
+		t.Errorf("schedd-config repeats the packaged table owners:\n%s", out)
+	}
+	pkg60, err := os.ReadFile(filepath.Join("..", "..", "packaging", "condor-ce", "60-htcondor-iri.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range []string{"HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = htcondor-iri@$(UID_DOMAIN)", "HTCONDORDB_TABLE_IRI_EVENTS_OWNER = htcondor-iri@$(UID_DOMAIN)"} {
+		if !strings.Contains(string(pkg60), "\n"+l+"\n") {
+			t.Errorf("the CE package's 60-htcondor-iri.conf lacks %q", l)
+		}
+	}
+	other := remoteConfig(t, "IRI_BACKEND = CE\nIRI_SERVICE_USER = iri\n")
+	if code, out, errs := runCmd("issuer", "schedd-config", "-config", other); code != 0 ||
+		!strings.Contains(out, "\nHTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = iri@$(UID_DOMAIN)\n") ||
+		!strings.Contains(out, "\nHTCONDORDB_TABLE_IRI_EVENTS_OWNER = iri@$(UID_DOMAIN)\n") {
+		t.Errorf("schedd-config with IRI_SERVICE_USER = iri: %d %s %s", code, out, errs)
 	}
 
 	pkg, err := os.ReadFile(filepath.Join("..", "..", "packaging", "condor-ce", "62-htcondor-iri-offhost.conf"))
