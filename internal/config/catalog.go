@@ -84,5 +84,27 @@ func (c *Config) Catalog(lastModified time.Time) iri.Catalog {
 			LastModified: lm,
 		})
 	}
+	if c.PelicanFederation != "" {
+		cat.Resources = append(cat.Resources, iri.ResourceInfo{
+			ID:          c.PelicanResourceID(),
+			Name:        PelicanResourceName,
+			Description: "Pelican data federation " + c.PelicanFederation,
+			Group:       "storage",
+			Type:        iri.TypeServiceDTN,
+			Kind:        iri.KindOther,
+			SiteID:      c.Site.ID,
+			Attributes: map[string]any{
+				"schema_version":     profileSchemaVersion,
+				"transfer_protocols": []any{"urn:doe-iri:service:transfer-protocol:https"},
+				"transfer_endpoints": []any{c.PelicanFederation},
+			},
+			LastModified: lm,
+		})
+	}
 	return cat
+}
+
+// PelicanResourceID is the id of the Pelican service:dtn resource.
+func (c *Config) PelicanResourceID() string {
+	return ResourceID(c.Facility.ShortName, KindService, PelicanResourceName)
 }

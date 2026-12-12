@@ -119,6 +119,58 @@ func TestDefaults(t *testing.T) {
 	if len(c.Warnings) != 2 {
 		t.Errorf("warnings = %q, want the empty compute and auth warnings", c.Warnings)
 	}
+	if c.ServiceUser != "htcondor-iri" || c.StatusStore != StatusStoreHTCondorDB || c.AccountCoresPerNode != 0 ||
+		c.AccountDefaultAllocation != 0 || c.AccountAllocations != nil || c.AccountHistoryLimit != 100000 || c.PelicanFederation != "" {
+		t.Errorf("status/account defaults: %+v", c)
+	}
+}
+
+func TestAccountAndStorageKnobs(t *testing.T) {
+	c, err := FromParams(with(minimal(),
+		"IRI_ACCOUNT_SOURCE", "htcondor",
+		"IRI_ACCOUNT_ATTRIBUTE", "AcctGroup",
+		"IRI_ACCOUNT_CORES_PER_NODE", "64",
+		"IRI_ACCOUNT_DEFAULT_ALLOCATION", "1000.5",
+		"IRI_ACCOUNT_ALLOCATIONS", "UW-Madison_Physics:5000, proj:2 a:b:7",
+		"IRI_ACCOUNT_HISTORY_LIMIT", "5000",
+		"IRI_SERVICE_USER", "iri",
+		"IRI_STATUS_STORE", "Memory",
+		"IRI_PELICAN_FEDERATION_URL", "pelican://osg-htc.org/",
+		"IRI_FILESYSTEMS", "home staging scratch",
+		"IRI_FILESYSTEM_home_ROOT", "/home",
+		"IRI_FILESYSTEM_staging_ROOT", "/staging", "IRI_FILESYSTEM_staging_LOGICAL_NAME", "project",
+		"IRI_FILESYSTEM_staging_USER_PATH", "/staging/%u/", "IRI_FILESYSTEM_staging_TYPE", "nfs",
+		"IRI_FILESYSTEM_scratch_ROOT", "/scratch", "IRI_FILESYSTEM_scratch_PURGE_DAYS", "30",
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.AccountAttribute != "AcctGroup" || c.AccountCoresPerNode != 64 || c.AccountDefaultAllocation != 1000.5 || c.AccountHistoryLimit != 5000 {
+		t.Errorf("account knobs %+v", c)
+	}
+	want := map[string]float64{"UW-Madison_Physics": 5000, "proj": 2, "a:b": 7}
+	if len(c.AccountAllocations) != len(want) {
+		t.Errorf("allocations %v", c.AccountAllocations)
+	}
+	for k, v := range want {
+		if c.AccountAllocations[k] != v {
+			t.Errorf("allocation %s = %v, want %v", k, c.AccountAllocations[k], v)
+		}
+	}
+	if c.ServiceUser != "iri" || c.StatusStore != StatusStoreMemory || c.PelicanFederation != "pelican://osg-htc.org" {
+		t.Errorf("service/status/pelican %q %q %q", c.ServiceUser, c.StatusStore, c.PelicanFederation)
+	}
+	home, staging, scratch := c.Filesystems[0], c.Filesystems[1], c.Filesystems[2]
+	if home.UserPath != "/home/%u" || staging.UserPath != "/staging/%u" || staging.Type != "nfs" || scratch.UserPath != "/scratch" || scratch.PurgeDays != 30 {
+		t.Errorf("filesystems %+v", c.Filesystems)
+	}
+	var kinds []string
+	for _, r := range c.Resources() {
+		kinds = append(kinds, r.Kind+":"+r.Name)
+	}
+	if got := strings.Join(kinds, " "); got != "filesystem:home filesystem:staging filesystem:scratch service:pelican" {
+		t.Errorf("resources %s", got)
+	}
 }
 
 func TestValidation(t *testing.T) {
@@ -160,6 +212,25 @@ func TestValidation(t *testing.T) {
 		{"bad window", with(minimal(), "IRI_IDEMPOTENCY_HISTORY_WINDOW", "1d"), "IRI_IDEMPOTENCY_HISTORY_WINDOW"},
 		{"zero window", with(minimal(), "IRI_IDEMPOTENCY_HISTORY_WINDOW", "0"), "IRI_IDEMPOTENCY_HISTORY_WINDOW"},
 		{"relative state dir", with(minimal(), "IRI_STATE_DIR", "state"), "IRI_STATE_DIR"},
+		{"bad account attribute", with(minimal(), "IRI_ACCOUNT_ATTRIBUTE", "Project Name"), "IRI_ACCOUNT_ATTRIBUTE"},
+		{"bad cores per node", with(minimal(), "IRI_ACCOUNT_CORES_PER_NODE", "-1"), "IRI_ACCOUNT_CORES_PER_NODE"},
+		{"bad default allocation", with(minimal(), "IRI_ACCOUNT_DEFAULT_ALLOCATION", "lots"), "IRI_ACCOUNT_DEFAULT_ALLOCATION"},
+		{"allocation without hours", with(minimal(), "IRI_ACCOUNT_ALLOCATIONS", "proj"), "IRI_ACCOUNT_ALLOCATIONS"},
+		{"allocation negative", with(minimal(), "IRI_ACCOUNT_ALLOCATIONS", "proj:-5"), "IRI_ACCOUNT_ALLOCATIONS"},
+		{"allocation twice", with(minimal(), "IRI_ACCOUNT_ALLOCATIONS", "p:1 p:2"), "listed twice"},
+		{"zero history limit", with(minimal(), "IRI_ACCOUNT_HISTORY_LIMIT", "0"), "IRI_ACCOUNT_HISTORY_LIMIT"},
+		{"bad status store", with(minimal(), "IRI_STATUS_STORE", "sqlite"), "IRI_STATUS_STORE"},
+		{"bad pelican url", with(minimal(), "IRI_PELICAN_FEDERATION_URL", "ftp://x"), "IRI_PELICAN_FEDERATION_URL"},
+		{"bad purge days", with(minimal(), "IRI_FILESYSTEMS", "s", "IRI_FILESYSTEM_s_ROOT", "/s", "IRI_FILESYSTEM_s_LOGICAL_NAME", "scratch",
+			"IRI_FILESYSTEM_s_PURGE_DAYS", "soon"), "IRI_FILESYSTEM_s_PURGE_DAYS"},
+		{"user path outside root", with(minimal(), "IRI_FILESYSTEMS", "home", "IRI_FILESYSTEM_home_ROOT", "/home",
+			"IRI_FILESYSTEM_home_USER_PATH", "/data/%u"), "IRI_FILESYSTEM_home_USER_PATH"},
+		{"user path escapes root", with(minimal(), "IRI_FILESYSTEMS", "home", "IRI_FILESYSTEM_home_ROOT", "/home",
+			"IRI_FILESYSTEM_home_USER_PATH", "/home/../etc"), "IRI_FILESYSTEM_home_USER_PATH"},
+		{"user path relative", with(minimal(), "IRI_FILESYSTEMS", "home", "IRI_FILESYSTEM_home_ROOT", "/home",
+			"IRI_FILESYSTEM_home_USER_PATH", "%u"), "IRI_FILESYSTEM_home_USER_PATH"},
+		{"user path bad substitution", with(minimal(), "IRI_FILESYSTEMS", "home", "IRI_FILESYSTEM_home_ROOT", "/home",
+			"IRI_FILESYSTEM_home_USER_PATH", "/home/%g/%u"), "IRI_FILESYSTEM_home_USER_PATH"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -330,5 +401,20 @@ func TestCatalog(t *testing.T) {
 	}
 	if _, ok := tmp.Attributes["tier"]; ok {
 		t.Errorf("temporary has no registered tier, got %+v", tmp.Attributes)
+	}
+
+	// A Pelican federation is a service:dtn resource with no operations.
+	c, err = FromParams(with(minimal(), "IRI_PELICAN_FEDERATION_URL", "osdf://osg-htc.org"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat = c.Catalog(lm)
+	if len(cat.Resources) != 1 {
+		t.Fatalf("resources %+v", cat.Resources)
+	}
+	dtn := cat.Resources[0]
+	eps, _ := dtn.Attributes["transfer_endpoints"].([]any)
+	if dtn.Type != iri.TypeServiceDTN || dtn.Kind != iri.KindOther || dtn.ID != c.PelicanResourceID() || len(eps) != 1 || eps[0] != "osdf://osg-htc.org" {
+		t.Errorf("pelican %+v", dtn)
 	}
 }

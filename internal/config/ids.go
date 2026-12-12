@@ -14,7 +14,12 @@ var Namespace = uuid.MustParse("f7889fd7-4fdc-4fd0-8131-5989ce058e62")
 const (
 	KindCompute    = "compute"
 	KindFilesystem = "filesystem"
+	KindService    = "service"
 )
+
+// PelicanResourceName is the configured name of the Pelican service:dtn
+// resource.
+const PelicanResourceName = "pelican"
 
 // ResourceID is the id of the resource of the given kind and configured
 // name at the facility with the given short name: a UUIDv5 in Namespace
