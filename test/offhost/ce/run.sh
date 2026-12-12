@@ -99,6 +99,13 @@ chmod 0644 ./*.key
 rm -f ./*.csr ./*.srl ca.key'
 
 echo "== starting $COMPOSE_PROJECT_NAME"
+# Torn down on every exit, a failed setup step included, unless KEEP=1.
+teardown() {
+    if [[ "${KEEP:-0}" != 1 ]]; then
+        compose down -v --remove-orphans >/dev/null 2>&1 || true
+    fi
+}
+trap teardown EXIT
 compose up -d --no-build --quiet-pull
 CE=$(compose ps -q ce)
 REMOTE=$(compose ps -q ce-remote)
@@ -167,10 +174,13 @@ before=$(docker exec "$CE" condor_ce_status -schedd -af DaemonLastReconfigTime)
 docker exec "$CE" condor_ce_reconfig >/dev/null
 poll 60 "CE schedd reconfig" docker exec "$CE" bash -c \
     "t=\$(condor_ce_status -schedd -af DaemonLastReconfigTime); [[ \$t != undefined && \$t -gt $before ]]"
-# htcondordb reads its security settings at start only.
-oldpid=$(docker exec "$CE" pgrep -x htcondordb)
-docker exec "$CE" condor_ce_restart -daemon HTCONDORDB >/dev/null
-poll 60 "htcondordb restarted" docker exec "$CE" bash -c "p=\$(pgrep -x htcondordb) && [[ \$p != $oldpid ]]"
+# htcondordb reads its security settings at start only; the CE's master
+# stops and starts it (it is not a DaemonCore daemon, so there is no
+# condor_ce_restart for it).
+docker exec "$CE" condor_ce_off -daemon HTCONDORDB >/dev/null
+poll 60 "htcondordb stopped" docker exec "$CE" bash -c '! pgrep -x htcondordb'
+docker exec "$CE" condor_ce_on -daemon HTCONDORDB >/dev/null
+poll 60 "htcondordb started" docker exec "$CE" pgrep -x htcondordb
 
 echo "== htcondor-iri serve (IRI host, CE backend, REMOTE topology)"
 docker exec -d -u htcondor-iri "$REMOTE" bash -c 'exec /usr/sbin/htcondor-iri serve -debug > /tmp/iri-serve.log 2>&1'
@@ -338,7 +348,4 @@ for t in "${expected[@]}"; do
     fi
 done
 echo "== ${#expected[@]} expected results; exit $rc; results in $out/results.jsonl"
-if [[ "${KEEP:-0}" != 1 ]]; then
-    compose down -v --remove-orphans >/dev/null 2>&1 || true
-fi
 exit $rc

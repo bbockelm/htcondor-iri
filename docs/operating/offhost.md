@@ -189,7 +189,8 @@ The CE's schedd accepts `SCITOKENS` for `READ` and `WRITE` by default; the IDTOK
 
 ```sh
 sudo condor_ce_reconfig
-sudo condor_ce_restart -daemon HTCONDORDB
+sudo condor_ce_off -daemon HTCONDORDB
+sudo condor_ce_on -daemon HTCONDORDB
 ```
 
 ### Check the CE
