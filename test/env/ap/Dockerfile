@@ -9,8 +9,6 @@
 # Build through env.sh, which first writes the htcondordb source snapshot to
 # .build/htcondordb.tar.gz.
 
-ARG HTCONDOR_IMAGE=htcondor/mini:25.0-el9
-
 # --- htcondordb, built from a source snapshot ---------------------------------
 # Mirrors htcondordb's own Dockerfile.release: Go 1.27 (the SIMD engine's arm64
 # half needs it), pure Go, sibling modules resolved from GitHub. Runs on the
@@ -35,7 +33,8 @@ RUN --mount=type=cache,id=iri-ap-gomod,target=/go/pkg/mod \
  && cp packaging/htcondordb.conf /out/50-htcondordb.conf
 
 # --- the AP --------------------------------------------------------------------
-FROM ${HTCONDOR_IMAGE}
+# Named here, not through a build argument, so Dependabot can update it.
+FROM htcondor/mini:25.0-el9
 
 # Test users. Fixed uids, so assertions and the remote container agree.
 # htcondor-iri is the service account the co-located server runs as.

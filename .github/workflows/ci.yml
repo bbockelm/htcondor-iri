@@ -43,7 +43,8 @@ jobs:
         run: |
           go mod tidy
           (cd .github/tools && GOWORK=off go mod tidy)
-          git diff --exit-code -- go.mod go.sum .github/tools/go.mod .github/tools/go.sum ||
+          (cd test/deps && GOWORK=off go mod tidy)
+          git diff --exit-code -- go.mod go.sum .github/tools/go.mod .github/tools/go.sum test/deps/go.mod test/deps/go.sum ||
             { echo "::error::go.mod or go.sum is not tidy: run go mod tidy"; exit 1; }
 
       # Tracked files only, build tags included: golangci-lint does not see

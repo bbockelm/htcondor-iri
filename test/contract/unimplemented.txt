@@ -1,0 +1,6 @@
+# The operations htcondor-iri answers 501 for with every backend configured,
+# one operationId per line. The contract, client and differential runners
+# excuse these operations' 501s and their differences from the reference
+# implementation. unimplemented_test.go and the validator's compliance check
+# fail when the server's set differs from this list.
+chown

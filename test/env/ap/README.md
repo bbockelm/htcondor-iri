@@ -15,7 +15,7 @@ What the AP is configured with:
 - `UID_DOMAIN = TRUST_DOMAIN = iri-ap.test`. The pool signing key `/etc/condor/passwords.d/POOL` is created at first start, so IDTOKENs for `<user>@iri-ap.test` work.
 - Authentication is the shipped `security:recommended` default (`FS,IDTOKENS,KERBEROS,SCITOKENS,SSL`, FS first). Nothing reorders it.
 - `SCHEDD_DEBUG = D_COMMAND`: every command the schedd handles is logged with the authenticated identity (`Calling HandleReq <...> for command N (NAME) from <user> <peer>`).
-- htcondordb is built from a snapshot of `~/projects/htcondordb` (`origin/main` by default; `HTCONDORDB_REF` to change) and runs as `HTCONDORDB` in `DAEMON_LIST`/`DC_DAEMON_LIST` with `HTCONDORDB_SYNC_SCHEDD = true`, using the package's own `50-htcondordb.conf`.
+- htcondordb is built from a snapshot of `~/projects/htcondordb` (the tag of the version `test/deps/go.mod` requires by default; `HTCONDORDB_REF` to change) and runs as `HTCONDORDB` in `DAEMON_LIST`/`DC_DAEMON_LIST` with `HTCONDORDB_SYNC_SCHEDD = true`, using the package's own `50-htcondordb.conf`.
 - The htcondordb tables `iri_incidents` and `iri_events` are owned by `htcondor-iri@iri-ap.test` (`HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER`, `HTCONDORDB_TABLE_IRI_EVENTS_OWNER`); every other identity, `condor` included, can only read them.
 - `/usr/libexec/iri-firsttest/fsop-test.sh`: the stand-in for `htcondor-iri fsop` that the first tests' task jobs run.
 

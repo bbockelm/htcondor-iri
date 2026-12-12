@@ -1,0 +1,26 @@
+# Overlay on test/env/ce-condor/compose.yaml or test/env/ce-slurm/compose.yaml
+# for the REMOTE-topology test against an HTCondor-CE: the CE gets the name
+# its certificate carries on the network and the test's material at
+# /opt/offhost; ce-remote is the IRI host, with its own HTCondor
+# configuration and no HTCondor daemons. run.sh sets OFFHOST_DIR and
+# CE_IMAGE.
+services:
+  ce:
+    networks:
+      default:
+        aliases: [ce, ce.iri.test]
+    volumes:
+      - ${OFFHOST_DIR:?}:/opt/offhost:ro
+  ce-remote:
+    image: ${CE_IMAGE:?}
+    hostname: remote.iri.test
+    init: true
+    entrypoint: ["sleep", "infinity"]
+    environment:
+      CONDOR_CONFIG: /opt/offhost/remote.conf
+    volumes:
+      - ${OFFHOST_DIR:?}:/opt/offhost:ro
+    networks:
+      default:
+        aliases: [remote.iri.test]
+    depends_on: [ce]
