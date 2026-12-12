@@ -173,6 +173,21 @@ Read only with `IRI_TOPOLOGY = REMOTE`.
 | `IRI_TEST_TOKENS` | `false` | `true` lets a peer with HTCondor `ADMINISTRATOR` authorization install a temporary verification key for `htcondor-iri test-token` ([Self-test](self-test.md#test-tokens)). |
 | `IRI_TEST_TOKENS_LOCAL_ONLY` | `true` | The peer installing a test key must be on the server's host: `FS` authentication or a loopback address. `false` accepts any peer with `ADMINISTRATOR`. |
 
+## Web interface
+
+Read only with `IRI_WEB_ENABLE = true` ([Web interface](web-interface.md)).
+
+| Knob | Default | Meaning |
+|---|---|---|
+| `IRI_WEB_ENABLE` | `false` | Serve the web interface beside the API. Needs `IRI_PUBLIC_URL`: `https`, or `http` for `localhost`, with no path. |
+| `IRI_WEB_PROVIDER` | required | The entry of `IRI_AUTH_PROVIDERS`, of type `oidc`, that browsers log in through. Its mapfile maps the identity to an account. It must read a discovery document: not `JWKS_URL` without `DISCOVERY_URL`. |
+| `IRI_WEB_CLIENT_ID` | required | The OAuth2 client registered with that issuer, with redirect URI `IRI_PUBLIC_URL` + `/login/callback`. |
+| `IRI_WEB_CLIENT_SECRET_FILE` | | Absolute path of a file holding the client's secret. Empty: a public client. |
+| `IRI_WEB_SCOPES` | `openid` | Scopes requested at login, a list; must include `openid`. |
+| `IRI_WEB_ADMINS` | | Local accounts that see the admin views. |
+| `IRI_WEB_SESSION_LIFETIME` | `28800` | How long a login lasts. |
+| `IRI_WEB_ACTIVITY_WINDOW` | `1209600` | How far back the activity pages read history: the jobs that left the queue within it. |
+
 ## condor_master
 
 Co-located, the schedd host's `condor_master` starts the server:

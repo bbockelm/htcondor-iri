@@ -236,6 +236,8 @@ type Config struct {
 	// requires that peer to be on this host: FS authentication or a
 	// loopback address.
 	TestTokensLocalOnly bool
+	// Web configures the browser interface (IRI_WEB_*).
+	Web Web
 
 	// Warnings are problems that do not stop the server.
 	Warnings []string
@@ -494,6 +496,7 @@ func FromParams(p Params) (*Config, error) {
 	c.Jobs = r.jobs()
 	c.Tasks = r.tasks()
 	c.Issuer = readIssuer(&r, c)
+	c.Web = r.web(c)
 
 	if len(r.errs) > 0 {
 		return nil, &Error{Problems: r.errs}

@@ -32,6 +32,9 @@ type Discovery struct {
 	JWKSURI          string   `json:"jwks_uri"`
 	UserinfoEndpoint string   `json:"userinfo_endpoint"`
 	SigningAlgs      []string `json:"id_token_signing_alg_values_supported"`
+	// The endpoints of the authorization code flow, for browser login.
+	AuthorizationEndpoint string `json:"authorization_endpoint"`
+	TokenEndpoint         string `json:"token_endpoint"`
 }
 
 // KeySourceConfig configures a KeySource. Either JWKSURL or DiscoveryURL
