@@ -103,7 +103,7 @@ func (f *fakeSchedd) ConfigVal(_ context.Context, name string) (string, bool, er
 
 func goodSchedd() *fakeSchedd {
 	return &fakeSchedd{
-		user: "htcondor-iri@example.org", name: "ap.example.org", version: "$CondorVersion: 25.0.0 $",
+		user: "condor@example.org", name: "ap.example.org", version: "$CondorVersion: 25.0.0 $",
 		vals: map[string]string{
 			"SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY": "1",
 			"START_LOCAL_UNIVERSE":             docStartLocal,
@@ -262,11 +262,11 @@ func TestSchedd(t *testing.T) {
 		status  Status
 		sub     string
 	}{
-		{"healthy", "AP", func(*fakeSchedd) {}, "reachable", Pass, "maps the server to htcondor-iri@example.org"},
+		{"healthy", "AP", func(*fakeSchedd) {}, "reachable", Pass, "maps the server to condor@example.org"},
 		{"version", "AP", func(*fakeSchedd) {}, "version", Pass, "ap.example.org runs $CondorVersion: 25.0.0 $"},
 		{"no version", "AP", func(f *fakeSchedd) { f.verErr = errors.New("no ad") }, "version", Warn, "not found"},
-		{"refused", "AP", func(f *fakeSchedd) { f.pingErr = errors.New("PERMISSION DENIED") }, "reachable", Fail, "does not answer as htcondor-iri"},
-		{"wrong identity", "AP", func(f *fakeSchedd) { f.user = "condor@example.org" }, "identity", Fail, `"condor@example.org"`},
+		{"refused", "AP", func(f *fakeSchedd) { f.pingErr = errors.New("PERMISSION DENIED") }, "reachable", Fail, "does not answer as condor"},
+		{"wrong identity", "AP", func(f *fakeSchedd) { f.user = "htcondor-iri@example.org" }, "identity", Fail, `"htcondor-iri@example.org"`},
 		{"flush delay", "AP", func(*fakeSchedd) {}, "flush-delay", Pass, "= 1"},
 		{"flush delay unset", "AP", func(f *fakeSchedd) { delete(f.vals, "SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY") }, "flush-delay", Warn, "unset"},
 		{"flush delay high", "AP", func(f *fakeSchedd) { f.vals["SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY"] = "5" }, "flush-delay", Warn, "up to 5 s late"},

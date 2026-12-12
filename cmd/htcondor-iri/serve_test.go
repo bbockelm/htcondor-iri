@@ -3,12 +3,13 @@ package main
 import (
 	"io"
 	"log/slog"
-	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/bbockelm/htcondor-iri/internal/config"
+	"github.com/htcondor/cedar/security"
 )
 
 type params map[string]string
@@ -48,33 +49,26 @@ func TestBuildAuthenticators(t *testing.T) {
 	}
 }
 
-func TestLogFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "IriLog")
-	for i, msg := range []string{"first run", "second run"} {
-		f, err := openLogFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		newLogger(f, false).Info(msg, "run", i)
-		// The libraries' default logger follows, at warnings and above.
-		slog.Info("library chatter")
-		slog.Warn("library warning")
-		if err := f.Close(); err != nil {
-			t.Fatal(err)
-		}
+// TestScrubInheritedSecrets: after the server imports condor_master's
+// sessions, a process it starts does not receive them.
+func TestScrubInheritedSecrets(t *testing.T) {
+	// The import runs once a process; done already, it removes nothing,
+	// and scrubInheritedSecrets must.
+	_, _ = security.ImportInheritedSessions()
+	for _, name := range inheritedSecrets {
+		t.Setenv(name, "secret-session-key")
 	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
-	b, err := os.ReadFile(path)
+	scrubInheritedSecrets()
+	out, err := exec.Command("sh", "-c", "env").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := string(b)
-	if strings.Count(got, "\n") != 4 || !strings.Contains(got, "msg=\"first run\"") ||
-		!strings.Contains(got, "msg=\"second run\"") || strings.Count(got, "library warning") != 2 ||
-		strings.Contains(got, "library chatter") {
-		t.Errorf("log file (appended across two opens, library INFO filtered):\n%s", got)
+	for _, name := range inheritedSecrets {
+		if strings.Contains(string(out), name+"=") {
+			t.Errorf("a child process received %s", name)
+		}
 	}
-	if _, err := openLogFile(filepath.Join(t.TempDir(), "missing", "IriLog")); err == nil {
-		t.Error("a log file in a missing directory opened")
+	if strings.Contains(string(out), "secret-session-key") {
+		t.Error("a child process received the session key")
 	}
 }

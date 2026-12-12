@@ -191,7 +191,7 @@ Static facts come from configuration. Facts that operators change while the serv
 
 - The mirror lags the schedd by seconds. Client polling tolerates that; the idempotency guard does not, so it reads the live queue from the schedd and only history from the mirror.
 - htcondordb follows the schedd's job queue log. A submit is a durable commit and appears within a fraction of a second, but a status change is not: the schedd writes it out within `SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY` seconds (default 5). Every deployment's schedd should set `SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY = 1`, so a job's or task's new state reaches the mirror within about a second. The tasks backend still reads an unfinished task from the schedd.
-- The `iri_*` tables are owned by the `htcondor-iri` identity with htcondordb's per-table owner knobs, `HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = htcondor-iri@<domain>` and `HTCONDORDB_TABLE_IRI_EVENTS_OWNER = htcondor-iri@<domain>`. Every other session, DAEMON included, is refused writes; reads are unchanged. Ownership only restricts: the `htcondor-iri` identity still needs `WRITE` through `ALLOW_WRITE`. Without the owner knobs, any peer at `WRITE` could create, write or drop these tables, including the incidents shown on the public status page.
+- The `iri_*` tables are owned by the server's identity (`condor` co-located, `htcondor-iri` off-host) with htcondordb's per-table owner knobs, `HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = condor@<domain>` and `HTCONDORDB_TABLE_IRI_EVENTS_OWNER = condor@<domain>`. Every other session is refused writes; reads are unchanged. Ownership only restricts: the server's identity still needs `WRITE` through `ALLOW_WRITE`. Without the owner knobs, any peer at `WRITE` could create, write or drop these tables, including the incidents shown on the public status page.
 - Secrets never go in htcondordb. Its encryption at rest protects stored data, but a peer that can READ a table gets values back decrypted, and some APs allow READ without authentication.
 
 **Encryption.** The only secrets htcondor-iri keeps are the SciTokens issuer's private keys, which exist only off-host (section 3.7). They live in a small JSON file, `issuer.json` in `IRI_STATE_DIR`, on the IRI host, sealed with the envelope scheme golang-htcondor already uses:
@@ -230,11 +230,13 @@ The incident and event subcommands write the htcondordb tables over dbrpc, authe
 
 ```
 DAEMON_LIST = $(DAEMON_LIST) IRI
+DC_DAEMON_LIST = +IRI
 IRI = /usr/sbin/htcondor-iri
 IRI_ARGS = serve
 ```
 
-- It is not a DaemonCore daemon and is not in `DC_DAEMON_LIST`. The master starts it and restarts it when it exits; `condor_off -daemon IRI` and `condor_on -daemon IRI` stop and start it. (`condor_restart -daemon IRI` does not work: it sends the shutdown command to the daemon itself, which has no command socket.) With `condor_master` its standard error is `/dev/null`, so it logs to `IRI_LOG`. htcondor-api's `HTTP_API` daemon runs on ap2001 the same way.
+- It is a DaemonCore daemon built on golang-htcondor's `daemon` package (subsystem `IRI`): a command socket handed over by the master through the shared port, `DC_SET_READY` and keepalives, `condor_off`/`condor_on`/`condor_restart -daemon IRI`, `condor_reconfig` applied live except for the settings that need a restart, a collector ad (`MyType = "IRI"`), and an audit journal served over `AUDIT_READ`. With `condor_master` its standard error is `/dev/null`, so it logs to `IRI_LOG`.
+- It runs as HTCondor's daemons do. Started as root, it reads the signing key, the TLS key pair and the web client secret and binds its sockets; then the `daemon` package (golang-htcondor's droppriv) makes `IRI_SERVICE_USER`, `condor`, the effective user and group and keeps root as the saved user id, and a thread raises itself to root only to read a root-only credential (droppriv's OpenAsRoot). Its log and audit journal are in `$(LOG)`, as the other daemons' are.
 - It reads the schedd's own configuration. On a CE the CE's `condor_master` starts it and the knobs go in `/etc/condor-ce/config.d/`.
 - Acting as the user: IDTOKENs signed with the host's own signing key (section 4.2). The server already runs with the host's privileges, so this adds no trust.
 - CE route checks run `condor_ce_job_router_info` directly, and `account/slurm` runs `sacctmgr` and `sshare` directly.
@@ -462,7 +464,7 @@ No response is stored anywhere: the job is the record. A server killed between t
 - Layout: `iri/`, `backend/{ap,ce}/`, `tasks/`, `fsop/`, `account/{htcondor,slurm}/`, `auth/{amsc,oidc}/`, `store/`, `cmd/htcondor-iri/`, `spec/` (pinned YAML + overlay), `test/` (section 6).
 - `Makefile` targets: `build`, `test`, `lint`, `fmt`, `vet`, `spec` (fetch the pinned spec), `generate`, `conformance` (IRI validator against a running server), `packages`, `clean`.
 - Packages: RPM and deb through nfpm. They install the binary, a disabled `config.d` drop-in for each of HTCondor and HTCondor-CE that adds `IRI` to `DAEMON_LIST`, the disabled CE `IDTOKENS` drop-in (section 4.2), and a systemd unit for off-host use.
-- Co-located, `condor_master` starts the server; it reads its signing key as root, then gives up root for good and runs as `htcondor-iri`. Off-host, systemd or a container runtime starts it as `htcondor-iri`.
+- Co-located, `condor_master` starts the server; it reads its signing key as root, then runs as `condor` with root saved. Off-host, systemd or a container runtime starts it as `htcondor-iri`.
 - A container image for off-host deployments.
 - Releases: GitHub Releases; the release workflow runs on `release: published`.
 

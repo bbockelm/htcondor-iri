@@ -1,8 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -10,10 +14,12 @@ import (
 	"time"
 
 	"github.com/PelicanPlatform/classad/classad"
+	"github.com/htcondor/golang-htcondor/audit"
 
 	"github.com/bbockelm/htcondor-iri/account/allocation"
 	"github.com/bbockelm/htcondor-iri/account/allocation/allocationtest"
 	"github.com/bbockelm/htcondor-iri/internal/config"
+	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
 	"github.com/bbockelm/htcondor-iri/store"
 )
 
@@ -184,3 +190,37 @@ func TestAllocationCLI(t *testing.T) {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+// TestAllocationChangesReported: a changing subcommand reports what it
+// did to the running server; a usage error reports nothing.
+func TestAllocationChangesReported(t *testing.T) {
+	t.Setenv("CONDOR_CONFIG", "ONLY_ENV")
+	got := reports(t)
+	conf := exampleConfig(t)
+	ok := func(_ []string, stdout, _ io.Writer) error {
+		fmt.Fprintln(stdout, "alloc-1")
+		return nil
+	}
+	var out, errb bytes.Buffer
+	args := []string{"-config", conf, "-project", "physics-lab", "-reason=FY27 award"}
+	if err := reported("create", ok)(args, &out, &errb); err != nil {
+		t.Fatal(err)
+	}
+	failing := func([]string, io.Writer, io.Writer) error { return errors.New("no htcondordb") }
+	if err := reported("delete", failing)([]string{"-config", conf}, &out, &errb); err == nil {
+		t.Fatal("the failure was lost")
+	}
+	usage := func([]string, io.Writer, io.Writer) error { return errUsage }
+	_ = reported("set", usage)([]string{"-config", conf}, &out, &errb)
+	r := *got
+	if len(r) != 2 {
+		t.Fatalf("reported %d events: %+v", len(r), r)
+	}
+	if r[0].Type != iriaudit.Allocation || r[0].Subject != "alloc-1" || r[0].Details["Action"] != "create" ||
+		r[0].Details["Project"] != "physics-lab" || r[0].Details["ChangeReason"] != "FY27 award" || r[0].Outcome != audit.OutcomeSuccess {
+		t.Errorf("create reported as %+v", r[0])
+	}
+	if r[1].Outcome != audit.OutcomeFailure || r[1].Details["Failure"] != "no htcondordb" {
+		t.Errorf("failed delete reported as %+v", r[1])
+	}
+}

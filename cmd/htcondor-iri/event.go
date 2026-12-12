@@ -11,7 +11,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/htcondor/golang-htcondor/audit"
 
+	"github.com/bbockelm/htcondor-iri/internal/daemoncmd"
+	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
 	"github.com/bbockelm/htcondor-iri/store"
 )
 
@@ -59,7 +62,7 @@ func eventAdd(args []string, stdout, stderr io.Writer) error {
 		fs.Usage()
 		return errUsage
 	}
-	e, err := cliSetup(*file, stdout)
+	e, err := cliSetup(*file, stdout, stderr)
 	if err != nil {
 		return err
 	}
@@ -84,9 +87,15 @@ func eventAdd(args []string, stdout, stderr io.Writer) error {
 			ev.Name = in.Name
 		}
 	}
+	rep := daemoncmd.Event{Type: iriaudit.StatusEvent, Subject: ev.ID, Details: map[string]any{
+		"Action": "add", "Resource": ev.ResourceID, "Status": string(ev.Status), "Incident": ev.IncidentID,
+	}}
 	if err := e.store.PutEvents(ctx, ev); err != nil {
+		rep.Outcome, rep.Reason = audit.OutcomeFailure, "store_failed"
+		report(stderr, e.cfg, rep)
 		return err
 	}
+	report(stderr, e.cfg, rep)
 	fmt.Fprintln(stdout, ev.ID)
 	return nil
 }
@@ -101,7 +110,7 @@ func eventList(args []string, stdout, stderr io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	e, err := cliSetup(*file, stdout)
+	e, err := cliSetup(*file, stdout, stderr)
 	if err != nil {
 		return err
 	}

@@ -99,7 +99,7 @@ SCITOKENS "$iss,bob-sub" bob
 SCITOKENS "$iss,ops-sub" ops
 EOF
 
-if ! docker image inspect iri-ap:dev >/dev/null 2>&1; then
+if ! docker image inspect "${IRI_AP_IMAGE:-iri-ap:dev}" >/dev/null 2>&1; then
     log "building iri-ap:dev"
     "$envdir/env.sh" build
 fi

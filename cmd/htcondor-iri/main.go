@@ -43,6 +43,7 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	args = daemonCoreArgs(args)
 	if len(args) == 0 || args[0] == "-h" || args[0] == "-help" || args[0] == "--help" || args[0] == "help" {
 		usage(stderr)
 		if len(args) == 0 {
@@ -57,6 +58,35 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	return cmd.run(args[1:], stdout, stderr)
+}
+
+// daemonCoreArgs moves the DaemonCore options condor_master puts before
+// the arguments from IRI_ARGS (htcondor-iri -local-name IRI serve) to after
+// the subcommand, where serve reads them.
+func daemonCoreArgs(args []string) []string {
+	var dc []string
+	i := 0
+	for i < len(args) {
+		switch args[i] {
+		case "-local-name", "-sock":
+			if i+1 >= len(args) {
+				return args
+			}
+			dc = append(dc, args[i], args[i+1])
+			i += 2
+			continue
+		case "-f", "-t":
+			dc = append(dc, args[i])
+			i++
+			continue
+		}
+		break
+	}
+	if len(dc) == 0 || i >= len(args) {
+		return args
+	}
+	out := append([]string{args[i]}, dc...)
+	return append(out, args[i+1:]...)
 }
 
 func usage(w io.Writer) {

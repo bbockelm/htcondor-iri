@@ -11,204 +11,359 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
+
+	"github.com/htcondor/cedar/security"
+	"github.com/htcondor/golang-htcondor/audit"
+	htcconfig "github.com/htcondor/golang-htcondor/config"
+	"github.com/htcondor/golang-htcondor/daemon"
+	"github.com/htcondor/golang-htcondor/logging"
 
 	"github.com/bbockelm/htcondor-iri/auth"
 	"github.com/bbockelm/htcondor-iri/condor"
 	"github.com/bbockelm/htcondor-iri/internal/config"
-	"github.com/bbockelm/htcondor-iri/iri"
+	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
+	"github.com/bbockelm/htcondor-iri/internal/privdrop"
+	"github.com/bbockelm/htcondor-iri/internal/safefs"
 	"github.com/bbockelm/htcondor-iri/issuer"
 	"github.com/bbockelm/htcondor-iri/principal"
+	"github.com/bbockelm/htcondor-iri/store/keystore"
 )
 
-func runServe(args []string, _, stderr io.Writer) int {
+// Subsys is the server's HTCondor subsystem: it names IRI_LOG, IRI_DEBUG,
+// MAX_IRI_LOG, IRI_AUDIT_LOG, IRI_ADDRESS_FILE and the daemon ad.
+const Subsys = "IRI"
+
+// serveFlags are serve's command line.
+type serveFlags struct {
+	file, listen, localName string
+	debug                   bool
+}
+
+func parseServeFlags(args []string, stderr io.Writer) (serveFlags, error) {
+	var f serveFlags
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	file := fs.String("config", "", "root HTCondor configuration file (default: $CONDOR_CONFIG)")
-	listen := fs.String("listen", "", "listen address, overriding IRI_LISTEN")
-	debug := fs.Bool("debug", false, "log at debug level")
-	if err := fs.Parse(args); err != nil {
+	fs.StringVar(&f.file, "config", "", "root HTCondor configuration file (default: $CONDOR_CONFIG)")
+	fs.StringVar(&f.listen, "listen", "", "listen address, overriding IRI_LISTEN")
+	fs.BoolVar(&f.debug, "debug", false, "log every destination at debug level")
+	// condor_master passes these to a daemon in DC_DAEMON_LIST.
+	fs.StringVar(&f.localName, "local-name", "", "HTCondor local name (passed by condor_master)")
+	_ = fs.String("sock", "", "shared-port endpoint name (passed by condor_master; the socket itself is inherited)")
+	_ = fs.Bool("f", false, "run in the foreground (always)")
+	_ = fs.Bool("t", false, "log to standard error (ignored; IRI_LOG decides)")
+	err := fs.Parse(args)
+	return f, err
+}
+
+func runServe(args []string, _, stderr io.Writer) int {
+	f, err := parseServeFlags(args, stderr)
+	if err != nil {
 		return 2
 	}
-	log := newLogger(stderr, *debug)
+	scrubInheritedSecrets()
+	level := slog.LevelInfo
+	if f.debug {
+		level = slog.LevelDebug
+	}
+	log, early := newEarlyLog(stderr, level)
+	// Until the daemon log exists, the client libraries log here too, at
+	// warnings and above.
+	slog.SetDefault(slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: max(level, slog.LevelWarn)})))
 
-	cfg, err := loadConfig(*file)
+	hc, err := htcconfig.NewWithOptions(htcconfig.ConfigOptions{Subsystem: Subsys, LocalName: f.localName, ConfigFile: f.file})
+	if err != nil {
+		log.Error("cannot read the HTCondor configuration", "error", err)
+		return 1
+	}
+	cfg, err := config.FromParams(hc)
 	if err != nil {
 		log.Error("configuration refused", "error", err)
 		return 1
 	}
-	if cfg.LogFile != "" {
-		f, err := openLogFile(cfg.LogFile)
-		if err != nil {
-			log.Error("cannot open IRI_LOG", "error", err)
-			return 1
-		}
-		defer func() { _ = f.Close() }()
-		log = newLogger(f, *debug)
+	if f.listen != "" {
+		cfg.Listen = f.listen
 	}
 	for _, w := range cfg.Warnings {
 		log.Warn("configuration", "warning", w)
 	}
-	if *listen != "" {
-		cfg.Listen = *listen
-	}
+	rec := iriaudit.New()
+	ctx := context.Background()
 
-	auths, chain, err := buildAuthenticators(cfg, log)
+	// As root: everything that needs it, then give it up for good.
+	rp, err := rootPhase(ctx, cfg, hc, rec, log)
 	if err != nil {
-		log.Error("authentication setup failed", "error", err)
+		log.Error("startup failed", "error", err)
 		return 1
 	}
-	// Off-host, the SciTokens issuer is how the server acts as a user
-	// toward the schedd, and its metadata and JWKS are served beside the
-	// API for the schedd host to fetch. It exists before the schedd
-	// connection, which presents its tokens.
-	var iss *issuer.Issuer
-	var remote condor.Credentials
-	if cfg.Topology == config.TopologyRemote {
-		var closeIssuer func()
-		iss, closeIssuer, err = remoteIssuer(context.Background(), cfg, log)
+	defer rp.close()
+
+	// The daemon: its log (IRI_LOG, rotated at MAX_IRI_LOG, levels from
+	// IRI_DEBUG), its audit journal (IRI_AUDIT_LOG), and condor_master's
+	// readiness and keepalive. Built after the drop so its files belong to
+	// the account the server runs as.
+	opts := daemon.Options{Subsys: Subsys, LocalName: f.localName, Config: hc}
+	if cfg.LogFile != "" {
+		// The log the configuration resolved, its default included; the
+		// daemon package's own default is $(LOG)/IriLog.
+		hc.Set(Subsys+"_LOG", cfg.LogFile)
+	}
+	if cfg.LogFile == "" {
+		// No IRI_LOG: standard error, as before.
+		opts.Logger, err = logging.New(&logging.Config{
+			OutputPath: "stderr", DestinationLevels: logging.ParseDestinationLevels(Subsys, hc),
+			DefaultLevel: logging.DefaultDaemonLevel, SkipGlobalInstall: true,
+		})
 		if err != nil {
-			log.Error("SciTokens issuer setup failed", "error", err)
+			log.Error("cannot build the log", "error", err)
 			return 1
 		}
-		defer closeIssuer()
-		remote = iss
 	}
-
-	conn := newConditionalConn(cfg, remote)
-	lim := buildLimits(cfg, log)
-	lim.attach(conn)
-	if conn.err != nil {
-		log.Warn("no schedd connection", "error", conn.err)
+	switch {
+	case rp.drop:
+		// The daemon package makes the service account the effective one,
+		// root kept as the saved uid.
+		hc.Set("CONDOR_IDS", fmt.Sprintf("%d.%d", rp.id.UID, rp.id.GID))
+		hc.Set("DROP_PRIVILEGES", "true")
+	case os.Geteuid() == 0:
+		// IRI_DROP_PRIVILEGES = false, or not Linux: stay root.
+		hc.Set("DROP_PRIVILEGES", "false")
 	}
-	account, err := buildAccount(cfg, conn, log)
+	d, err := daemon.New(opts)
 	if err != nil {
-		log.Error("account setup failed", "error", err)
+		log.Error("daemon setup failed", "error", err)
 		return 1
 	}
-	compute, err := buildCompute(cfg, conn, account, log)
-	if err != nil {
-		log.Error("compute setup failed", "error", err)
-		return 1
+	if rp.drop {
+		// A switch that did not happen as it should is fatal.
+		if err := privdrop.Check(rp.id); err != nil {
+			log.Error("switching to the service account failed", "error", err)
+			return 1
+		}
+		log.Info("running as the service account, with root saved", "user", rp.id.Name, "uid", rp.id.UID, "gid", rp.id.GID)
+		rec.PrivilegesDropped(ctx, rp.id.Name, rp.id.UID, rp.id.GID)
 	}
-	tasks, err := buildTasks(cfg, conn, log)
-	if err != nil {
-		log.Error("filesystem task setup failed", "error", err)
-		return 1
+	applyLogLevels(d, hc, f.debug)
+	d.OnReconfig(func(c *htcconfig.Config) { applyLogLevels(d, c, f.debug) })
+	dlog := d.Logger().Slog(logging.DestinationGeneral)
+	if cfg.LogFile != "" {
+		early.replay(dlog.Handler())
 	}
+	// The client libraries log through slog's default logger, at INFO for
+	// every connection: their records go to the schedd destination, which
+	// IRI_DEBUG sets (warnings by default).
+	slog.SetDefault(d.Logger().Slog(logging.DestinationSchedd))
+	rec.Attach(journalOf(d))
 
-	st := buildStatus(cfg, conn, log)
-	web, err := buildWeb(cfg, chain, conn, st, log)
+	err = runDaemon(ctx, d, cfg, rp, rec, dlog, f.listen)
 	if err != nil {
-		log.Error("web interface setup failed", "error", err)
-		return 1
-	}
-	if web != nil {
-		// The pages call the API with session tokens.
-		auths = append([]principal.Authenticator{web.SessionTokens()}, auths...)
-	}
-
-	deps := iri.Deps{
-		Catalog:        cfg.Catalog(time.Now()),
-		PublicURL:      cfg.PublicURL,
-		TrustedProxies: cfg.TrustedProxies,
-		Authenticators: auths,
-		// An upload's body is bounded by the task backend's own limit.
-		MaxRequestBytes: cfg.HTTP.MaxRequestBytes,
-		MaxUploadBytes:  cfg.Tasks.UploadLimit,
-		Status:          st,
-		Account:         account,
-		Storage:         buildStorage(cfg),
-		Compute:         compute,
-		Tasks:           tasks,
-		Logger:          log,
-	}
-	handler := iri.New(deps)
-	if web != nil {
-		defer web.Close()
-		handler = web.Mount(handler)
-	}
-	if iss != nil {
-		handler = iss.Mount(handler)
-	}
-	handler = lim.wrap(handler, cfg, iss, log)
-
-	// Everything that needs root has been read: the signing key (into
-	// conn's minter), the web client secret, the TLS key pair and IRI_LOG
-	// (opened). The
-	// listener is bound now too, in case IRI_LISTEN is a privileged port.
-	ln, tlsCfg, err := bindListener(cfg)
-	if err != nil {
-		log.Error("cannot listen", "error", err)
-		return 1
-	}
-	if err := dropPrivileges(cfg, log); err != nil {
-		_ = ln.Close()
-		log.Error("cannot give up root", "error", err)
-		return 1
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	defer survivesHangup(log)()
-	startBackground(ctx)
-	go lim.report(ctx, log)
-	if err := serve(ctx, cfg, ln, tlsCfg, handler, log); err != nil {
-		log.Error("server failed", "error", err)
+		dlog.Error("server failed", "error", err)
 		return 1
 	}
 	return 0
 }
 
-// newLogger returns the server's logger writing to w, and makes the slog
-// default (which the HTCondor client libraries log through) write there too.
-func newLogger(w io.Writer, debug bool) *slog.Logger {
-	level := slog.LevelInfo
-	if debug {
-		level = slog.LevelDebug
+// inheritedSecrets are the environment variables condor_master passes
+// session keys in.
+var inheritedSecrets = []string{security.EnvCondorPrivateInherit, "_" + security.EnvCondorPrivateInherit}
+
+// scrubInheritedSecrets imports the sessions condor_master passed and
+// removes them from the environment, so no process the server starts
+// (sacctmgr, the CE's route check) receives them.
+func scrubInheritedSecrets() {
+	_, _ = security.ImportInheritedSessions()
+	for _, name := range inheritedSecrets {
+		_ = os.Unsetenv(name)
 	}
-	// The HTCondor client libraries log every connection at INFO through
-	// slog's default logger; keep that to warnings unless debugging.
-	libLevel := slog.LevelWarn
-	if debug {
-		libLevel = slog.LevelDebug
-	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: libLevel})))
-	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: level}))
 }
 
-// openLogFile opens path (IRI_LOG) for appending, creating it if needed.
-// Appending keeps earlier runs' lines across condor_master restarts and
-// lets logrotate's copytruncate work.
-func openLogFile(path string) (*os.File, error) {
-	return os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+// journalOf is the daemon's audit journal as an AppRecorder, nil when it
+// keeps none.
+func journalOf(d *daemon.Daemon) audit.AppRecorder {
+	if j := d.Audit(); j != nil {
+		return j
+	}
+	return nil
 }
 
-// survivesHangup catches SIGHUP until the returned function is called.
-// condor_master sends SIGHUP to the daemons it starts on every
-// condor_reconfig, and its default action would end the server. It is
-// caught rather than ignored: an ignored signal stays ignored in the
-// commands the server runs.
-func survivesHangup(log *slog.Logger) func() {
-	hup := make(chan os.Signal, 1)
-	signal.Notify(hup, syscall.SIGHUP)
-	done := make(chan struct{})
-	go func() {
-		for {
-			select {
-			case <-hup:
-				log.Info("SIGHUP received (condor_reconfig); the configuration is read at start only: restart the server to apply changes")
-			case <-done:
-				return
-			}
+// applyLogLevels sets the log levels from IRI_DEBUG, with the schedd
+// destination (the client libraries' per-connection chatter) at warnings
+// unless IRI_DEBUG names it; -debug puts everything at debug.
+func applyLogLevels(d *daemon.Daemon, c *htcconfig.Config, debug bool) {
+	levels := logging.ParseDestinationLevels(Subsys, c)
+	if _, set := levels[logging.DestinationSchedd]; !set {
+		levels[logging.DestinationSchedd] = logging.VerbosityWarn
+	}
+	def := logging.DefaultDaemonLevel
+	if debug {
+		for k := range levels {
+			levels[k] = logging.VerbosityDebug
 		}
-	}()
-	return func() {
-		signal.Stop(hup)
-		close(done)
+		def = logging.VerbosityDebug
 	}
+	d.Logger().ApplyLevels(levels, def)
+}
+
+// rootParts is what the server reads and binds before it gives up root.
+type rootParts struct {
+	conn   *conditionalConn
+	iss    *issuer.Issuer
+	httpLn net.Listener
+	tlsCfg *tls.Config
+	cmdLn  net.Listener // the command socket's own bind, outside condor_master
+	// webSecret is IRI_WEB_CLIENT_SECRET_FILE's content, read as root.
+	webSecret string
+	// id is the account the server runs as when drop (started as root).
+	id      privdrop.Identity
+	drop    bool
+	closeFn []func()
+}
+
+func (rp *rootParts) close() {
+	for i := len(rp.closeFn) - 1; i >= 0; i-- {
+		rp.closeFn[i]()
+	}
+}
+
+// rootPhase does, in order, everything that needs root before the server
+// switches to its account: checks the directories of the files it writes
+// as that account, sets up the off-host issuer, reads the signing key
+// (into the schedd connection's minter), reads the web client secret and
+// hands over the web session files, reads the TLS key pair, binds
+// IRI_LISTEN (which may be a privileged port) and, outside condor_master,
+// the command socket. The daemon package then makes the account the
+// effective one, with root saved, as HTCondor's daemons run.
+func rootPhase(ctx context.Context, cfg *config.Config, hc *htcconfig.Config, rec *iriaudit.Recorder, log *slog.Logger) (*rootParts, error) {
+	rp := &rootParts{}
+	id, drop, err := dropTarget(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	// The files the server writes as its account are in directories that
+	// account can use.
+	owner := safefs.Process()
+	if drop {
+		owner = safefs.Owner{UID: id.UID, GID: id.GID, Chown: true}
+	}
+	if err := prepareFiles(cfg, hc, owner, log); err != nil {
+		return nil, err
+	}
+	rp.id, rp.drop = id, drop
+
+	// Off-host, the SciTokens issuer is how the server acts as a user
+	// toward the schedd, and its metadata and JWKS are served beside the
+	// API for the schedd host to fetch. It exists before the schedd
+	// connection, which presents its tokens.
+	var remote condor.Credentials
+	if cfg.Topology == config.TopologyRemote {
+		iss, closeIssuer, err := remoteIssuer(ctx, cfg, log, func(k keystore.Key) {
+			rec.KeyGenerated(ctx, "server", "generated", k.ID, k.Algorithm, k.ActiveFrom)
+		})
+		if err != nil {
+			return nil, fmt.Errorf("SciTokens issuer setup: %w", err)
+		}
+		rp.closeFn = append(rp.closeFn, closeIssuer)
+		rp.iss = iss
+		remote = rec.Credentials(iss, iss.URL())
+	}
+	rp.conn = newConditionalConn(cfg, remote)
+	if rp.conn.err != nil {
+		log.Warn("no schedd connection", "error", rp.conn.err)
+	}
+	// The web interface's client secret, and its session file, which the
+	// server keeps writing after the drop.
+	if rp.webSecret, err = webSecret(cfg); err != nil {
+		rp.close()
+		return nil, err
+	}
+	if drop {
+		if err := prepareWebSessions(cfg, id); err != nil {
+			rp.close()
+			return nil, err
+		}
+	}
+
+	rp.httpLn, rp.tlsCfg, err = bindListener(cfg)
+	if err != nil {
+		rp.close()
+		return nil, fmt.Errorf("cannot listen: %w", err)
+	}
+	rp.closeFn = append(rp.closeFn, func() { _ = rp.httpLn.Close() })
+	if !daemon.UnderCondorMaster() {
+		// condor_master hands its daemons their command socket; anywhere
+		// else it is bound here, in case IRI_COMMAND_LISTEN is privileged.
+		// It is used only if no shared port server takes the daemon.
+		rp.cmdLn, err = net.Listen("tcp", cfg.CommandListen)
+		if err != nil {
+			rp.close()
+			return nil, fmt.Errorf("IRI_COMMAND_LISTEN: %w", err)
+		}
+	}
+
+	// Started without root but with CAP_NET_BIND_SERVICE (the systemd
+	// unit): the listeners are bound, so the capability goes, and the
+	// commands the server runs do not inherit it.
+	if released, err := privdrop.ReleaseBindCapability(); err != nil {
+		if !errors.Is(err, syscall.ENOTSUP) {
+			rp.close()
+			return nil, fmt.Errorf("cannot give up CAP_NET_BIND_SERVICE: %w", err)
+		}
+		log.Warn("CAP_NET_BIND_SERVICE kept: this build cannot change the capabilities of every thread", "error", err)
+	} else if released {
+		log.Info("gave up CAP_NET_BIND_SERVICE after binding the listeners")
+	}
+
+	if !drop && os.Geteuid() == 0 {
+		log.Warn("running as root: IRI_DROP_PRIVILEGES is false or this is not Linux")
+	}
+	return rp, nil
+}
+
+// addressFile is IRI_ADDRESS_FILE, by default $(LOG)/.iri_address; ""
+// without LOG.
+func addressFile(p interface{ Get(string) (string, bool) }) string {
+	if v, ok := p.Get(Subsys + "_ADDRESS_FILE"); ok && strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v)
+	}
+	if logDir, ok := p.Get("LOG"); ok && strings.TrimSpace(logDir) != "" {
+		return filepath.Join(strings.TrimSpace(logDir), ".iri_address")
+	}
+	return ""
+}
+
+// prepareFiles makes the directories of IRI_LOG, IRI_AUDIT_LOG and
+// IRI_ADDRESS_FILE usable by o, the account the server runs as, or
+// refuses them: a directory set in the configuration that o cannot use
+// stops the server; the audit journal's and address file's by default
+// only lose them, with a warning.
+func prepareFiles(cfg *config.Config, hc *htcconfig.Config, o safefs.Owner, log *slog.Logger) error {
+	if cfg.LogFile != "" {
+		if err := prepareDir("IRI_LOG", filepath.Dir(cfg.LogFile), o); err != nil {
+			return err
+		}
+	}
+	optional := func(knob, path string) error {
+		err := prepareDir(knob, filepath.Dir(path), o)
+		if _, set := hc.Get(knob); err == nil || set {
+			return err
+		}
+		log.Warn("the default file's directory is not usable", "knob", knob, "error", err)
+		return nil
+	}
+	if ao, err := audit.OptionsFromConfig(hc, Subsys); err == nil && ao.Path != "" {
+		if err := optional(Subsys+"_AUDIT_LOG", ao.Path); err != nil {
+			return err
+		}
+	}
+	if p := addressFile(hc); p != "" {
+		if err := optional(Subsys+"_ADDRESS_FILE", p); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // bindListener binds cfg.Listen and loads the TLS key pair, if any, so that
@@ -232,9 +387,9 @@ func bindListener(cfg *config.Config) (net.Listener, *tls.Config, error) {
 	return ln, tlsCfg, nil
 }
 
-// serve serves on ln until ctx ends, then shuts down gracefully. With
-// tlsCfg it serves HTTPS.
-func serve(ctx context.Context, cfg *config.Config, ln net.Listener, tlsCfg *tls.Config, h http.Handler, log *slog.Logger) error {
+// serveHTTP serves h on ln until ctx ends, then shuts down gracefully.
+// With tlsCfg it serves HTTPS.
+func serveHTTP(ctx context.Context, cfg *config.Config, ln net.Listener, tlsCfg *tls.Config, h http.Handler, log *slog.Logger) error {
 	srv := &http.Server{
 		Handler:           h,
 		ReadHeaderTimeout: config.ReadHeaderTimeout,
@@ -278,14 +433,24 @@ func serve(ctx context.Context, cfg *config.Config, ln net.Listener, tlsCfg *tls
 // authenticator, returned also as the chain itself. With no provider
 // configured every secured operation answers 401.
 func buildAuthenticators(cfg *config.Config, log *slog.Logger) ([]principal.Authenticator, *auth.Chain, error) {
-	chain, err := auth.FromConfig(cfg.Param, auth.WithLogger(log))
-	if errors.Is(err, auth.ErrNoProviders) {
-		log.Warn("no authentication provider configured; secured operations answer 401")
-		return nil, nil, nil
-	}
-	if err != nil {
+	chain, err := buildChain(cfg.Param, log)
+	if chain == nil || err != nil {
 		return nil, nil, err
 	}
-	log.Info("authentication providers", "providers", chain.Providers())
 	return []principal.Authenticator{chain}, chain, nil
+}
+
+// buildChain is buildAuthenticators' chain, read through lookup; nil when
+// no provider is configured.
+func buildChain(lookup auth.Lookup, log *slog.Logger) (*auth.Chain, error) {
+	chain, err := auth.FromConfig(lookup, auth.WithLogger(log))
+	if errors.Is(err, auth.ErrNoProviders) {
+		log.Warn("no authentication provider configured; secured operations answer 401")
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	log.Info("authentication providers", "providers", chain.Providers())
+	return chain, nil
 }

@@ -1,6 +1,6 @@
 #!/bin/sh
-# The account the server runs as: off-host under systemd, and co-located
-# after it gives up root.
+# The account the off-host server runs as under systemd. Co-located, the
+# server runs as condor.
 set -e
 shell=/bin/false
 for s in /usr/sbin/nologin /sbin/nologin; do

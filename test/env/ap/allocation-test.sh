@@ -2,7 +2,7 @@
 # Allocations against the running `ap` environment with its real
 # htcondordb, through the API and `htcondor-iri allocation`:
 #
-#   - The CLI (as root, so as htcondor-iri@iri-ap.test) creates
+#   - The CLI (as root, so as condor@iri-ap.test) creates
 #     allocations; as another identity it is refused and writes nothing.
 #   - Jobs submitted with condor_submit reach the history; `allocation
 #     reconcile-now` charges each once (a second pass charges none), and
@@ -151,7 +151,7 @@ out=$(alloc create -project "$Q" -amount 100 -from -1h -reason "integration test
     ok "allocation create $Q" || bad "allocation create $Q" "$out"
 out=$(alloc create -project "$P" -amount 5 -reason overlap 2>&1) && rc=0 || rc=$?
 if [[ $rc == 1 && $out == *"may not overlap"* ]]; then ok "overlapping allocation refused"; else bad "overlapping allocation refused" "rc=$rc $out"; fi
-for who in alice condor; do
+for who in alice htcondor-iri; do
     out=$(cli _CONDOR_IRI_SERVICE_USER=$who $DIR/htcondor-iri allocation create -project "Forged$run" -amount 1 -reason forged 2>&1) && rc=0 || rc=$?
     if [[ $rc == 1 && $out == *"read-only table"*"not permitted"* ]]; then ok "allocation create as $who refused"; else bad "allocation create as $who refused" "rc=$rc $out"; fi
 done
