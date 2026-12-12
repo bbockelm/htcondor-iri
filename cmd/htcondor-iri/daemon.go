@@ -26,6 +26,7 @@ import (
 	"github.com/bbockelm/htcondor-iri/auth"
 	"github.com/bbockelm/htcondor-iri/auth/testtoken"
 	"github.com/bbockelm/htcondor-iri/backend/status"
+	"github.com/bbockelm/htcondor-iri/internal/admin"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/daemoncmd"
 	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
@@ -62,6 +63,10 @@ type server struct {
 	lim      *limits                  // the rate limits, kept across reconfig
 	pending  atomic.Pointer[[]string] // settings that take effect at restart
 
+	// admin is the running admin operations, for the daemon ad and the
+	// mode's periodic read.
+	admin atomic.Pointer[admin.Service]
+
 	requests, serverErrors, authRefused atomic.Int64
 	scheddProbe                         atomic.Pointer[status.Probe]
 }
@@ -90,6 +95,7 @@ func runDaemon(ctx context.Context, d *daemon.Daemon, cfg *config.Config, rp *ro
 	}()
 	s.handler.Store(&h)
 	s.backends = b
+	s.admin.Store(b.status.admin)
 	s.chain.Store(b.chain)
 	s.cfg.Store(cfg)
 	s.pending.Store(&[]string{})
@@ -120,6 +126,7 @@ func runDaemon(ctx context.Context, d *daemon.Daemon, cfg *config.Config, rp *ro
 		// the HTTP shutdown all finish before the journal closes.
 		wg.Go(func() { rec.Run(ctx) })
 		wg.Go(func() { s.lim.report(ctx, s.httpLog) })
+		wg.Go(func() { s.modeLoop(ctx) })
 		// The background work stops, and is waited for, with the rest.
 		bctx := ratelimit.Background(ctx)
 		for _, f := range bg {
@@ -387,6 +394,7 @@ func (s *server) reload(hc *htcconfig.Config) {
 		old.Close()
 	}
 	s.backends = b
+	s.admin.Store(b.status.admin)
 	s.pending.Store(&pending)
 	for _, k := range pending {
 		s.log.Warn("reconfig: setting changed; it takes effect when the server restarts", "setting", k)
@@ -601,6 +609,27 @@ func (s *server) probeLoop(ctx context.Context, probe func(context.Context)) {
 	}
 }
 
+// modeInterval is how often the server reads the service mode when no
+// request asks for it, so a mode past its until-time is stored as ended.
+const modeInterval = 30 * time.Second
+
+// modeLoop asks for the mode every modeInterval until ctx ends; a copy
+// older than its TTL is then read again (admin.Service.State).
+func (s *server) modeLoop(ctx context.Context) {
+	t := time.NewTicker(modeInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if a := s.admin.Load(); a != nil {
+				a.State()
+			}
+		}
+	}
+}
+
 // adErrorLimit bounds an error in the daemon ad.
 const adErrorLimit = 160
 
@@ -618,6 +647,16 @@ func adError(s string) string {
 	s = adSinful.ReplaceAllString(s, "<address>")
 	s = adAddress.ReplaceAllString(s, "<address>")
 	s = adPath.ReplaceAllString(s, "${1}<path>")
+	s = strings.TrimSpace(adSpace.ReplaceAllString(s, " "))
+	if len(s) > adErrorLimit {
+		s = s[:adErrorLimit-3] + "..."
+	}
+	return s
+}
+
+// clipAd is administrator text as the daemon ad carries it: white space
+// collapsed, at most adErrorLimit bytes.
+func clipAd(s string) string {
 	s = strings.TrimSpace(adSpace.ReplaceAllString(s, " "))
 	if len(s) > adErrorLimit {
 		s = s[:adErrorLimit-3] + "..."
@@ -663,6 +702,16 @@ func (s *server) augment(ad *classad.ClassAd) {
 		}
 		if e := joinNonEmpty("; ", h.LastError, h.LastDialError); e != "" {
 			ad.InsertAttrString("IriHTCondorDBError", adError(e))
+		}
+	}
+	if a := s.admin.Load(); a != nil {
+		m := a.Mode()
+		ad.InsertAttrString("IriServiceMode", m.Mode)
+		if m.Message != "" {
+			ad.InsertAttrString("IriServiceMessage", clipAd(m.Message))
+		}
+		if m.Until != nil {
+			ad.InsertAttr("IriServiceUntil", m.Until.Unix())
 		}
 	}
 	if s.lim != nil {
