@@ -150,6 +150,9 @@ type Config struct {
 	// IRI_TLS_KEY_FILE) enable HTTPS on the listener. Both or neither.
 	TLSCertFile string
 	TLSKeyFile  string
+	// HTTP bounds the requests the listener accepts (IRI_MAX_REQUEST_BYTES,
+	// IRI_HTTP_*_TIMEOUT).
+	HTTP HTTP
 
 	Facility    Facility
 	Site        Site
@@ -160,6 +163,12 @@ type Config struct {
 
 	AccountSource    string // IRI_ACCOUNT_SOURCE: htcondor, slurm or none (default)
 	AccountAttribute string // IRI_ACCOUNT_ATTRIBUTE, default ProjectName
+	// AccountProjectMap (IRI_ACCOUNT_PROJECT_MAP) is a file in the format
+	// of HTCondor's CLASSAD_USER_MAPFILE_<name> listing the projects each
+	// local user belongs to (`* alice ProjA,ProjB`). With
+	// IRI_ACCOUNT_SOURCE = htcondor, a user's projects are these and the
+	// one their token names; unset, only the token's.
+	AccountProjectMap string
 	// AccountCoresPerNode (IRI_ACCOUNT_CORES_PER_NODE) converts core-hours
 	// to node-hours. 0 (the default) counts each job as one node.
 	AccountCoresPerNode int
@@ -285,6 +294,7 @@ func FromParams(p Params) (*Config, error) {
 	if (c.TLSCertFile == "") != (c.TLSKeyFile == "") {
 		r.errf("IRI_TLS_CERTIFICATE_FILE", "IRI_TLS_CERTIFICATE_FILE and IRI_TLS_KEY_FILE must be set together")
 	}
+	c.HTTP = r.http()
 
 	// Facility and site.
 	c.Facility.Name = r.str("IRI_FACILITY_NAME", "")
@@ -404,6 +414,15 @@ func FromParams(p Params) (*Config, error) {
 	c.AccountAttribute = r.str("IRI_ACCOUNT_ATTRIBUTE", "ProjectName")
 	if !attrRE.MatchString(c.AccountAttribute) {
 		r.errf("IRI_ACCOUNT_ATTRIBUTE", "%q is not a ClassAd attribute name", c.AccountAttribute)
+	}
+	c.AccountProjectMap = r.str("IRI_ACCOUNT_PROJECT_MAP", "")
+	switch {
+	case c.AccountProjectMap != "" && !filepath.IsAbs(c.AccountProjectMap):
+		r.errf("IRI_ACCOUNT_PROJECT_MAP", "%q is not an absolute path", c.AccountProjectMap)
+	case c.AccountProjectMap != "" && c.AccountSource != AccountHTCondor:
+		c.Warnings = append(c.Warnings, "IRI_ACCOUNT_PROJECT_MAP is read only with IRI_ACCOUNT_SOURCE = htcondor: a caller's only project is the one their token names")
+	case c.AccountProjectMap == "" && c.AccountSource == AccountHTCondor:
+		c.Warnings = append(c.Warnings, "IRI_ACCOUNT_PROJECT_MAP is not set: a caller's only project is the one their token names")
 	}
 	c.AccountCoresPerNode = r.nonNegInt("IRI_ACCOUNT_CORES_PER_NODE", 0)
 	c.AccountDefaultAllocation = r.nonNegFloat("IRI_ACCOUNT_DEFAULT_ALLOCATION")

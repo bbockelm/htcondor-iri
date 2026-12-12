@@ -35,6 +35,15 @@ type Deps struct {
 	// wins. With none, every operation that needs a token answers 401.
 	Authenticators []principal.Authenticator
 
+	// MaxRequestBytes bounds a JSON request body; 0 means
+	// DefaultMaxRequestBytes. MaxUploadBytes is the largest file an
+	// upload accepts (the task backend's own limit); the multipart body
+	// may exceed it by UploadOverhead. 0 means DefaultMaxUploadBytes. A
+	// body over its bound is refused with a 422 after reading at most the
+	// bound.
+	MaxRequestBytes int64
+	MaxUploadBytes  int64
+
 	Compute Compute
 	Tasks   Tasks
 	Account Account
@@ -55,6 +64,8 @@ type handler struct {
 	validator  *validator
 	openapi    openAPIDoc
 	api        http.Handler
+	maxRequest int64
+	maxUpload  int64
 }
 
 // New returns the IRI v2 handler. It serves every operation under
@@ -72,9 +83,15 @@ func New(d Deps) http.Handler {
 }
 
 func newHandler(d Deps) (*handler, error) {
-	h := &handler{deps: d, log: d.Logger}
+	h := &handler{deps: d, log: d.Logger, maxRequest: d.MaxRequestBytes, maxUpload: d.MaxUploadBytes}
 	if h.log == nil {
 		h.log = slog.Default()
+	}
+	if h.maxRequest <= 0 {
+		h.maxRequest = DefaultMaxRequestBytes
+	}
+	if h.maxUpload <= 0 {
+		h.maxUpload = DefaultMaxUploadBytes
 	}
 	ops, err := specOperations()
 	if err != nil {
@@ -174,8 +191,9 @@ func (h *handler) implemented(o operation) bool {
 
 // ServeHTTP runs, in order: the access log, the OpenAPI document, routing
 // (404/405), the 501 gate for unimplemented operations, bearer
-// authentication (401) for secured operations, request validation against
-// the schema (400), and finally the operation.
+// authentication (401) for secured operations, the request body's size
+// limit (422), request validation against the schema (400), and finally
+// the operation.
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	slot := &principalSlot{}
@@ -233,6 +251,7 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, slot *principalS
 		return
 	}
 
+	r, tooLarge := h.limitBody(w, r, op)
 	if op.Secured {
 		p, err := h.authenticate(r)
 		if err != nil {
@@ -241,6 +260,10 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, slot *principalS
 		}
 		slot.p = &p
 		r = r.WithContext(principal.With(r.Context(), p))
+	}
+	if tooLarge != nil {
+		h.writeProblem(w, r, tooLarge)
+		return
 	}
 
 	if err := h.validator.validate(r, op); err != nil {

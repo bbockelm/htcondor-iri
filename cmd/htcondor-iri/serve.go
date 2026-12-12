@@ -86,7 +86,7 @@ func runServe(args []string, _, stderr io.Writer) int {
 		log.Error("account setup failed", "error", err)
 		return 1
 	}
-	compute, err := buildCompute(cfg, conn, log)
+	compute, err := buildCompute(cfg, conn, account, log)
 	if err != nil {
 		log.Error("compute setup failed", "error", err)
 		return 1
@@ -101,12 +101,15 @@ func runServe(args []string, _, stderr io.Writer) int {
 		Catalog:        cfg.Catalog(time.Now()),
 		PublicURL:      cfg.PublicURL,
 		Authenticators: auths,
-		Status:         buildStatus(cfg, conn, log),
-		Account:        account,
-		Storage:        buildStorage(cfg),
-		Compute:        compute,
-		Tasks:          tasks,
-		Logger:         log,
+		// An upload's body is bounded by the task backend's own limit.
+		MaxRequestBytes: cfg.HTTP.MaxRequestBytes,
+		MaxUploadBytes:  cfg.Tasks.UploadLimit,
+		Status:          buildStatus(cfg, conn, log),
+		Account:         account,
+		Storage:         buildStorage(cfg),
+		Compute:         compute,
+		Tasks:           tasks,
+		Logger:          log,
 	}
 	handler := iri.New(deps)
 	if iss != nil {
@@ -130,7 +133,7 @@ func runServe(args []string, _, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	defer survivesHangup(log)()
-	if err := serve(ctx, ln, tlsCfg, handler, log); err != nil {
+	if err := serve(ctx, cfg, ln, tlsCfg, handler, log); err != nil {
 		log.Error("server failed", "error", err)
 		return 1
 	}
@@ -206,10 +209,13 @@ func bindListener(cfg *config.Config) (net.Listener, *tls.Config, error) {
 
 // serve serves on ln until ctx ends, then shuts down gracefully. With
 // tlsCfg it serves HTTPS.
-func serve(ctx context.Context, ln net.Listener, tlsCfg *tls.Config, h http.Handler, log *slog.Logger) error {
+func serve(ctx context.Context, cfg *config.Config, ln net.Listener, tlsCfg *tls.Config, h http.Handler, log *slog.Logger) error {
 	srv := &http.Server{
 		Handler:           h,
-		ReadHeaderTimeout: 30 * time.Second,
+		ReadHeaderTimeout: config.ReadHeaderTimeout,
+		ReadTimeout:       cfg.HTTP.ReadTimeout,
+		WriteTimeout:      cfg.HTTP.WriteTimeout,
+		IdleTimeout:       cfg.HTTP.IdleTimeout,
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 		TLSConfig:         tlsCfg,
 	}

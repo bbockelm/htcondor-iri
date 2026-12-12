@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -12,11 +13,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/PelicanPlatform/classad/classad"
 	"github.com/htcondor/cedar/security"
 	htcondor "github.com/htcondor/golang-htcondor"
 
+	htcacct "github.com/bbockelm/htcondor-iri/account/htcondor"
+	"github.com/bbockelm/htcondor-iri/account/none"
 	"github.com/bbockelm/htcondor-iri/backend/apcompute"
 	"github.com/bbockelm/htcondor-iri/internal/config"
+	"github.com/bbockelm/htcondor-iri/principal"
 )
 
 func TestBuildComputeNone(t *testing.T) {
@@ -25,7 +30,7 @@ func TestBuildComputeNone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := buildCompute(cfg, newConditionalConn(cfg, nil), log)
+	c, err := buildCompute(cfg, newConditionalConn(cfg, nil), nil, log)
 	if c != nil || err != nil {
 		t.Errorf("no compute resource: %v %v", c, err)
 	}
@@ -55,7 +60,7 @@ func TestBuildComputeColocated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := buildCompute(cfg, newConditionalConn(cfg, nil), log); err == nil || !strings.Contains(err.Error(), "SEC_PASSWORD_DIRECTORY") {
+	if _, err := buildCompute(cfg, newConditionalConn(cfg, nil), nil, log); err == nil || !strings.Contains(err.Error(), "SEC_PASSWORD_DIRECTORY") {
 		t.Errorf("no signing key: %v", err)
 	}
 
@@ -66,7 +71,7 @@ func TestBuildComputeColocated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := buildCompute(cfg, newConditionalConn(cfg, nil), log)
+	c, err := buildCompute(cfg, newConditionalConn(cfg, nil), nil, log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +94,7 @@ func TestConnRemote(t *testing.T) {
 	if conn.err == nil || !strings.Contains(conn.err.Error(), "issuer") {
 		t.Errorf("no issuer: %v", conn.err)
 	}
-	if _, err := buildCompute(cfg, conn, log); err == nil {
+	if _, err := buildCompute(cfg, conn, nil, log); err == nil {
 		t.Error("compute built without a connection")
 	}
 
@@ -102,7 +107,7 @@ func TestConnRemote(t *testing.T) {
 	if conn.err != nil {
 		t.Fatal(conn.err)
 	}
-	if c, err := buildCompute(cfg, conn, log); err != nil || c == nil {
+	if c, err := buildCompute(cfg, conn, nil, log); err != nil || c == nil {
 		t.Fatalf("compute: %v %v", c, err)
 	}
 	checked := 0
@@ -150,4 +155,35 @@ func jwtClaims(t *testing.T, tok string) map[string]any {
 		t.Fatal(err)
 	}
 	return m
+}
+
+func TestAccountProjects(t *testing.T) {
+	ctx := context.Background()
+	p := principal.Principal{LocalUser: "alice", Project: "amsc-alice"}
+	if accountProjects(nil) != nil {
+		t.Error("no account source: want nil, the token's project only")
+	}
+	got, err := accountProjects(none.Source{})(ctx, p)
+	if err != nil || !slices.Equal(got, []string{"amsc-alice"}) {
+		t.Errorf("none: %q %v", got, err)
+	}
+	src, err := htcacct.New(htcacct.Options{Mirror: failingMirror{}, ProjectMap: mapOf{"alice": {"Physics"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The htcondor source answers from its map without reading jobs.
+	got, err = accountProjects(src)(ctx, p)
+	if err != nil || !slices.Equal(got, []string{"Physics", "amsc-alice"}) {
+		t.Errorf("htcondor: %q %v", got, err)
+	}
+}
+
+type mapOf map[string][]string
+
+func (m mapOf) Projects(u string) ([]string, error) { return m[u], nil }
+
+type failingMirror struct{}
+
+func (failingMirror) Query(context.Context, string, string, []string, int) ([]*classad.ClassAd, error) {
+	return nil, errors.New("no mirror")
 }

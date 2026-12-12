@@ -30,8 +30,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbockelm/htcondor-iri/auth/internal/reload"
 	"github.com/bbockelm/htcondor-iri/auth/jwtauth"
+	"github.com/bbockelm/htcondor-iri/internal/reload"
 	"github.com/bbockelm/htcondor-iri/principal"
 )
 
