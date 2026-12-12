@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/bbockelm/htcondor-iri/backend/cecompute"
 	"github.com/bbockelm/htcondor-iri/fsop"
 )
 
@@ -28,6 +29,7 @@ var commands = map[string]command{
 	"config":   {"configuration tools (config check)", runConfig},
 	"version":  {"print the version", runVersion},
 	"fsop":     {"run one filesystem operation (used by task jobs)", runFsop},
+	"ce-route": {"check a job against an HTCondor-CE's routes (used by off-host route-check jobs)", runCERoute},
 	"incident": {"open, update, resolve or list incidents", runIncident},
 	"event":    {"add or list events", runEvent},
 	"issuer":   {"the off-host SciTokens issuer: init, list, rotate, jwks, schedd-config", runIssuer},
@@ -106,6 +108,12 @@ func runVersion(_ []string, stdout, _ io.Writer) int {
 // task job (fsop.Command).
 func runFsop(args []string, _, _ io.Writer) int {
 	return fsop.Command(args)
+}
+
+// runCERoute runs one off-host route check in the working directory of a
+// route-check job (cecompute.RouteCommand).
+func runCERoute(args []string, _, _ io.Writer) int {
+	return cecompute.RouteCommand(args)
 }
 
 // joinNonEmpty joins the non-empty values with sep.

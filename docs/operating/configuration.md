@@ -91,7 +91,7 @@ IRI_TRUSTED_PROXIES = 127.0.0.1
 | `IRI_AP_EXCLUSIVE` | `ignore` | AP: a job asking for `exclusive_node_use` runs on a shared node with a note (`ignore`) or answers `501` (`reject`). |
 | `IRI_CE_EXCLUSIVE` | `honor` | CE: a job asking for `exclusive_node_use` gets whole nodes (`honor`), a note (`ignore`) or `501` (`reject`). |
 | `IRI_CE_MULTINODE` | `auto` | CE: whether `node_count` above 1 reaches the batch system: checked against the routes per job (`auto`), assumed (`yes`), or refused with `501` (`no`). |
-| `IRI_CE_JOB_ROUTER_INFO` | `condor_ce_job_router_info` | CE: the command that checks a job against the CE's routes before submit. |
+| `IRI_CE_JOB_ROUTER_INFO` | `condor_ce_job_router_info` | CE, co-located: the command that checks a job against the CE's routes before submit. Off-host the check is a route-check job on the CE. |
 | `IRI_JOB_RECENT_WINDOW` | `86400` | How long a finished job still answers without `historical=true`. |
 | `IRI_CUSTOM_ATTRIBUTES` | | The `attributes.custom_attributes` keys a job may set, as `key=JobAttribute` pairs; each value is stored in that job attribute. Attributes the server sets itself (`Owner`, `Cmd`, `IriJob` and the like) are refused. |
 | `IRI_IDEMPOTENCY_HISTORY_WINDOW` | `86400` | How far back in job history an `Idempotency-Key` is looked for. |
@@ -112,7 +112,7 @@ IRI_TRUSTED_PROXIES = 127.0.0.1
 
 | Knob | Default | Meaning |
 |---|---|---|
-| `IRI_TASK_EXECUTABLE` | `/usr/sbin/htcondor-iri` | The binary task jobs run on the schedd's host, as `<executable> fsop <op>`. |
+| `IRI_TASK_EXECUTABLE` | `/usr/sbin/htcondor-iri` | The binary task jobs run on the schedd's host, as `<executable> fsop <op>`; off-host in front of a CE, also route-check jobs, as `<executable> ce-route match` or `route`. |
 | `IRI_TASK_RETENTION` | `86400` | How long a finished task whose result was never read stays readable, and how far back the task listing reaches. |
 | `IRI_TASK_LINGER` | `300` | How long a task stays in the queue after its result is first read. |
 | `IRI_TASK_SIZE_LIMIT` | `5242880` | Bytes `view`, `head`, `tail`, `download` and `upload` may handle; the per-operation knobs override it. |
@@ -192,5 +192,7 @@ Co-located, the schedd host's `condor_master` starts the server:
 | `COLLECTOR_HOST` | server's host | Where the schedd and htcondordb are located. |
 | `SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY` | schedd's host | Set to `1` ([htcondordb](htcondordb.md)). |
 | `HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER`, `HTCONDORDB_TABLE_IRI_EVENTS_OWNER` | schedd's host | `htcondor-iri@$(UID_DOMAIN)` ([htcondordb](htcondordb.md)). |
-| `START_LOCAL_UNIVERSE` | CE | Admits the task jobs ([HTCondor-CE](ce.md#let-task-jobs-run-in-the-local-universe)). |
+| `START_LOCAL_UNIVERSE` | CE | Admits the task jobs ([HTCondor-CE](ce.md#let-task-jobs-run-in-the-local-universe)), and off-host the route-check jobs ([Off-host](offhost.md#on-the-ce)). |
 | `CERTIFICATE_MAPFILE`, `SCITOKENS_SERVER_AUDIENCE` | AP, off-host | Trust the issuer ([Off-host](offhost.md#on-the-ap)). |
+| `SCITOKENS_SERVER_AUDIENCE`, `HTCONDORDB.SEC_DEFAULT_AUTHENTICATION_METHODS` | CE, off-host | Trust the issuer; the mapfile line goes in `/etc/condor-ce/mapfiles.d/` ([Off-host](offhost.md#on-the-ce)). |
+| `UID_DOMAIN` | off-host, CE | The CE's `UID_DOMAIN`, the domain of each user's identity on the CE. |

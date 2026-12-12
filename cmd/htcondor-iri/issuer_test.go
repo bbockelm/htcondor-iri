@@ -222,6 +222,68 @@ func TestRemoteIssuerSetup(t *testing.T) {
 	}
 }
 
+// In front of an HTCondor-CE, schedd-config prints the CE's form: the
+// mapfile line with its regular expression between slashes (the CE sets
+// CERTIFICATE_MAPFILE_ASSUME_HASH_KEYS), htcondordb's SCITOKENS, and the
+// local universe for task and route-check jobs, which the package's
+// commented-out snippet carries word for word.
+func TestIssuerScheddConfigCE(t *testing.T) {
+	conf := remoteConfig(t, "IRI_BACKEND = CE\n")
+	const wantLine = `SCITOKENS /^https:\/\/iri\.example\.org:8443\/issuer,([A-Za-z_][A-Za-z0-9_.-]*)$/ \1`
+	code, out, errs := runCmd("issuer", "schedd-config", "-mapfile-line", "-config", conf)
+	if code != 0 || strings.TrimSpace(out) != wantLine {
+		t.Fatalf("schedd-config -mapfile-line: %d %q %s", code, out, errs)
+	}
+	code, out, errs = runCmd("issuer", "schedd-config", "-config", conf)
+	if code != 0 {
+		t.Fatalf("schedd-config: %d %s", code, errs)
+	}
+	start := ceStartLocalUniverse("/usr/sbin/htcondor-iri")
+	for _, want := range []string{
+		"\n" + wantLine + "\n",
+		"\nSCITOKENS_SERVER_AUDIENCE = $(SCITOKENS_SERVER_AUDIENCE) ap.example.org\n",
+		"\nHTCONDORDB.SEC_DEFAULT_AUTHENTICATION_METHODS = $(SEC_DEFAULT_AUTHENTICATION_METHODS), SCITOKENS\n",
+		"\nHTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = htcondor-iri@$(UID_DOMAIN)\n",
+		"\n" + start + "\n",
+		"condor_ce_reconfig", "/etc/condor-ce/mapfiles.d/",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("schedd-config lacks %q:\n%s", want, out)
+		}
+	}
+	// Nothing the AP form says about /etc/condor.
+	if strings.Contains(out, "/etc/condor/") || strings.Contains(out, "CERTIFICATE_MAPFILE =") {
+		t.Errorf("CE schedd-config names the AP's files:\n%s", out)
+	}
+	// Each uncommented line is HTCondor configuration or the mapfile line.
+	var cfgLines int
+	for _, l := range strings.Split(out, "\n") {
+		if l == "" || strings.HasPrefix(l, "#") || l == wantLine {
+			continue
+		}
+		if !strings.Contains(l, " = ") {
+			t.Errorf("not a configuration line: %q", l)
+		}
+		cfgLines++
+	}
+	if cfgLines != 6 {
+		t.Errorf("%d configuration lines, want 6:\n%s", cfgLines, out)
+	}
+
+	pkg, err := os.ReadFile(filepath.Join("..", "..", "packaging", "condor-ce", "62-htcondor-iri-offhost.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(pkg), "\n#"+start+"\n") {
+		t.Errorf("the packaged snippet's START_LOCAL_UNIVERSE differs from schedd-config's:\n%s", start)
+	}
+	for _, l := range strings.Split(string(pkg), "\n") {
+		if l != "" && !strings.HasPrefix(l, "#") {
+			t.Errorf("the packaged snippet has an active line: %q", l)
+		}
+	}
+}
+
 // Off-host with no IRI_PUBLIC_URL, behind a trusted proxy: the proxy's
 // X-Forwarded-* name the API's links, but the issuer's metadata, key set
 // and tokens name only the configured issuer URL, whatever the request.

@@ -13,7 +13,9 @@ Checks:
 
 A declared-unimplemented operation answers 501 by design. In official, local and
 no_5xx, a failure or exchange of such an operation whose every response was 501 is
-excused (listed, not counted); anything else it answered still counts.
+excused (listed, not counted); anything else it answered still counts. In no_5xx,
+a 501 whose Problem body names the refused field in invalid_params (a request
+field this deployment does not support) is excused too.
 
 Exit 2 INVALID when an output file is missing or nothing was executed,
 1 FAILED when a check fails, 0 PASSED.
@@ -127,6 +129,7 @@ for name, gate in (("official", True), ("local", False)):
 statuses: dict[str, int] = {}
 fivexx = []
 excused: dict[str, int] = {}
+refused: dict[str, int] = {}
 ex = Path(args.exchanges)
 n = 0
 if ex.is_file():
@@ -136,13 +139,17 @@ if ex.is_file():
         statuses[str(r["status"])] = statuses.get(str(r["status"]), 0) + 1
         if r["status"] >= 500:
             where = f"{r['status']} {r['method']} {r['path']}"
+            body = r.get("resp_body")
             if r["status"] == 501 and any(k.split(" ", 1)[0] == r["method"] and rx.match(r["path"])
                                           for k, rx in declared_routes.items()):
                 excused[where] = excused.get(where, 0) + 1
+            elif r["status"] == 501 and isinstance(body, dict) and body.get("invalid_params"):
+                refused[where] = refused.get(where, 0) + 1
             else:
                 fivexx.append(where)
 summary["checks"]["no_5xx"] = {"ok": n > 0 and not fivexx, "requests": n, "statuses": statuses,
                                "excused_unimplemented": sum(excused.values()),
+                               "excused_field_refusals": sum(refused.values()),
                                "examples": sorted(set(fivexx))[:30]}
 if n == 0:
     invalid.append("no request was recorded")

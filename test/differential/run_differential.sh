@@ -4,8 +4,9 @@
 #   run_differential.sh OURS_OUT_DIR REFERENCE_OUT_DIR [diff.py options...]
 #
 # Compares toolkit, generated and examples (the client runs). Each pair must
-# have exchanges on both sides, or that pair is INVALID. Exit 0 only when
-# every pair passes against differences.md.
+# have exchanges on both sides, or that pair is INVALID. Differences about the
+# operations in test/contract/unimplemented.txt are excused; exit 0 only when
+# every other difference matches differences.md.
 . "$(dirname "$0")/../lib/common.sh"
 
 [ $# -ge 2 ] || die "usage: $0 OURS_OUT_DIR REFERENCE_OUT_DIR [diff.py options]"
@@ -19,7 +20,8 @@ for r in toolkit generated examples; do
 	log "=== $r ==="
 	set +e
 	"$venv/bin/python" -I "$HARNESS_DIR/differential/diff.py" "$ours/$r" "$ref/$r" \
-		--official-schema "$docs/specification-v2/openapi/all_spec_v2.yaml" --out "$ours/$r.differences.json" "$@"
+		--official-schema "$docs/specification-v2/openapi/all_spec_v2.yaml" \
+		--unimplemented "$HARNESS_DIR/contract/unimplemented.txt" --out "$ours/$r.differences.json" "$@"
 	prc=$?
 	set -e
 	[ "$prc" -eq 0 ] || rc=1

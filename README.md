@@ -128,7 +128,7 @@ Integration tests run real HTCondor daemons in Docker:
 - `test/env/ap/env.sh up`: an Access Point with htcondordb ([test/env/ap/README.md](test/env/ap/README.md)).
 - `test/integration/compute/run.sh`, `test/integration/tasks/run.sh`: the server co-located on that AP.
 - `test/integration/clients/run.sh`: the unmodified IRI clients and the validator against it ([test/RESULTS.md](test/RESULTS.md)).
-- `test/offhost/ap/run.sh`: the off-host topology with its SciTokens issuer.
+- `test/offhost/ap/run.sh`: the off-host topology with its SciTokens issuer; `test/offhost/ce/run.sh condor|slurm`, the same in front of an HTCondor-CE.
 - `test/integration/ce/run.sh`: HTCondor-CE with Slurm and with an HTCondor pool.
 
 [AGENTS.md](AGENTS.md) describes the repository for coding agents. The design is in [docs/design_notes/DESIGN.md](docs/design_notes/DESIGN.md).

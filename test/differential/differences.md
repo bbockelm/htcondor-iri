@@ -2,8 +2,10 @@
 
 `diff.py` compares the shapes (status, key set, value types, selected headers)
 of each recorded operation between our server and the IRI reference
-implementation with the demo adapter, for the same client run. Every
-difference must match a row below or the run fails.
+implementation with the demo adapter, for the same client run. Differences
+about an operation in `test/contract/unimplemented.txt` (its calls, its task
+steps, and the reference's links to it) are triaged `unimplemented` without a
+row here. Every other difference must match a row below or the run fails.
 
 Format: one table row per entry. The first cell is a glob (`fnmatch`,
 case-sensitive) over the difference id printed by `diff.py`, in backticks; the
@@ -52,11 +54,8 @@ it is not an entry):
 | `* key-missing *._links.iri:has-mount` | intentional | As above |
 | `* key-missing *._links.iri:accesses-mount` | intentional | As above |
 | `* key-missing *._links.iri:provides-filesystem` | intentional | As above |
-| `* key-missing *._links.iri:change-file-owner` | intentional | chown is not implemented (501), so not advertised |
 | `* key-extra *._links.iri:get-storage-access-endpoints` | intentional | Filesystem resources are also storage resources here; the storage operations are linked |
 | `* key-extra *._links.iri:resolve-storage-locations` | intentional | As above |
-| `chown status 501 != 200` | intentional | chown is declared unimplemented: a task job runs as the user, who cannot change ownership |
-| `getTask:chown only-in-reference` | intentional | No chown task (501) |
 | `getFacility 200 key-missing $.description` | intentional | Optional; omitted when not configured |
 | `getSite* key-missing *` | intentional | Optional site fields (description, short_name, latitude, longitude) are omitted when not configured |
 | `getStorageLocations 200 type *.filesystem null != string` | intentional | null unless IRI_FILESYSTEM_<name>_TYPE is set |

@@ -6,7 +6,9 @@
 # Runners (each gates itself; see its header): toolkit, generated, examples,
 # validator, schemathesis. A failing runner does not stop the others.
 # Per-runner options come from the environment:
-#   IRI_UNIMPLEMENTED       validator, schemathesis: declared-unimplemented operationIds (file or a,b,c)
+#   IRI_UNIMPLEMENTED       validator, schemathesis, generated: operationIds the server answers
+#                           501 for by design (file or a,b,c; for htcondor-iri,
+#                           test/contract/unimplemented.txt)
 #   IRI_GENERATED_ARGS      generated_client_all_ops.py options (e.g. "--fs-dir /tmp --job-dir /tmp")
 #   IRI_EXAMPLES_ARGS       examples_driver.py options
 #   IRI_TOOLKIT_REQUIRE_OUTPUT=0  record, do not gate, the toolkit's stdout retrieval
@@ -40,7 +42,8 @@ for r in $runners; do
 	case $r in
 	toolkit) IRI_HARNESS_RUN_DIR="$out/$r" "$HARNESS_DIR/clients/run_toolkit_integration.sh" "$base_url" "$token" ;;
 	# shellcheck disable=SC2086
-	generated) IRI_HARNESS_RUN_DIR="$out/$r" "$HARNESS_DIR/clients/run_generated_client.sh" "$base_url" "$token" ${IRI_GENERATED_ARGS:-} ;;
+	generated) IRI_HARNESS_RUN_DIR="$out/$r" "$HARNESS_DIR/clients/run_generated_client.sh" "$base_url" "$token" \
+		${IRI_UNIMPLEMENTED:+--unimplemented "$IRI_UNIMPLEMENTED"} ${IRI_GENERATED_ARGS:-} ;;
 	# shellcheck disable=SC2086
 	examples) IRI_HARNESS_RUN_DIR="$out/$r" "$HARNESS_DIR/clients/run_examples.sh" "$base_url" "$token" ${IRI_EXAMPLES_ARGS:-} ;;
 	validator) IRI_HARNESS_RUN_DIR="$out/$r" "$HARNESS_DIR/contract/run_validator.sh" "$base_url" "$token" "${IRI_UNIMPLEMENTED:-}" ;;

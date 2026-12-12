@@ -24,6 +24,7 @@ The package installs:
 | `/etc/condor/config.d/60-htcondor-iri.conf` | Co-located on an AP: `IRI`, `IRI_ARGS`, `DC_DAEMON_LIST`, `IRI_ADDRESS_FILE`, `IRI_LOG` and `IRI_AUDIT_LOG`, with the `DAEMON_LIST` line commented out. |
 | `/etc/condor-ce/config.d/60-htcondor-iri.conf` | The same for an HTCondor-CE. |
 | `/etc/condor-ce/config.d/61-htcondor-iri-idtokens.conf` | Commented out: lets the CE's schedd and htcondordb accept the server's IDTOKENs. |
+| `/etc/condor-ce/config.d/62-htcondor-iri-offhost.conf` | Commented out: what a CE adds for a server on a host of its own ([Off-host](offhost.md#on-the-ce)). |
 | `/usr/lib/systemd/system/htcondor-iri.service` | Off-host: runs `htcondor-iri serve` as `htcondor-iri` with `CONDOR_CONFIG=/etc/htcondor-iri/condor_config`. |
 | `/etc/htcondor-iri/condor_config` | Off-host: the server's HTCondor configuration. It sets `IRI_TOPOLOGY = REMOTE` and reads `/etc/htcondor-iri/config.d/`. |
 | `/etc/htcondor-iri/passwords.d/` | Off-host: the host's signing keys (`SEC_PASSWORD_DIRECTORY`). |
