@@ -1,3 +1,6 @@
+/* Element styles stop at .swagger-ui: the API reference brings its own
+   stylesheet, and a site-wide button, table or link rule would restyle
+   its controls. :where keeps each rule's specificity as written. */
 :root {
   --fg: #1d2330;
   --muted: #5b6475;
@@ -14,23 +17,23 @@
 }
 body { margin: 0; }
 main { max-width: 1200px; margin: 0 auto; padding: 1rem 1.5rem 3rem; }
-a { color: var(--accent); }
-code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; }
+a:where(:not(.swagger-ui *)) { color: var(--accent); }
+code:where(:not(.swagger-ui *)), .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; }
 .nav { display: flex; align-items: center; gap: 1.5rem; padding: 0.6rem 1.5rem; border-bottom: 1px solid var(--line); background: var(--panel); }
 .nav .brand { font-weight: 600; }
 .nav nav { display: flex; gap: 1rem; flex: 1; }
 .nav nav a { text-decoration: none; color: var(--fg); padding: 0.2rem 0; }
 .nav nav a.active { border-bottom: 2px solid var(--accent); }
 .nav .who { display: flex; gap: 0.75rem; align-items: center; }
-button, .button { font: inherit; padding: 0.3rem 0.8rem; border: 1px solid var(--accent); border-radius: 4px; background: var(--accent); color: #fff; cursor: pointer; text-decoration: none; display: inline-block; }
-button:hover, .button:hover { filter: brightness(1.1); }
+button:where(:not(.swagger-ui *)), .button { font: inherit; padding: 0.3rem 0.8rem; border: 1px solid var(--accent); border-radius: 4px; background: var(--accent); color: #fff; cursor: pointer; text-decoration: none; display: inline-block; }
+button:where(:not(.swagger-ui *)):hover, .button:hover { filter: brightness(1.1); }
 .muted { color: var(--muted); }
-.error { color: var(--bad); }
+.error:where(:not(.swagger-ui *)) { color: var(--bad); }
 .notice { border-left: 3px solid var(--warn, #b7791f); padding: 0.4rem 0.75rem; background: #fdf8ec; }
 .empty { color: var(--muted); font-style: italic; }
-table { border-collapse: collapse; width: 100%; margin: 0.5rem 0 1.5rem; font-size: 0.9rem; }
-th, td { text-align: left; padding: 0.35rem 0.5rem; border-bottom: 1px solid var(--line); vertical-align: top; }
-th { background: var(--panel); font-weight: 600; }
+table:where(:not(.swagger-ui *)) { border-collapse: collapse; width: 100%; margin: 0.5rem 0 1.5rem; font-size: 0.9rem; }
+th:where(:not(.swagger-ui *)), td:where(:not(.swagger-ui *)) { text-align: left; padding: 0.35rem 0.5rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+th:where(:not(.swagger-ui *)) { background: var(--panel); font-weight: 600; }
 table.small { width: auto; min-width: 40%; }
 td.details { max-width: 28rem; overflow-wrap: anywhere; color: var(--muted); }
 .state { display: inline-block; padding: 0.05rem 0.45rem; border-radius: 3px; font-size: 0.8rem; background: var(--panel); border: 1px solid var(--line); }
@@ -38,6 +41,6 @@ td.details { max-width: 28rem; overflow-wrap: anywhere; color: var(--muted); }
 .state-failed, .state-down, .state-held { color: var(--bad); border-color: var(--bad); }
 .state-active, .state-degraded, .state-queued, .state-pending { color: var(--warn); border-color: var(--warn); }
 .panel { border: 1px solid var(--line); border-radius: 6px; padding: 0.5rem 1rem; background: var(--panel); margin-bottom: 1.5rem; }
-.doc pre { background: var(--panel); padding: 0.75rem; overflow-x: auto; border-radius: 4px; }
+.doc pre:where(:not(.swagger-ui *)) { background: var(--panel); padding: 0.75rem; overflow-x: auto; border-radius: 4px; }
 .doc { max-width: 52rem; line-height: 1.55; }
-pre { background: var(--panel); padding: 0.75rem; overflow-x: auto; border-radius: 4px; max-height: 32rem; }
+pre:where(:not(.swagger-ui *)) { background: var(--panel); padding: 0.75rem; overflow-x: auto; border-radius: 4px; max-height: 32rem; }

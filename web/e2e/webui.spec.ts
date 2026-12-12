@@ -335,6 +335,52 @@ test.describe('documentation and API reference', () => {
     expect(problems).toEqual([]);
   });
 
+  test("the API reference keeps Swagger UI's own look: the site's styles stop at it", async ({ page }) => {
+    const problems = watch(page);
+    await page.goto('/api-reference');
+    const models = page.locator('#swagger section.models');
+    await expect(models).toBeVisible({ timeout: 20_000 });
+    await models.scrollIntoViewIfNeeded();
+    // Schema names and their "Expand all" are Swagger's plain controls,
+    // not the site's filled buttons.
+    const names = models.locator('article button');
+    expect(await names.count()).toBeGreaterThan(5);
+    const accent = 'rgb(31, 95, 174)';
+    const styles = await names.evaluateAll((els) =>
+      els.slice(0, 20).map((el) => {
+        const cs = getComputedStyle(el);
+        return { bg: cs.backgroundColor, color: cs.color, padding: cs.paddingLeft, border: cs.borderTopWidth };
+      }),
+    );
+    for (const st of styles) {
+      expect(st.bg, 'schema control background').not.toBe(accent);
+      expect(st.color, 'schema control text').not.toBe('rgb(255, 255, 255)');
+      expect(st.border, 'schema control border').toBe('0px');
+    }
+    // No control in the reference takes the site's button colour; the
+    // operations' summary rows and the Authorize button keep theirs.
+    const filled = await page.locator('#swagger button').evaluateAll(
+      (els, a) => els.filter((el) => getComputedStyle(el).backgroundColor === a).length,
+      accent,
+    );
+    expect(filled).toBe(0);
+    const link = await page.locator('#swagger .info a').first().evaluate((el) => getComputedStyle(el).color);
+    expect(link).not.toBe(accent);
+    // Expanding a schema shows its properties in Swagger's table.
+    await names.first().click();
+    await expect(models.locator('article').first().locator('.json-schema-2020-12-body, .model-box .model').first()).toBeVisible();
+    await models.screenshot({ path: process.env.SCREENSHOT_DIR ? `${process.env.SCREENSHOT_DIR}/15-api-reference-schemas.png` : undefined });
+    // An operation opened, with its parameters and responses.
+    const op = page.locator('#swagger .opblock').first();
+    await op.locator('.opblock-summary').click();
+    await expect(op.locator('.opblock-body')).toBeVisible();
+    const tryOut = op.locator('button.try-out__btn');
+    await expect(tryOut).toBeVisible();
+    expect(await tryOut.evaluate((el) => getComputedStyle(el).backgroundColor)).not.toBe(accent);
+    await shot(page, '16-api-reference-operation');
+    expect(problems).toEqual([]);
+  });
+
   test('every page as an administrator: no CSP violation or console error', async ({ page }) => {
     const problems = watch(page);
     await login(page, ops);
