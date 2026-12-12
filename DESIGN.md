@@ -282,7 +282,7 @@ Both refuse `alg: none` and symmetric algorithms, and both refuse a token that m
 
   The AP or CE admin adds one line to the schedd host's mapfile, for example `SCITOKENS ^https://iri\.example\.edu/issuer,([A-Za-z_][A-Za-z0-9_.-]*)$ \1` (with the default `CERTIFICATE_MAPFILE_ASSUME_HASH_KEYS = false` the name field is a bare regex, so it takes no `/…/` delimiters). `htcondor-iri issuer schedd-config` prints this line and the rest of the schedd's configuration: `CERTIFICATE_MAPFILE`, the audience in `SCITOKENS_SERVER_AUDIENCE`, a host certificate so the SCITOKENS handshake can run, and the IRI server's CA in the system trust store, because the SciTokens library fetches keys over HTTPS only. Deleting that line revokes the server. Copying the AP's or CE's signing key to the IRI host would make that host as trusted as the whole pool; the mapfile line trusts it only to act as the users it names. On an AP, the schedd must accept `SCITOKENS` for `READ` and `WRITE`.
 
-**No filesystem access in the server.** All user-file work runs in task jobs (section 4.9), which the schedd starts as the user. Co-located, the server reads the host's signing keys as root through `droppriv`, as htcondor-api does, and otherwise runs as the `htcondor-iri` user. Off-host it needs no root.
+**No filesystem access in the server.** All user-file work runs in task jobs (section 4.9), which the schedd starts as the user. Co-located, the server reads the host's signing key, its TLS key and opens its log as root, then permanently becomes the `htcondor-iri` user (real, effective and saved ids; `IRI_DROP_PRIVILEGES = false` keeps root). Unlike htcondor-api's `droppriv`, it keeps no way back to root; a rotated signing key takes effect on restart. Off-host it needs no root.
 
 ### 4.3 JobSpec → HTCondor
 
@@ -457,7 +457,7 @@ No response is stored anywhere: the job is the record. A server killed between t
 - Layout: `iri/`, `backend/{ap,ce}/`, `tasks/`, `fsop/`, `account/{htcondor,slurm}/`, `auth/{amsc,oidc}/`, `store/`, `cmd/htcondor-iri/`, `spec/` (pinned YAML + overlay), `test/` (section 6).
 - `Makefile` targets: `build`, `test`, `lint`, `fmt`, `vet`, `spec` (fetch the pinned spec), `generate`, `conformance` (IRI validator against a running server), `packages`, `clean`.
 - Packages: RPM and deb through nfpm. They install the binary, a disabled `config.d` drop-in for each of HTCondor and HTCondor-CE that adds `IRI` to `DAEMON_LIST`, the disabled CE `IDTOKENS` drop-in (section 4.2), and a systemd unit for off-host use.
-- Co-located, `condor_master` starts the server; it reads signing keys as root through `droppriv` and otherwise runs as `htcondor-iri`. Off-host, systemd or a container runtime starts it as `htcondor-iri`.
+- Co-located, `condor_master` starts the server; it reads its signing key as root, then gives up root for good and runs as `htcondor-iri`. Off-host, systemd or a container runtime starts it as `htcondor-iri`.
 - A container image for off-host deployments.
 - Releases: GitHub Releases; the release workflow runs on `release: published`.
 

@@ -46,7 +46,7 @@ it is not an entry):
 | `getCapability 200 type $.* string != null` | intentional | The reference leaves description and last_modified null |
 | `* key-missing *.attributes.*` | intentional | Resource attributes: we publish only what HTCondor knows (no vendor, product, mount_path, container_runtimes, ...); the demo adapter's values are invented |
 | `* key-extra *.attributes.tier` | intentional | The storage tier URN from the filesystem's logical name |
-| `* key-missing *._links.iri:has-capability` | ours | Our resources do not link the account capability (capability_uris is empty); known gap |
+| `getFilesystemResources 200 key-missing $[]._links.iri:has-capability` | intentional | A resource links the capabilities in its kind's units: the compute resource links the compute (node-hours) capability; there is no storage capability, so filesystem resources link none |
 | `* key-missing *._links.iri:hosted-on` | intentional | Relation the reference derives from its invented topology; nothing in an AP's configuration says it |
 | `* key-missing *._links.iri:mounted-on` | intentional | As above |
 | `* key-missing *._links.iri:has-mount` | intentional | As above |

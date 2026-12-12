@@ -186,6 +186,9 @@ type Config struct {
 	// the identity it uses toward htcondordb and that owns the iri_*
 	// tables. Default htcondor-iri.
 	ServiceUser string
+	// DropPrivileges (IRI_DROP_PRIVILEGES, default true): a server started
+	// as root on Linux reads what needs root, then runs as ServiceUser.
+	DropPrivileges bool
 	// StatusStore (IRI_STATUS_STORE) keeps incidents and events: htcondordb
 	// (the default) or memory (lost on restart; for development).
 	StatusStore string
@@ -430,6 +433,7 @@ func FromParams(p Params) (*Config, error) {
 	}
 
 	c.ServiceUser = r.str("IRI_SERVICE_USER", "htcondor-iri")
+	c.DropPrivileges = r.boolean("IRI_DROP_PRIVILEGES", true)
 	c.StatusStore = strings.ToLower(r.str("IRI_STATUS_STORE", StatusStoreHTCondorDB))
 	if c.StatusStore != StatusStoreHTCondorDB && c.StatusStore != StatusStoreMemory {
 		r.errf("IRI_STATUS_STORE", "must be htcondordb or memory, not %q", c.StatusStore)

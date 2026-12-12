@@ -192,7 +192,8 @@ func TokenOnly(ms []security.AuthMethod) []security.AuthMethod {
 }
 
 // IDTokens mints IDTOKENs signed with the pool's signing key, for the
-// co-located topology. The server must be able to read the key.
+// co-located topology. The key is read once (LoadKey, or the first mint)
+// and kept in memory, so a server that has given up root keeps minting.
 type IDTokens struct {
 	// KeyDir is SEC_TOKEN_POOL_SIGNING_KEY's directory (SEC_PASSWORD_DIRECTORY).
 	KeyDir string
@@ -211,6 +212,7 @@ type IDTokens struct {
 	Now func() time.Time
 
 	mu    sync.Mutex
+	key   []byte // the unscrambled signing key, once read
 	cache map[string]cachedToken
 }
 
@@ -263,13 +265,12 @@ func (t *IDTokens) mint(localUser string) (string, error) {
 	if c, ok := t.cache[localUser]; ok && c.exp.Sub(n) > life/5 {
 		return c.tok, nil
 	}
-	keyID := t.KeyID
-	if keyID == "" {
-		keyID = "POOL"
+	if err := t.loadKeyLocked(); err != nil {
+		return "", err
 	}
 	sub := localUser + "@" + t.UIDDomain
 	exp := n.Add(life)
-	tok, err := security.GenerateJWT(t.KeyDir, keyID, sub, t.Issuer, n.Unix(), exp.Unix(), nil)
+	tok, err := signIDToken(t.key, t.keyID(), sub, t.Issuer, n.Unix(), exp.Unix(), "")
 	if err != nil {
 		return "", fmt.Errorf("minting IDTOKEN for %s: %w", sub, err)
 	}
