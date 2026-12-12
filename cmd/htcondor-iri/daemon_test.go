@@ -76,7 +76,7 @@ func TestLiveConfig(t *testing.T) {
 	if _, pending := liveConfig(started, started); len(pending) != 0 {
 		t.Errorf("unchanged configuration has pending settings %q", pending)
 	}
-	if len(restartOnly) != 26 {
+	if len(restartOnly) != 27 {
 		t.Errorf("%d restart-only settings", len(restartOnly))
 	}
 }
@@ -375,5 +375,30 @@ func TestBuildKeepsWeb(t *testing.T) {
 	merged, pending := liveConfig(started, cur)
 	if !merged.Web.Enable || merged.Web.ClientSecretFile != "" || !slices.Contains(pending, "IRI_WEB_ENABLE") || !slices.Contains(pending, "IRI_WEB_CLIENT_SECRET_FILE") {
 		t.Errorf("IRI_WEB_ENABLE and IRI_WEB_CLIENT_SECRET_FILE applied live: %+v %q", merged.Web, pending)
+	}
+}
+
+// TestAugment: the daemon ad carries the server's state and the rate
+// limits' counters.
+func TestAugment(t *testing.T) {
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg, err := config.FromParams(params{"IRI_FACILITY_NAME": "Test", "IRI_FACILITY_SHORT_NAME": "test", "IRI_PUBLIC_URL": "https://iri.example.org"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &server{rp: &rootParts{conn: &conditionalConn{err: errors.New("no schedd in this test")}}, lim: buildLimits(cfg, quiet)}
+	s.cfg.Store(cfg)
+	s.pending.Store(&[]string{"IRI_LISTEN"})
+	s.requests.Add(3)
+	ad := classad.New()
+	s.augment(ad)
+	for attr, want := range map[string]string{
+		"IriPublicURL": `"https://iri.example.org"`, "IriRequests": "3", "IriScheddReachable": "false",
+		"IriRestartNeeded": `"IRI_LISTEN"`, "IriRequestsThrottled": "0", "IriScheddCalls": "0",
+	} {
+		e, ok := ad.Lookup(attr)
+		if !ok || e.String() != want {
+			t.Errorf("%s = %v, want %s", attr, e, want)
+		}
 	}
 }

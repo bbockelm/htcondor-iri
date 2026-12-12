@@ -103,8 +103,7 @@ log "server $base, issuer $issuer"
 
 export IRI_BASE_URL=$base IRI_ISSUER_URL=$issuer IRI_CONTAINER=$ctr IRI_RESULTS=$work/latency.json
 rc=0
-(cd "$repo" && go test -tags iriintegration -count=1 -timeout 20m -v ./test/integration/tasks/ "$@") 2>&1 | tee "$work/go-test.log" || rc=$?
-rc=${PIPESTATUS[0]:-$rc}
+(cd "$repo" && go test -tags iriintegration -count=1 -timeout 20m -v ./test/integration/tasks/ "$@") 2>&1 | tee "$work/go-test.log" || rc=${PIPESTATUS[0]}
 
 if [[ "${GENERATED:-0}" == 1 ]]; then
 	token=$(curl -fsS -X POST -H 'Content-Type: application/json' \

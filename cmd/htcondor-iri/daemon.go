@@ -57,6 +57,7 @@ type server struct {
 	chain    atomic.Pointer[auth.Chain] // the current chain; nil: no provider
 	handler  atomic.Pointer[http.Handler]
 	backends backends                 // the running backends, guarded by mu
+	lim      *limits                  // the rate limits, kept across reconfig
 	pending  atomic.Pointer[[]string] // settings that take effect at restart
 
 	requests, serverErrors, authRefused atomic.Int64
@@ -69,6 +70,11 @@ func runDaemon(ctx context.Context, d *daemon.Daemon, cfg *config.Config, rp *ro
 		httpLog: d.Logger().Slog(logging.DestinationHTTP),
 		started: cfg,
 	}
+	// One set of limits for the life of the server: a reconfig keeps the
+	// buckets. They bound the schedd and htcondordb calls of every backend
+	// built on the connection.
+	s.lim = buildLimits(cfg, s.httpLog)
+	s.lim.attach(rp.conn)
 	h, b, err := s.build(cfg, backends{})
 	if err != nil {
 		return err
@@ -111,6 +117,7 @@ func runDaemon(ctx context.Context, d *daemon.Daemon, cfg *config.Config, rp *ro
 		// The audit recorder's last flush, the collector's INVALIDATE and
 		// the HTTP shutdown all finish before the journal closes.
 		wg.Go(func() { rec.Run(ctx) })
+		wg.Go(func() { s.lim.report(ctx, s.httpLog) })
 		if cfg.Advertise {
 			wg.Go(func() {
 				// The first ad already says whether the schedd answers.
@@ -300,6 +307,9 @@ func (s *server) build(cfg *config.Config, prev backends) (http.Handler, backend
 	if s.rp.iss != nil {
 		h = s.rp.iss.Mount(h)
 	}
+	if s.lim != nil {
+		h = s.lim.wrap(h, cfg, s.rp.iss, s.httpLog)
+	}
 	return h, next, nil
 }
 
@@ -386,6 +396,7 @@ var restartOnly = []struct {
 	{"IRI_ACCOUNT_ATTRIBUTE", func(c *config.Config) any { return c.AccountAttribute }, func(d, s *config.Config) { d.AccountAttribute = s.AccountAttribute }},
 	{"IRI_ACCOUNT_CORES_PER_NODE", func(c *config.Config) any { return c.AccountCoresPerNode }, func(d, s *config.Config) { d.AccountCoresPerNode = s.AccountCoresPerNode }},
 	{"IRI_ALLOCATION_*", func(c *config.Config) any { return c.Allocations }, func(d, s *config.Config) { d.Allocations = s.Allocations }},
+	{"IRI_RATE_LIMIT_*", func(c *config.Config) any { return c.Limits }, func(d, s *config.Config) { d.Limits = s.Limits }},
 	{"IRI_ISSUER_*", issuerSettings, func(d, s *config.Config) { d.Issuer = s.Issuer }},
 }
 
@@ -580,6 +591,11 @@ func (s *server) augment(ad *classad.ClassAd) {
 		}
 		if e := joinNonEmpty("; ", h.LastError, h.LastDialError); e != "" {
 			ad.InsertAttrString("IriHTCondorDBError", e)
+		}
+	}
+	if s.lim != nil {
+		for k, v := range s.lim.attrs() {
+			ad.InsertAttr(k, v)
 		}
 	}
 	if p := *s.pending.Load(); len(p) > 0 {

@@ -16,6 +16,7 @@ root=$(cd "$here/../../.." && pwd)
 envdir="$root/test/env/ap"
 out="$root/.cache/firsttests/ap"
 bin_dir="$envdir/.build/firsttests"
+# The containers; see test/env/ap/README.md (A second copy).
 AP=${IRI_AP_CONTAINER:-iri-ap-ap}
 REMOTE=${IRI_AP_REMOTE_CONTAINER:-iri-ap-remote}
 BIN=/opt/firsttests/iri-ap-firsttest
