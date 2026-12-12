@@ -124,6 +124,9 @@ Go 1.26 or later. `make help` lists the targets:
 | `make generate` | Regenerate the server code from the pinned IRI spec (`spec/`) |
 | `make conformance` | Run IRI's validator against `IRI_BASE_URL` (token in `IRI_API_TOKEN`) |
 | `make packages` | RPM and deb with nfpm |
+| `make demo` | `htcondor-iri demo`: a throwaway Access Point, the server and demo users ([Demo mode](docs/using/demo.md)); `make test-demo` tests it |
+
+To try the server, the web interface and IRI clients on your own machine, with HTCondor on `PATH`: `make build htcondordb && bin/htcondor-iri demo -seed` ([Demo mode](docs/using/demo.md)).
 
 Integration tests run real HTCondor daemons in Docker:
 
