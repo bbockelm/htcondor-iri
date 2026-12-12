@@ -17,6 +17,9 @@ type Principal struct {
 	Subject string
 	// Project is the AmSC project context, when the token carried one.
 	Project string
+	// TestKey is the kid of the temporary verification key that accepted
+	// the token (a test token, `htcondor-iri test-token`), or "".
+	TestKey string
 }
 
 // Authenticator verifies a bearer token and maps it to a local account.

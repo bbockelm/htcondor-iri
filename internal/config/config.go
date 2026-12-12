@@ -222,6 +222,11 @@ type Config struct {
 	// only in the REMOTE topology.
 	Issuer Issuer
 
+	// TestTokens (IRI_TEST_TOKENS, default false) lets a peer with
+	// ADMINISTRATOR authorization install temporary verification keys
+	// for `htcondor-iri test-token`.
+	TestTokens bool
+
 	// Warnings are problems that do not stop the server.
 	Warnings []string
 
@@ -434,6 +439,7 @@ func FromParams(p Params) (*Config, error) {
 
 	c.ServiceUser = r.str("IRI_SERVICE_USER", "htcondor-iri")
 	c.DropPrivileges = r.boolean("IRI_DROP_PRIVILEGES", true)
+	c.TestTokens = r.boolean("IRI_TEST_TOKENS", false)
 	c.StatusStore = strings.ToLower(r.str("IRI_STATUS_STORE", StatusStoreHTCondorDB))
 	if c.StatusStore != StatusStoreHTCondorDB && c.StatusStore != StatusStoreMemory {
 		r.errf("IRI_STATUS_STORE", "must be htcondordb or memory, not %q", c.StatusStore)
@@ -676,3 +682,8 @@ type ResourceSummary struct {
 	ID     string
 	Detail string
 }
+
+// DeprecatedKnobs are IRI_* knobs htcondor-iri no longer reads, each with
+// what to set instead. `htcondor-iri self-test` warns about any that are
+// still set.
+var DeprecatedKnobs = map[string]string{}

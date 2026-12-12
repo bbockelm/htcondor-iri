@@ -157,5 +157,10 @@ func (a *Authenticator) Authenticate(ctx context.Context, bearer string) (princi
 		Provider:  a.cfg.Name,
 		Issuer:    claims.Issuer,
 		Subject:   sub,
+		TestKey:   claims.TemporaryKey,
 	}, nil
 }
+
+// Verifier returns the token verifier, whose key source takes temporary
+// keys.
+func (a *Authenticator) Verifier() *jwtauth.Verifier { return a.verifier }

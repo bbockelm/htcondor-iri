@@ -65,6 +65,9 @@ type Claims struct {
 	ID       string // jti
 	// Raw is the whole payload, as decoded by encoding/json.
 	Raw map[string]any
+	// TemporaryKey is the kid of the temporary key (KeySource.AddTemporaryKey)
+	// that verified the token, or "" when the issuer's own key did.
+	TemporaryKey string
 }
 
 // String returns the claim name as a string, and whether it was one.
@@ -103,6 +106,16 @@ func New(cfg Config) (*Verifier, error) {
 
 // Issuer returns the configured issuer.
 func (v *Verifier) Issuer() string { return v.cfg.Issuer }
+
+// Keys returns the verifier's key source.
+func (v *Verifier) Keys() *KeySource { return v.cfg.Keys }
+
+// Audiences returns the accepted aud values.
+func (v *Verifier) Audiences() []string { return slices.Clone(v.cfg.Audiences) }
+
+// Algorithms returns the accepted signing algorithms: the configured list,
+// else the discovery document's asymmetric ones, else DefaultAlgorithms.
+func (v *Verifier) Algorithms(ctx context.Context) []string { return slices.Clone(v.algorithms(ctx)) }
 
 // algorithms returns the accepted algorithm list.
 func (v *Verifier) algorithms(ctx context.Context) []string {
@@ -176,7 +189,7 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (Claims, error) {
 		return Claims{}, fmt.Errorf("%w: %v", ErrMalformed, err)
 	}
 
-	keys, err := v.cfg.Keys.Keys(ctx, h.Kid, h.Alg)
+	keys, temporary, err := v.cfg.Keys.keysFor(ctx, h.Kid, h.Alg)
 	if err != nil {
 		return Claims{}, err
 	}
@@ -221,13 +234,17 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (Claims, error) {
 		return Claims{}, fmt.Errorf("%w: %q", ErrAudience, []string(std.Audience))
 	}
 	jti, _ := all["jti"].(string)
-	return Claims{
+	c := Claims{
 		Issuer:   std.Issuer,
 		Subject:  std.Subject,
 		Audience: []string(std.Audience),
 		ID:       jti,
 		Raw:      all,
-	}, nil
+	}
+	if temporary {
+		c.TemporaryKey = h.Kid
+	}
+	return c, nil
 }
 
 // audienceOK reports whether aud is non-empty and contained in allowed.

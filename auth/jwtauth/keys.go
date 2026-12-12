@@ -69,6 +69,9 @@ type KeySource struct {
 	discAttempt time.Time // when a discovery fetch was last attempted
 	discErr     error     // the last discovery fetch's error, while none has succeeded
 	keysErr     error     // the last key fetch's error, while none has succeeded
+
+	// temp holds keys added at run time (AddTemporaryKey).
+	temp temporaryKeys
 }
 
 // NewKeySource returns a KeySource. It does not fetch anything.
@@ -237,10 +240,27 @@ func (s *KeySource) candidates(kid, alg string) []jose.JSONWebKey {
 }
 
 // Keys returns the keys that may verify a token with this kid and alg.
-// It fetches the key set when the cache is empty or stale, and once more
-// (rate-limited) when no cached key matches, so a key rotated in at the
-// issuer is picked up without waiting for the TTL.
+// A kid naming a temporary key (AddTemporaryKey) gets that key alone,
+// without asking the issuer. Otherwise it fetches the key set when the
+// cache is empty or stale, and once more (rate-limited) when no cached key
+// matches, so a key rotated in at the issuer is picked up without waiting
+// for the TTL.
 func (s *KeySource) Keys(ctx context.Context, kid, alg string) ([]jose.JSONWebKey, error) {
+	keys, _, err := s.keysFor(ctx, kid, alg)
+	return keys, err
+}
+
+// keysFor is Keys, also reporting whether the key is a temporary one.
+func (s *KeySource) keysFor(ctx context.Context, kid, alg string) ([]jose.JSONWebKey, bool, error) {
+	if k, ok := s.temporaryCandidate(kid, alg); ok {
+		return []jose.JSONWebKey{k}, true, nil
+	}
+	keys, err := s.issuerKeys(ctx, kid, alg)
+	return keys, false, err
+}
+
+// issuerKeys returns the issuer's published keys for kid and alg.
+func (s *KeySource) issuerKeys(ctx context.Context, kid, alg string) ([]jose.JSONWebKey, error) {
 	if err := s.refresh(ctx, false); err != nil {
 		s.mu.Lock()
 		have := s.keys != nil

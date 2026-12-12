@@ -41,9 +41,12 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/go-jose/go-jose/v4"
 
 	"github.com/bbockelm/htcondor-iri/auth/amsc"
 	"github.com/bbockelm/htcondor-iri/auth/jwtauth"
@@ -95,6 +98,7 @@ type Issuing interface {
 
 type provider struct {
 	name string
+	typ  string
 	auth Issuing
 }
 
@@ -151,6 +155,74 @@ func (c *Chain) Provider(name string) (Issuing, bool) {
 	return nil, false
 }
 
+// ProviderInfo is what a token must carry for one provider to accept it.
+type ProviderInfo struct {
+	Name       string
+	Type       string // TypeAmSCKeycard or TypeOIDC
+	Issuer     string
+	Audiences  []string
+	Algorithms []string // accepted signing algorithms
+}
+
+// verifying is an Authenticator whose verifier can be reached, to install
+// temporary keys in its key source.
+type verifying interface {
+	Verifier() *jwtauth.Verifier
+}
+
+// ErrUnknownProvider: no provider of that name is configured.
+var ErrUnknownProvider = errors.New("auth: no such provider")
+
+// Info describes the named provider (names compare without case). Its
+// accepted algorithms may come from the issuer's discovery document,
+// which this fetches when it is not cached.
+func (c *Chain) Info(ctx context.Context, name string) (ProviderInfo, error) {
+	for _, p := range c.providers {
+		if !strings.EqualFold(p.name, name) {
+			continue
+		}
+		v, ok := p.auth.(verifying)
+		if !ok {
+			return ProviderInfo{}, fmt.Errorf("auth: provider %q takes no temporary keys", p.name)
+		}
+		ver := v.Verifier()
+		return ProviderInfo{
+			Name:       p.name,
+			Type:       p.typ,
+			Issuer:     p.auth.Issuer(),
+			Audiences:  ver.Audiences(),
+			Algorithms: ver.Algorithms(ctx),
+		}, nil
+	}
+	return ProviderInfo{}, fmt.Errorf("%w: %q", ErrUnknownProvider, name)
+}
+
+// ErrAlgorithmNotAccepted: the provider does not accept tokens signed
+// with the temporary key's algorithm.
+var ErrAlgorithmNotAccepted = errors.New("auth: the provider does not accept this signing algorithm")
+
+// InstallTemporaryKey adds a public key to the named provider's
+// verification keys until expires, in memory only (see
+// jwtauth.KeySource.AddTemporaryKey). key.Algorithm must be one the
+// provider accepts. It returns the provider's description.
+func (c *Chain) InstallTemporaryKey(ctx context.Context, name string, key jose.JSONWebKey, expires time.Time, note string) (ProviderInfo, error) {
+	info, err := c.Info(ctx, name)
+	if err != nil {
+		return info, err
+	}
+	if !slices.Contains(info.Algorithms, key.Algorithm) {
+		return info, fmt.Errorf("%w: %q (accepted: %s)", ErrAlgorithmNotAccepted, key.Algorithm, strings.Join(info.Algorithms, ", "))
+	}
+	for _, p := range c.providers {
+		if p.name == info.Name {
+			ks := p.auth.(verifying).Verifier().Keys()
+			err := ks.AddTemporaryKey(jwtauth.TemporaryKey{Key: key, Expires: expires, Note: note})
+			return info, err
+		}
+	}
+	return info, fmt.Errorf("%w: %q", ErrUnknownProvider, name)
+}
+
 // FromConfig builds every provider in IRI_AUTH_PROVIDERS. Any error in any
 // provider's configuration fails the whole call.
 func FromConfig(lookup Lookup, opts ...Option) (*Chain, error) {
@@ -173,7 +245,8 @@ func FromConfig(lookup Lookup, opts ...Option) (*Chain, error) {
 		if err != nil {
 			return nil, err
 		}
-		c.providers = append(c.providers, provider{name: name, auth: a})
+		typ := strings.ToLower(get(lookup, "IRI_AUTH_"+name+"_TYPE"))
+		c.providers = append(c.providers, provider{name: name, typ: typ, auth: a})
 	}
 	return c, nil
 }

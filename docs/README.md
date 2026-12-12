@@ -26,6 +26,7 @@ For the administrators of an AP or CE.
 - [Accounts and projects](operating/accounts.md): projects, allocations and usage.
 - [Incidents and events](operating/incidents.md): the `htcondor-iri incident` and `event` commands.
 - [Configuration reference](operating/configuration.md): every `IRI_*` knob.
+- [Self-test](operating/self-test.md): `htcondor-iri self-test`, end to end with `-e2e`, and test tokens.
 - [Troubleshooting](operating/troubleshooting.md)
 - [Upgrades](operating/upgrades.md)
 
