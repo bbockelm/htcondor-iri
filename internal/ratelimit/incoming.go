@@ -196,6 +196,16 @@ func (r *Request) release() {
 	}
 }
 
+// LongLived releases the in-flight slot of the request ctx carries: a
+// stream that stays open (the web interface's live updates) is bounded by
+// its own caps, not by the requests in progress. Its End then charges as
+// usual.
+func LongLived(ctx context.Context) {
+	if r := requestFrom(ctx); r != nil {
+		r.release()
+	}
+}
+
 func (i *Incoming) refuse(reason Reason, key string, wait time.Duration) *Refusal {
 	i.refused[reason].Add(1)
 	return &Refusal{Reason: reason, Key: key, RetryAfter: max(wait, time.Second)}

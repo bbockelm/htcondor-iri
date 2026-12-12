@@ -75,8 +75,8 @@ export async function getJSON<T>(path: string): Promise<T> {
 
 export type Loadable<T> = { state: 'loading' } | { state: 'ok'; data: T } | { state: 'error'; error: HTTPError };
 
-/** Loads path once on mount. */
-export function useJSON<T>(path: string | null): Loadable<T> {
+/** Loads path on mount, and again each time version changes. */
+export function useJSON<T>(path: string | null, version = 0): Loadable<T> {
   const [v, setV] = useState<Loadable<T>>({ state: 'loading' });
   useEffect(() => {
     if (path === null) return;
@@ -88,7 +88,7 @@ export function useJSON<T>(path: string | null): Loadable<T> {
     return () => {
       live = false;
     };
-  }, [path]);
+  }, [path, version]);
   return v;
 }
 

@@ -1,9 +1,10 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { ActivityTable, StateBadge } from '@/components/ActivityTable';
-import { loginHref, useJSON, type ActivityResponse, type Row } from '@/lib/api';
+import { loginHref, useJSON, useSession, type ActivityResponse, type Row } from '@/lib/api';
+import { useEvents } from '@/lib/events';
 
 interface UserCounts {
   user: string;
@@ -37,7 +38,23 @@ interface Overview {
 }
 
 export default function Admin() {
-  const ov = useJSON<Overview>('/web/api/admin/overview');
+  const [version, setVersion] = useState(0);
+  const ov = useJSON<Overview>('/web/api/admin/overview', version);
+  const { session } = useSession();
+  // Every user's changes: the overview is read again at most every 5 s.
+  const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => clearTimeout(pending.current ?? undefined), []);
+  useEvents(
+    () => {
+      if (pending.current) return;
+      pending.current = setTimeout(() => {
+        pending.current = null;
+        setVersion((v) => v + 1);
+      }, 5_000);
+    },
+    !!session?.admin,
+    true,
+  );
   const [user, setUser] = useState<string | null>(null);
   if (ov.state === 'loading') return <p>Loading…</p>;
   if (ov.state === 'error') {

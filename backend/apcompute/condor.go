@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/PelicanPlatform/classad/classad"
@@ -179,6 +180,64 @@ func (c *connSchedd) Act(ctx context.Context, action Action, id, reason string) 
 type locatorMirror struct {
 	loc  *dbmirror.Locator
 	gate *ratelimit.Gate
+}
+
+// WatchEvent is one change to a mirror table, as the web interface's
+// live updates read it.
+type WatchEvent struct {
+	Kind   uint8 // 0 upsert, 1 delete, 2 reset
+	Key    string
+	AdText string
+}
+
+// Watch streams the changes to table from now on, until ctx ends or the
+// returned stop is called; the channel closes when the stream ends. It
+// holds one call of the mirror's background lane for as long as it runs.
+func (m *locatorMirror) Watch(ctx context.Context, table string) (<-chan WatchEvent, func(), error) {
+	done, err := m.gate.Enter(ratelimit.Background(ctx))
+	if err != nil {
+		return nil, nil, err
+	}
+	dbc, release, _, err := m.loc.Client(ctx)
+	if err != nil {
+		done()
+		return nil, nil, err
+	}
+	wctx, cancel := context.WithCancel(ctx)
+	head, err := dbc.WatchHead(wctx, table)
+	if err != nil {
+		cancel()
+		release()
+		done()
+		return nil, nil, err
+	}
+	in, stop, err := dbc.WatchTable(wctx, table, head)
+	if err != nil {
+		cancel()
+		release()
+		done()
+		return nil, nil, err
+	}
+	out := make(chan WatchEvent, 64)
+	go func() {
+		defer close(out)
+		for ev := range in {
+			select {
+			case out <- WatchEvent{Kind: ev.Kind, Key: ev.Key, AdText: ev.AdText}:
+			case <-wctx.Done():
+				return
+			}
+		}
+	}()
+	var once sync.Once
+	return out, func() {
+		once.Do(func() {
+			cancel()
+			stop()
+			release()
+			done()
+		})
+	}, nil
 }
 
 // Newest reads the k rows of one table with the largest orderAttr, newest

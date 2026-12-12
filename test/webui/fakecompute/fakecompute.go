@@ -33,6 +33,8 @@ type Job struct {
 	Test     bool
 	Start    time.Time
 	Canceled bool
+	// CanceledAt is when Cancel ran.
+	CanceledAt time.Time
 }
 
 // Compute is the fake backend.
@@ -124,14 +126,21 @@ func (c *Compute) Cancel(_ context.Context, p principal.Principal, resourceID, j
 		return iri.Conflict(0, "Job %s has finished.", jobID)
 	}
 	j.Canceled = true
+	j.CanceledAt = c.Now()
 	return nil
 }
 
 // state is where j is now: queued for its first second, then running
 // for its sleep, then done.
 func (c *Compute) state(j *Job) (api.JobState, int, bool) {
+	st, exit, done, _ := c.stateAt(j)
+	return st, exit, done
+}
+
+// stateAt is state and when j entered it.
+func (c *Compute) stateAt(j *Job) (api.JobState, int, bool, time.Time) {
 	if j.Canceled {
-		return api.JobStateCanceled, 0, true
+		return api.JobStateCanceled, 0, true, j.CanceledAt
 	}
 	args := []string{}
 	if j.Spec.Arguments != nil {
@@ -150,15 +159,16 @@ func (c *Compute) state(j *Job) (api.JobState, int, bool) {
 		exit, _ = strconv.Atoi(strings.TrimPrefix(args[1], "exit "))
 	}
 	since := c.Now().Sub(j.Start)
+	end := j.Start.Add(time.Second + run)
 	switch {
 	case since < time.Second:
-		return api.JobStateQueued, 0, false
+		return api.JobStateQueued, 0, false, j.Start
 	case since < time.Second+run:
-		return api.JobStateActive, 0, false
+		return api.JobStateActive, 0, false, j.Start.Add(time.Second)
 	case exit != 0:
-		return api.JobStateFailed, exit, true
+		return api.JobStateFailed, exit, true, end
 	}
-	return api.JobStateCompleted, 0, true
+	return api.JobStateCompleted, 0, true, end
 }
 
 func (c *Compute) view(j *Job) api.Job {
@@ -178,7 +188,7 @@ func (c *Compute) Ads(table string) []string {
 	defer c.mu.Unlock()
 	var out []string
 	for _, j := range c.jobs {
-		st, exit, done := c.state(j)
+		st, exit, done, at := c.stateAt(j)
 		if done != (table == "history") {
 			continue
 		}
@@ -188,14 +198,14 @@ func (c *Compute) Ads(table string) []string {
 			"ClusterId = " + cluster, "ProcId = 0", fmt.Sprintf("Owner = %q", j.Owner),
 			jobspec.AttrIriJob + " = true", fmt.Sprintf("%s = %q", jobspec.AttrIriResource, j.Resource),
 			"JobStatus = " + strconv.Itoa(status), "QDate = " + strconv.FormatInt(j.Start.Unix(), 10),
-			"EnteredCurrentStatus = " + strconv.FormatInt(c.Now().Unix(), 10),
+			"EnteredCurrentStatus = " + strconv.FormatInt(at.Unix(), 10),
 			fmt.Sprintf("%s = %q", jobspec.AttrIriJobSpec, jobspec.EncodeSpec(j.Spec)),
 		}
 		if j.Spec.Name != nil {
 			lines = append(lines, fmt.Sprintf("JobBatchName = %q", *j.Spec.Name))
 		}
 		if done {
-			lines = append(lines, "ExitCode = "+strconv.Itoa(exit), "CompletionDate = "+strconv.FormatInt(c.Now().Unix(), 10))
+			lines = append(lines, "ExitCode = "+strconv.Itoa(exit), "CompletionDate = "+strconv.FormatInt(at.Unix(), 10))
 		}
 		if j.Test {
 			lines = append(lines, jobspec.AttrIriTestJob+" = true")

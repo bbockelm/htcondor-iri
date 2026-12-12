@@ -1,10 +1,45 @@
 'use client';
 
 import Link from 'next/link';
+import { useEffect, useState } from 'react';
 
 import { StateBadge, shortID } from '@/components/ActivityTable';
-import { fmtTime, loginHref, useJSON, type Row } from '@/lib/api';
+import { fmtTime, loginHref, useJSON, useSession, type Row } from '@/lib/api';
+import { useEvents } from '@/lib/events';
+import { useFacility } from '@/lib/facility';
 import { usePathParams } from '@/lib/path';
+import { apiJSON } from '@/lib/token';
+
+const cancellable = new Set(['new', 'queued', 'active', 'held']);
+
+/** The job or task as the IRI API answers it, as the user. */
+function useFromAPI(kind: string, id: string, version: number): { path: string; data: unknown; problem: string } | null {
+  const info = useFacility();
+  const computes = info.state === 'ok' ? info.data.resources.filter((r) => r.kind === 'compute').map((r) => r.id) : null;
+  const [v, setV] = useState<{ path: string; data: unknown; problem: string } | null>(null);
+  const key = computes?.join(',');
+  useEffect(() => {
+    if (!kind || !id || key === undefined) return;
+    let live = true;
+    (async () => {
+      const paths =
+        kind === 'task'
+          ? [`/api/v2/task/${encodeURIComponent(id)}`]
+          : (key ? key.split(',') : []).map((r) => `/api/v2/compute/status/${encodeURIComponent(r)}/${encodeURIComponent(id)}?include_spec=true`);
+      let last = { path: paths[0] ?? '', data: null as unknown, problem: 'No compute resource.' };
+      for (const p of paths) {
+        const a = await apiJSON<unknown>(p);
+        last = { path: p, data: a.data, problem: a.problem };
+        if (a.ok) break;
+      }
+      if (live) setV(last);
+    })();
+    return () => {
+      live = false;
+    };
+  }, [kind, id, key, version]);
+  return v;
+}
 
 interface Detail extends Row {
   job_spec?: unknown;
@@ -17,7 +52,21 @@ interface Detail extends Row {
 export default function DetailPage() {
   const where = usePathParams('activity');
   const path = where && where[0] ? `/web/api/activity/${encodeURIComponent(where[0])}/${encodeURIComponent(where[1])}` : null;
-  const d = useJSON<Detail>(path);
+  const [version, setVersion] = useState(0);
+  const d = useJSON<Detail>(path, version);
+  const { session } = useSession();
+  const kind = where?.[0] ?? '';
+  const id = where?.[1] ?? '';
+  // Read again when the stream says this job or task changed.
+  const live = useEvents(
+    (e) => {
+      if (e.type === 'reset' || (e.type === 'row' && e.row?.kind === kind && e.row?.id === id) || (e.type === 'gone' && e.kind === kind && e.id === id))
+        setVersion((v) => v + 1);
+    },
+    !!session && !!id,
+  );
+  const api = useFromAPI(kind, id, version);
+  const [problem, setProblem] = useState('');
   if (where && !where[0]) return <p className="error">No such page.</p>;
   if (!where || d.state === 'loading') return <p>Loading…</p>;
   if (d.state === 'error') {
@@ -40,6 +89,13 @@ export default function DetailPage() {
     );
   }
   const r = d.data;
+  const cancel = async () => {
+    if (!api?.path) return;
+    const res = api.path.split('/')[5];
+    const a = await apiJSON(`/api/v2/compute/cancel/${res}/${encodeURIComponent(r.id)}`, { method: 'DELETE' });
+    if (!a.ok) setProblem(a.problem);
+    else setVersion((v) => v + 1);
+  };
   return (
     <section>
       <p className="muted">
@@ -48,6 +104,25 @@ export default function DetailPage() {
       <h1 id="detail-title">
         {r.kind === 'job' ? 'Job' : 'Task'} {shortID(r)} <StateBadge state={r.state} />
       </h1>
+      <p className="muted">
+        <span id="live" data-live={live ? 'on' : 'off'}>
+          {live ? 'Updates live.' : ''}
+        </span>
+        {r.test && <span className="state test-mark">test</span>}
+        {r.kind === 'job' && cancellable.has(r.state) && api?.data != null && (
+          <>
+            {' '}
+            <button id="cancel" type="button" onClick={() => void cancel()}>
+              Cancel job
+            </button>
+          </>
+        )}
+      </p>
+      {problem && (
+        <p className="error" id="detail-problem">
+          {problem}
+        </p>
+      )}
       <table className="small" id="detail">
         <tbody>
           <tr><th>ID</th><td className="mono">{r.id}</td></tr>
@@ -87,6 +162,12 @@ export default function DetailPage() {
           )}
         </>
       )}
+      <details id="api-answer">
+        <summary>
+          From the IRI API: <code>GET {api?.path ?? '…'}</code>
+        </summary>
+        {api == null ? <p>Loading…</p> : api.problem ? <p className="error">{api.problem}</p> : <pre>{JSON.stringify(api.data, null, 2)}</pre>}
+      </details>
     </section>
   );
 }

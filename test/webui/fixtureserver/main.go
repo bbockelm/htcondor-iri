@@ -102,6 +102,7 @@ func run(cfgFile, fixFile string) error {
 	}
 	compute := fakecompute.New(1000)
 	o.Mirror = mirror{fx: fx, compute: compute}
+	o.Watcher = &watcher{compute: compute}
 	o.Status = st
 	o.Health = func(context.Context) []webui.Check {
 		return []webui.Check{{Name: "schedd", Status: "up"}, {Name: "htcondordb", Status: "up", Detail: "fixture"}}
@@ -132,4 +133,56 @@ func run(cfgFile, fixFile string) error {
 	case <-ctx.Done():
 		return srv.Shutdown(context.Background())
 	}
+}
+
+// watcher streams the fake compute backend's job ads as the mirror's
+// watch would: it looks at them every 200 ms and sends what changed. (The
+// fixture's own ads never change.)
+type watcher struct{ compute *fakecompute.Compute }
+
+func (w *watcher) Watch(ctx context.Context, table string) (<-chan webui.WatchEvent, func(), error) {
+	wctx, cancel := context.WithCancel(ctx)
+	out := make(chan webui.WatchEvent, 64)
+	go func() {
+		defer close(out)
+		last := map[string]string{}
+		t := time.NewTicker(200 * time.Millisecond)
+		defer t.Stop()
+		for {
+			now := map[string]string{}
+			for _, text := range w.compute.Ads(table) {
+				ad, err := classad.ParseOld(text)
+				if err != nil {
+					continue
+				}
+				c, _ := ad.EvaluateAttrInt("ClusterId")
+				now[fmt.Sprint(c)] = text
+			}
+			var evs []webui.WatchEvent
+			for k, text := range now {
+				if last[k] != text {
+					evs = append(evs, webui.WatchEvent{Kind: 0, Key: k, AdText: text})
+				}
+			}
+			for k := range last {
+				if _, ok := now[k]; !ok {
+					evs = append(evs, webui.WatchEvent{Kind: 1, Key: k})
+				}
+			}
+			last = now
+			for _, e := range evs {
+				select {
+				case out <- e:
+				case <-wctx.Done():
+					return
+				}
+			}
+			select {
+			case <-wctx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	}()
+	return out, cancel, nil
 }

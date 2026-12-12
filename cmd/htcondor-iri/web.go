@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bbockelm/htcondor-iri/auth"
@@ -76,6 +77,9 @@ func buildWeb(cfg *config.Config, chain *auth.Chain, conn *conditionalConn, st i
 	if conn.err == nil {
 		if _, m := apcompute.FromConn(conn.c); m != nil {
 			o.Mirror = m
+			if w, ok := m.(apWatcher); ok {
+				o.Watcher = watcher{w}
+			}
 		}
 		probe := status.ScheddProbe(conn.c, cfg.Backend == config.BackendAP)
 		mirror := o.Mirror
@@ -182,4 +186,33 @@ func mirrorCheck(ctx context.Context, m webui.Mirror) webui.Check {
 	}
 	c.Status = "up"
 	return c
+}
+
+// apWatcher is the AP mirror's watch of a table.
+type apWatcher interface {
+	Watch(ctx context.Context, table string) (<-chan apcompute.WatchEvent, func(), error)
+}
+
+// watcher adapts the AP mirror's watch to the web interface's.
+type watcher struct{ w apWatcher }
+
+func (a watcher) Watch(ctx context.Context, table string) (<-chan webui.WatchEvent, func(), error) {
+	in, stop, err := a.w.Watch(ctx, table)
+	if err != nil {
+		return nil, nil, err
+	}
+	out := make(chan webui.WatchEvent)
+	quit := make(chan struct{})
+	go func() {
+		defer close(out)
+		for ev := range in {
+			select {
+			case out <- webui.WatchEvent{Kind: ev.Kind, Key: ev.Key, AdText: ev.AdText}:
+			case <-quit:
+				return
+			}
+		}
+	}()
+	var once sync.Once
+	return out, func() { once.Do(func() { close(quit); stop() }) }, nil
 }

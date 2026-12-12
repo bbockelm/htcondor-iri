@@ -167,7 +167,9 @@ test.describe('login', () => {
 test.describe('activity', () => {
   test('a user sees their own jobs and tasks, current and history, and their details @fixture', async ({ page }) => {
     test.skip(!expectActivity, 'no htcondordb in this run');
-    const problems = watch(page);
+    // The fixture's jobs are in the mirror only: the detail page's call to
+    // the API for them answers 404, and the fixture has no task backend (501).
+    const problems = watch(page, failedFetch(404, 501));
     await login(page, alice);
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Activity of alice');
     const cur = page.locator('#jobs-current');
@@ -211,7 +213,7 @@ test.describe('activity', () => {
 
   test("a second user sees none of the first user's items, in the UI or by URL @fixture", async ({ page }) => {
     test.skip(!expectActivity, 'no htcondordb in this run');
-    const problems = watch(page, failedFetch(404));
+    const problems = watch(page, failedFetch(404, 501));
     await login(page, bob);
     await expect(page.locator('#jobs-current')).toContainText('bob-secret-job');
     await expect(page.locator('main')).not.toContainText('alice');
@@ -323,6 +325,41 @@ test.describe('test jobs', () => {
     // alice cancels it from the page.
     await page.locator('#tj-cancel').click();
     await expect(page.locator('#tj-job .state')).toHaveText('canceled', { timeout: 20_000 });
+    expect(problems).toEqual([]);
+  });
+});
+
+test.describe('live updates', () => {
+  test('the activity list and a detail page follow a job without a reload @fixture', async ({ page }) => {
+    test.skip(!expectActivity, 'the fake compute backend runs in the fixture run');
+    const problems = watch(page);
+    await login(page, alice);
+    await expect(page.locator('#live')).toHaveAttribute('data-live', 'on');
+    const tok = await mintToken(page.request);
+    const info = await (await page.request.get('/web/api/info')).json();
+    const res = info.resources.find((r: { kind: string }) => r.kind === 'compute').id;
+    const r = await page.request.post(`/api/v2/compute/job/${res}`, {
+      headers: { Authorization: 'Bearer ' + tok },
+      data: { name: 'live-sleep', executable: '/bin/sleep', arguments: ['3'] },
+    });
+    expect(r.status()).toBe(200);
+    const id = (await r.json()).id;
+    // No reload: the stream brings it, then moves it to history.
+    await expect(page.locator('#jobs-current')).toContainText('live-sleep', { timeout: 10_000 });
+    await expect(page.locator('#jobs-history')).toContainText('live-sleep', { timeout: 15_000 });
+    await expect(page.locator('#jobs-current')).not.toContainText('live-sleep');
+    await shot(page, '20-activity-live');
+    // A detail page follows too.
+    const r2 = await page.request.post(`/api/v2/compute/job/${res}`, {
+      headers: { Authorization: 'Bearer ' + tok },
+      data: { name: 'live-exit', executable: '/bin/sh', arguments: ['-c', 'exit 4'] },
+    });
+    const id2 = (await r2.json()).id;
+    await page.goto('/activity/job/' + id2);
+    await expect(page.locator('#detail-title .state')).toHaveText('failed', { timeout: 15_000 });
+    await expect(page.locator('#detail')).toContainText('4');
+    await expect(page.locator('#api-answer')).toContainText(`/api/v2/compute/status/${res}/${id2}`);
+    expect(id).not.toBe(id2);
     expect(problems).toEqual([]);
   });
 });

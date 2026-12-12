@@ -70,6 +70,9 @@ type Options struct {
 	Now func() time.Time
 	// Limits are the filesystem operations' size limits.
 	Limits Limits
+	// Watcher streams the mirror's changes for live updates; nil: none
+	// (the pages re-query instead).
+	Watcher Watcher
 }
 
 // Limits are the filesystem operations' size limits, in bytes, that the
@@ -108,6 +111,7 @@ type Server struct {
 	// fill calls it.
 	api      http.Handler
 	tryCache tryCache
+	events   *hub // nil without a Watcher
 }
 
 // New returns the web interface.
@@ -182,6 +186,7 @@ func New(o Options) (*Server, error) {
 	mux.HandleFunc("GET /web/api/activity/{kind}/{id}", s.user(s.handleDetail))
 	mux.HandleFunc("GET /web/api/openapi.json", s.user(s.handleTryDocument))
 	mux.HandleFunc("POST /web/api/token", s.user(s.handleToken))
+	mux.HandleFunc("GET /web/api/events", s.user(s.handleEvents))
 	mux.HandleFunc("GET /web/api/admin/overview", s.admin(s.handleAdminOverview))
 	mux.HandleFunc("GET /web/api/admin/activity", s.admin(s.handleAdminActivity))
 	mux.HandleFunc("GET /web/api/docs", s.handleDocIndex)
@@ -192,11 +197,21 @@ func New(o Options) (*Server, error) {
 	mux.Handle("/", s.pages)
 	s.mux = mux
 	s.sessions.start()
+	if o.Watcher != nil {
+		s.events = newHub(s.act, o.Watcher, o.Logger, o.Now)
+		s.events.start()
+	}
 	return s, nil
 }
 
-// Close stops the server's background work (the session purge).
-func (s *Server) Close() { s.sessions.close() }
+// Close stops the server's background work: the session purge, and the
+// live updates' watches and streams.
+func (s *Server) Close() {
+	s.sessions.close()
+	if s.events != nil {
+		s.events.stop()
+	}
+}
 
 // ChownSessions gives the session file, its lock file and their
 // directory to uid and gid; call it before giving up root.

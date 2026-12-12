@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 
 import { StateBadge } from '@/components/ActivityTable';
 import { loginHref, useSession } from '@/lib/api';
+import { useEvents } from '@/lib/events';
 import { useFacility, useHome, useProjects } from '@/lib/facility';
 import { presets as allPresets, testJobHeader } from '@/lib/presets';
 import { apiJSON, jsonBody } from '@/lib/token';
@@ -37,16 +38,33 @@ export default function TestJob() {
   const presets = allPresets.filter((p) => !p.multinode || res?.multinode);
   const p = presets.find((x) => x.id === preset) ?? presets[0];
 
-  // Follows the job until it ends.
+  // Follows the job through the live updates, and the API now and then.
   const state = job?.job.status?.state ?? '';
+  const [version, setVersion] = useState(0);
+  useEvents(
+    (e) => {
+      if (!job) return;
+      if (e.type === 'reset') setVersion((v) => v + 1);
+      else if (e.type === 'row' && e.row?.kind === 'job' && e.row.id === job.job.id)
+        setJob({ resource: job.resource, job: { id: job.job.id, status: { state: e.row.state, exit_code: e.row.exit_code ?? null, message: e.row.message ?? null } } });
+    },
+    !!session && !!job && !terminal.has(state),
+  );
+  // Read the job once the stream is up: it may have changed before.
+  const jobId = job?.job.id;
   useEffect(() => {
-    if (!job || terminal.has(state)) return;
-    const t = setTimeout(async () => {
-      const a = await apiJSON<Job>(`/api/v2/compute/status/${encodeURIComponent(job.resource)}/${encodeURIComponent(job.job.id)}`);
-      if (a.ok && a.data) setJob({ resource: job.resource, job: a.data });
-    }, 2000);
-    return () => clearTimeout(t);
-  }, [job, state]);
+    if (jobId) setVersion((v) => v + 1);
+  }, [jobId]);
+  useEffect(() => {
+    if (!job || version === 0) return;
+    let live = true;
+    apiJSON<Job>(`/api/v2/compute/status/${encodeURIComponent(job.resource)}/${encodeURIComponent(job.job.id)}`).then(
+      (a) => live && a.ok && a.data && setJob({ resource: job.resource, job: a.data }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [version]);
 
   if (loading) return <p>Loading…</p>;
   if (!session)
