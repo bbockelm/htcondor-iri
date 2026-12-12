@@ -1,6 +1,6 @@
 # Configuration reference
 
-htcondor-iri reads its settings from HTCondor configuration: the AP's when co-located, the CE's (`/etc/condor-ce/config.d/`) on an HTCondor-CE, and the IRI host's own off-host. `condor_config_val` reads the same values, and `htcondor-iri config check` validates them and names every knob at fault. The server reads its configuration once, at start.
+htcondor-iri reads its settings from HTCondor configuration: the AP's when co-located, the CE's (`/etc/condor-ce/config.d/`) on an HTCondor-CE, and `/etc/htcondor-iri/condor_config` with `/etc/htcondor-iri/config.d/` off-host. `condor_config_val` reads the same values, and `htcondor-iri config check` validates them and names every knob at fault. The server reads its configuration once, at start.
 
 Names in the list knobs (`IRI_COMPUTE_RESOURCES`, `IRI_FILESYSTEMS`, `IRI_AUTH_PROVIDERS`) become part of other knob names, written `<name>` below; they may hold letters, digits and `_`, and are compared without regard to case. Lists are separated by spaces or commas. Times are in seconds.
 
@@ -132,6 +132,8 @@ Read only with `IRI_TOPOLOGY = REMOTE`.
 | `IRI_ISSUER_AUDIENCE` | the host part of `IRI_SCHEDD_NAME` | The `aud` of its tokens, which the schedd's host lists in `SCITOKENS_SERVER_AUDIENCE`; `ANY` for any audience. |
 | `IRI_ISSUER_TOKEN_LIFETIME` | `1200` | Lifetime of each token. |
 | `IRI_ISSUER_KEY_LEAD` | `900` | How long a key added by `issuer rotate` is published before it signs. |
+| `IRI_ISSUER_ALGORITHM` | `RS256` | The signing algorithm: `RS256`, `ES256`, `ML-DSA-44`, `ML-DSA-65` or `ML-DSA-87` ([Issuer keys and algorithms](offhost.md#issuer-keys-and-algorithms)). |
+| `IRI_ISSUER_STANDBY_ALGORITHMS` | `RS256, ML-DSA-44` | Algorithms whose keys are published without signing. |
 
 ## condor_master
 

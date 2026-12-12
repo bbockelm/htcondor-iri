@@ -338,7 +338,7 @@ func TestVocabularyOrder(t *testing.T) {
 var (
 	// exampleHostRE finds example host names that look like deployment
 	// values: an iri, ap or ce host under example.org or example.com.
-	exampleHostRE = regexp.MustCompile(`(?i)\b(?:iri|ap|ce)[a-z0-9-]*(?:\.[a-z0-9-]+)*\.example\.(?:org|com)\b`)
+	exampleHostRE = regexp.MustCompile(`(?i)\b(?:iri|ap|ce)[a-z0-9-]*(?:\\?\.[a-z0-9-]+)*\\?\.example\\?\.(?:org|com)\b`)
 	// glued finds a canonical URL with more host or a port after it,
 	// which replacing the URL would break.
 	glued = regexp.MustCompile(`https://iri\.example\.org(?::[0-9]|[A-Za-z0-9_-]|\.[A-Za-z0-9])`)

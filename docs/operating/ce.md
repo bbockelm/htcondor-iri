@@ -53,7 +53,7 @@ HTCONDORDB_TABLE_IRI_EVENTS_OWNER = htcondor-iri@$(UID_DOMAIN)
 
 ### Accept the server's IDTOKENs
 
-A CE's schedd and htcondordb do not accept IDTOKENs by default. Add (the package ships these lines as a disabled drop-in):
+A CE's schedd and htcondordb do not accept IDTOKENs by default. Add these lines, or uncomment them in the package's `61-htcondor-iri-idtokens.conf`:
 
 ```
 SCHEDD.SEC_WRITE_AUTHENTICATION_METHODS = $(SCHEDD.SEC_WRITE_AUTHENTICATION_METHODS), IDTOKENS
@@ -73,7 +73,7 @@ START_LOCAL_UNIVERSE = TARGET.IriTask =?= true && TARGET.Cmd =?= "/usr/sbin/htco
 
 `IriTask` alone is not enough: anyone who can submit to the CE can set it. The expression also pins the program and its arguments.
 
-Then `condor_ce_reconfig`, and check as on an AP ([Co-located on an Access Point](colocated.md#start)), with `condor_ce_q` in place of `condor_q`.
+Check the configuration with `sudo env CONDOR_CONFIG=/etc/condor-ce/condor_config htcondor-iri config check`. Then `condor_ce_reconfig`, and check as on an AP ([Co-located on an Access Point](colocated.md#start)), with `condor_ce_q` in place of `condor_q`.
 
 ## Queues and routes
 

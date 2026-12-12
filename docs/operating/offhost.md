@@ -15,18 +15,21 @@ What differs from a [co-located](colocated.md) deployment:
 
 ### Install and configure
 
-[Install](install.md) htcondor-iri, and HTCondor's packages for their configuration and tools. Do not start the `condor` service: this host runs no HTCondor daemons.
+[Install](install.md) the RPM or Debian package. This host runs no HTCondor daemons. The package's systemd unit runs the server as `htcondor-iri` with `CONDOR_CONFIG=/etc/htcondor-iri/condor_config`; that file reads `/etc/htcondor-iri/config.d/` and keeps the signing keys in `/etc/htcondor-iri/passwords.d/`. Run the commands on this page the same way:
+
+```sh
+iri() { sudo -u htcondor-iri env CONDOR_CONFIG=/etc/htcondor-iri/condor_config htcondor-iri "$@"; }
+```
 
 The host needs a signing key of its own. It encrypts the issuer's private keys at rest and is never sent anywhere:
 
 ```sh
-sudo sh -c 'umask 077; head -c 48 /dev/urandom > /etc/condor/passwords.d/POOL'
-sudo chown htcondor-iri: /etc/condor/passwords.d/POOL
+sudo -u htcondor-iri sh -c 'umask 077; head -c 48 /dev/urandom > /etc/htcondor-iri/passwords.d/POOL'
 ```
 
 Back it up. Without it the issuer's keys cannot be opened, and the server refuses to start rather than make new ones.
 
-Put this in `/etc/condor/config.d/90-htcondor-iri.conf`:
+Put this in `/etc/htcondor-iri/config.d/90-htcondor-iri.conf`:
 
 ```
 # The pool the AP belongs to.
@@ -60,26 +63,32 @@ IRI_AUTH_cilogon_MAPFILE = /etc/htcondor-iri/cilogon.map
 `cm.example.org` stands for the pool's central manager. With no collector to ask, set `IRI_SCHEDD_ADDRESS` to the schedd's address and `IRI_HTCONDORDB_ADDRESS` to htcondordb's.
 
 - `IRI_SCHEDD_NAME` names the schedd; its host part, `ap.example.org`, is the `aud` of the issuer's tokens (`IRI_ISSUER_AUDIENCE`).
+- The TLS key pair must be readable by `htcondor-iri`.
 - The issuer's URL is `IRI_PUBLIC_URL` followed by `/issuer` unless `IRI_ISSUER_URL` says otherwise. It must be `https`, and the AP must trust its certificate: the AP's SciTokens library fetches the issuer's keys over HTTPS only. Serve TLS from the server itself, as above, or from a proxy in front of it.
 
 ### Create the issuer
 
 ```sh
-sudo htcondor-iri issuer init
+iri config check
+iri issuer init
 ```
 
-`init` creates the keystore, `$(IRI_STATE_DIR)/issuer.json`, with the issuer's first key, sealed with the host's signing key, and prints the AP's configuration. `serve` also creates the first key if there is none.
+`init` creates the keystore, `$(IRI_STATE_DIR)/issuer.json`, with a key for each configured algorithm, sealed with the host's signing key, and prints the AP's configuration. `serve` also creates any key that is missing.
 
 ### Start
 
-The package's systemd unit runs `htcondor-iri serve`:
+The unit runs as `htcondor-iri`, which cannot bind port 443 without `CAP_NET_BIND_SERVICE`:
 
 ```sh
+sudo mkdir -p /etc/systemd/system/htcondor-iri.service.d
+printf '[Service]\nAmbientCapabilities=CAP_NET_BIND_SERVICE\n' |
+    sudo tee /etc/systemd/system/htcondor-iri.service.d/listen.conf
+sudo systemctl daemon-reload
 sudo systemctl enable --now htcondor-iri
 sudo journalctl -u htcondor-iri
 ```
 
-Started as root, the server reads the signing key and TLS key pair, gives the keystore to `htcondor-iri`, binds `IRI_LISTEN`, and runs as `htcondor-iri`. The issuer's discovery document and keys are then at:
+The issuer's discovery document and keys are then at:
 
 ```sh
 curl -s https://iri.example.org/issuer/.well-known/openid-configuration
@@ -91,7 +100,7 @@ curl -s https://iri.example.org/issuer/jwks
 Run on the IRI host:
 
 ```sh
-htcondor-iri issuer schedd-config
+iri issuer schedd-config
 ```
 
 It prints what the AP's administrator adds:
@@ -103,7 +112,7 @@ It prints what the AP's administrator adds:
    SCITOKENS ^<issuer URL, as a regular expression>,([A-Za-z_][A-Za-z0-9_.-]*)$ \1
    ```
 
-   `htcondor-iri issuer schedd-config -mapfile-line` prints the exact line alone.
+   `iri issuer schedd-config -mapfile-line` prints the exact line alone.
 3. The schedd accepts `SCITOKENS` for `READ` and `WRITE` (the default with `use security:recommended`) and has a host certificate (`AUTH_SSL_SERVER_CERTFILE`, `AUTH_SSL_SERVER_KEYFILE`) that the IRI host trusts.
 4. The AP's system trust store trusts the IRI host's HTTPS certificate.
 
@@ -121,16 +130,47 @@ Submit a job with a client tool ([Client tools](../using/clients.md)). On the AP
 
 ## Issuer keys and algorithms
 
-This section is being written.
+The issuer's keys are in `$(IRI_STATE_DIR)/issuer.json`, sealed with the signing keys in the IRI host's own `SEC_PASSWORD_DIRECTORY`. A writer holds `issuer.json.lock` and renames a complete new file into place. A server started as root gives the keystore to `IRI_SERVICE_USER` before it gives up root.
+
+| Knob | Default | Meaning |
+|---|---|---|
+| `IRI_ISSUER_ALGORITHM` | `RS256` | The algorithm that signs tokens. |
+| `IRI_ISSUER_STANDBY_ALGORITHMS` | `RS256, ML-DSA-44` | Algorithms whose keys are kept and published in the JWKS but never sign. The signing algorithm is dropped from the list. |
+
+Supported algorithms: `RS256` (RSA-3072 keys), `ES256` (P-256), and `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87` (RFC 9964). Keys of an algorithm in neither knob are not published and never sign.
+
+The server refuses to sign with an algorithm its HTCondor client library cannot present to a schedd; this build presents `RS256` and `ES256` only. ML-DSA keys can be standby keys: a verifier reads only the key whose `kid` a token names, so publishing them does not affect schedds that cannot use them. A schedd verifies ML-DSA tokens only with a scitokens-cpp that supports ML-DSA (not yet in a release; it needs OpenSSL 3.5 or later).
+
+### Sign with P-256
+
+```
+IRI_ISSUER_ALGORITHM = ES256
+```
+
+`RS256` stays published as a standby key.
+
+### Stop using an algorithm
+
+Remove `IRI_ISSUER_ALGORITHM`, or set it to a standby algorithm, then restart the server (`systemctl restart htcondor-iri`). It signs at once with the already-published standby key, and the old algorithm's keys leave the JWKS.
+
+### Switch to an algorithm that was not standby
+
+Set `IRI_ISSUER_ALGORITHM` to it and restart. The server makes a key that signs at once and logs a warning. Schedds refuse its tokens until they refetch the JWKS, for up to 10 minutes. List the next algorithm in `IRI_ISSUER_STANDBY_ALGORITHMS` a restart ahead of the switch.
+
+### Rotation
+
+`htcondor-iri issuer rotate` adds a key for every configured algorithm (`-algorithm X` for one). A new key is published at once and signs after `IRI_ISSUER_KEY_LEAD` (900 seconds); `-now` signs with it at once. A replaced key stays published for the token lifetime plus 5 minutes, so tokens it signed stay verifiable until they expire.
+
+`htcondor-iri issuer list` shows the signing and standby algorithms and each key's state: `pending`, `active`, `retiring`, `standby`, or `unpublished (algorithm not configured)`. `htcondor-iri issuer jwks` prints the published key set.
 
 ## Commands
 
 ```
-htcondor-iri issuer init            create the keystore and its first key; print the AP's configuration
-htcondor-iri issuer list            the keys and their state (pending, active, retiring)
-htcondor-iri issuer rotate [-now]   add a key
+htcondor-iri issuer init            create a key for each configured algorithm; print the AP's configuration
+htcondor-iri issuer list            the algorithms, and each key and its state
+htcondor-iri issuer rotate [-now] [-algorithm X]   add a key for each configured algorithm, or for X
 htcondor-iri issuer jwks            the published key set
 htcondor-iri issuer schedd-config   the AP's configuration; -mapfile-line for the mapfile line alone
 ```
 
-Run them as root or as `htcondor-iri`, on the IRI host.
+Run them on the IRI host as `htcondor-iri` with `CONDOR_CONFIG=/etc/htcondor-iri/condor_config`, as the `iri` function above does.

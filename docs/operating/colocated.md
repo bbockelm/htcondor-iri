@@ -18,7 +18,7 @@ In the co-located topology (`IRI_TOPOLOGY = COLOCATED`, the default) the server 
 
 ## Configure
 
-Put this in `/etc/condor/config.d/90-htcondor-iri.conf`:
+Put this in `/etc/condor/config.d/90-htcondor-iri.conf`. The package's `60-htcondor-iri.conf` already sets `IRI`, `IRI_ARGS` and `IRI_LOG` to these values:
 
 ```
 # Started by condor_master. Its standard error is /dev/null, so it logs to IRI_LOG.

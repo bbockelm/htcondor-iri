@@ -2,7 +2,7 @@
 
 The public `status` group shows each resource's current status, the incidents that affect resources (outages, maintenance), and the events that change a resource's status. Operators record them with the `htcondor-iri incident` and `event` commands; they are stored in htcondordb ([htcondordb](htcondordb.md)) and appear in the API at once.
 
-The commands write as the server's own identity (`IRI_SERVICE_USER`), the owner of htcondordb's `iri_incidents` and `iri_events` tables. Run them as root on the host the server runs on: co-located they sign that identity's IDTOKEN with the host's signing key, off-host they use the issuer's keystore. Each takes `-config FILE` to read another configuration than `CONDOR_CONFIG`.
+The commands write as the server's own identity (`IRI_SERVICE_USER`), the owner of htcondordb's `iri_incidents` and `iri_events` tables. Run them on the host the server runs on: co-located as root, where they sign that identity's IDTOKEN with the host's signing key; off-host as `htcondor-iri` with `CONDOR_CONFIG=/etc/htcondor-iri/condor_config` ([Commands](offhost.md#commands)), where they use the issuer's keystore. Each takes `-config FILE` to read another configuration than `CONDOR_CONFIG`.
 
 Resources are named by their configured name (`pool`, `home`) or by id. Times are `now`, an offset such as `+2h` or `-30m`, or an RFC 3339 time.
 
