@@ -1,0 +1,14 @@
+# HTCondor-CE routing to an HTCondor pool in the same container, with
+# htcondordb mirroring the CE schedd.
+name: iri-ce-condor
+services:
+  ce:
+    image: iri-ce-condor:dev
+    build:
+      context: ../ce-common
+      target: ce-condor
+    hostname: ce.iri.test
+    volumes:
+      - ./config/10-personal-condor.conf:/etc/condor/config.d/10-personal-condor.conf:ro
+      - ./config/91-iri-ce-condor.conf:/etc/condor-ce/config.d/91-iri-ce-condor.conf:ro
+      - ../ce-common/dropins:/etc/iri/dropins:ro
