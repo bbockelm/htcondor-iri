@@ -102,6 +102,14 @@ type Resource struct {
 	// MultiNode: a compute resource that may run multi-node jobs (an
 	// HTCondor-CE whose routes may pass them).
 	MultiNode bool
+	// Queues are the attributes.queue_name values a job on a compute
+	// resource may give (AP); AnyQueue: any name is accepted.
+	Queues   []string
+	AnyQueue bool
+	// BatchQueue is the batch queue a CE compute resource submits to.
+	BatchQueue string
+	// Root is a filesystem resource's root path.
+	Root string
 }
 
 // Server is the web interface's handler.
@@ -417,7 +425,24 @@ func (s *Server) isAdmin(user string) bool { return slices.Contains(s.o.Admins, 
 func (s *Server) handleInfo(w http.ResponseWriter, _ *http.Request) {
 	res := []map[string]any{}
 	for _, r := range s.o.Resources {
-		res = append(res, map[string]any{"id": r.ID, "name": r.Name, "kind": r.Kind, "multinode": r.MultiNode})
+		m := map[string]any{"id": r.ID, "name": r.Name, "kind": r.Kind, "multinode": r.MultiNode}
+		switch r.Kind {
+		case "compute":
+			queues := r.Queues
+			if queues == nil {
+				queues = []string{}
+			}
+			m["queues"] = queues
+			m["any_queue"] = r.AnyQueue
+			if r.BatchQueue != "" {
+				m["batch_queue"] = r.BatchQueue
+			}
+		case "filesystem":
+			if r.Root != "" {
+				m["root"] = r.Root
+			}
+		}
+		res = append(res, m)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"facility":  s.o.Facility,

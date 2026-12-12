@@ -59,8 +59,8 @@ test('the home page shows the user their own numbers', async ({ page }) => {
   await expect(tile(page, d, 'bytes_downloaded')).toHaveText('12.0 MB');
   await expect(tile(page, d, 'jobs_completed')).toHaveText(/^[1-9]\d*$/);
   await expect(tile(page, d, 'jobs_failed')).toHaveText(/^[1-9]\d*$/);
-  await expect(page.locator(`${d} #chart-jobs rect[fill="#1f5fae"]`).first()).toBeVisible();
-  await expect(page.locator(`${d} #chart-jobs rect[fill="#b3261e"]`).first()).toBeVisible();
+  await expect(page.locator(`${d} #chart-jobs rect[fill="#2a78d6"]`).first()).toBeVisible();
+  await expect(page.locator(`${d} #chart-jobs rect[fill="#d03b3b"]`).first()).toBeVisible();
   // Hovering a bar names its hour and counts.
   await page.locator(`${d} #chart-jobs rect[data-slot]`).nth(23).hover();
   await expect(page.locator(`${d} #chart-jobs [role="tooltip"]`)).toContainText('Completed');
@@ -86,7 +86,7 @@ test('the admin page shows the site, to administrators only', async ({ page, bro
     await expect(tile(page, d, 'jobs_completed')).toHaveText(/^[1-9]/);
     await expect(tile(page, d, 'active_users')).toHaveText(/^[2-9]/);
     await expect(page.locator(`${d} [data-backend="schedd"]`)).toContainText('up');
-    await expect(page.locator(`${d} #chart-requests rect[fill="#1f5fae"]`)).toHaveCount(24);
+    await expect(page.locator(`${d} #chart-requests rect[fill="#2a78d6"]`)).toHaveCount(24);
   } else {
     await expect(page.locator(d)).toContainText('Unavailable right now: jobs from htcondordb');
     // Without htcondordb the hour counts are this server's, from memory.

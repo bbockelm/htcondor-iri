@@ -151,8 +151,10 @@ out=$(alloc create -project "$Q" -amount 100 -from -1h -reason "integration test
     ok "allocation create $Q" || bad "allocation create $Q" "$out"
 out=$(alloc create -project "$P" -amount 5 -reason overlap 2>&1) && rc=0 || rc=$?
 if [[ $rc == 1 && $out == *"may not overlap"* ]]; then ok "overlapping allocation refused"; else bad "overlapping allocation refused" "rc=$rc $out"; fi
+# Each identity gets a state directory of its own (the server's belongs to
+# condor), so the command reaches htcondordb, whose owner check is tested.
 for who in alice htcondor-iri; do
-    out=$(cli _CONDOR_IRI_SERVICE_USER=$who $DIR/htcondor-iri allocation create -project "Forged$run" -amount 1 -reason forged 2>&1) && rc=0 || rc=$?
+    out=$(cli _CONDOR_IRI_SERVICE_USER=$who _CONDOR_IRI_STATE_DIR=/tmp/iri-state-$who $DIR/htcondor-iri allocation create -project "Forged$run" -amount 1 -reason forged 2>&1) && rc=0 || rc=$?
     if [[ $rc == 1 && $out == *"read-only table"*"not permitted"* ]]; then ok "allocation create as $who refused"; else bad "allocation create as $who refused" "rc=$rc $out"; fi
 done
 n=$(sql "SELECT Id FROM iri_allocations WHERE Project == \"Forged$run\"")

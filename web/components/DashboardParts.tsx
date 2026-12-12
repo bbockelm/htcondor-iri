@@ -7,7 +7,7 @@ import s from './dashboard.module.css';
 // Pieces the home and admin dashboards share: number tiles, the
 // 24 hours / 7 days switch, and a small stacked bar chart in SVG.
 
-export const chartColors = { main: '#1f5fae', bad: '#b3261e' };
+export const chartColors = { main: '#2a78d6', bad: '#d03b3b' };
 
 export type Window = '24h' | '7d';
 

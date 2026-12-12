@@ -199,10 +199,12 @@ if poll resolved; then ok "incident completed with 5 events"; else bad "incident
 
 # --- ownership: other identities cannot write the tables ------------------
 forged="Forged $run"
+# Each identity gets a state directory of its own (the server's belongs to
+# condor), so the command reaches htcondordb, whose owner check is tested.
 for who in alice htcondor-iri; do
-    out=$(cli _CONDOR_IRI_SERVICE_USER=$who $DIR/htcondor-iri incident open -name "$forged" -resource pool 2>&1) && rc=0 || rc=$?
+    out=$(cli _CONDOR_IRI_SERVICE_USER=$who _CONDOR_IRI_STATE_DIR=/tmp/iri-state-$who $DIR/htcondor-iri incident open -name "$forged" -resource pool 2>&1) && rc=0 || rc=$?
     if [[ $rc == 1 && $out == *"read-only table"*"not permitted"* ]]; then ok "incident open as $who refused"; else bad "incident open as $who refused" "rc=$rc $out"; fi
-    out=$(cli _CONDOR_IRI_SERVICE_USER=$who $DIR/htcondor-iri event add -resource pool -status down -name "$forged" 2>&1) && rc=0 || rc=$?
+    out=$(cli _CONDOR_IRI_SERVICE_USER=$who _CONDOR_IRI_STATE_DIR=/tmp/iri-state-$who $DIR/htcondor-iri event add -resource pool -status down -name "$forged" 2>&1) && rc=0 || rc=$?
     if [[ $rc == 1 && $out == *"read-only table"*"not permitted"* ]]; then ok "event add as $who refused"; else bad "event add as $who refused" "rc=$rc $out"; fi
 done
 n=$(cli $DIR/htcondor-iri incident list -all -json | python3 -c "import json,sys; print(sum(i['name']=='$forged' for i in json.load(sys.stdin)))")

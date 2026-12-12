@@ -210,7 +210,7 @@ func TestEventsAreTheUsersOwn(t *testing.T) {
 
 	// Leaving the queue: alice's goes to alice; an unknown key to no one.
 	fw.send(tableJobs, WatchEvent{Kind: watchDelete, Key: "101.0"})
-	if ev := as.next(); ev.typ != "gone" || ev.data["id"] != "101.0" || ev.data["kind"] != "job" {
+	if ev := as.next(); ev.typ != "gone" || ev.data["id"] != "101.0" || ev.data["kind"] != "job" || ev.data["deleted"] != nil {
 		t.Fatalf("alice got %+v", ev)
 	}
 	fw.send(tableJobs, WatchEvent{Kind: watchDelete, Key: "999.0"})
@@ -224,7 +224,8 @@ func TestEventsAreTheUsersOwn(t *testing.T) {
 	bs.none()
 	// A deleted task is gone.
 	fw.send(tableJobs, WatchEvent{Kind: watchUpsert, Key: "103.0", AdText: taskAd("alice", 103, 2, 0, "ls", "/home/alice", "") + "\nIriTaskDeleted = true"})
-	if ev := as.next(); ev.typ != "gone" || ev.data["kind"] != "task" {
+	// Deleted, not finished: it has no history record to wait for.
+	if ev := as.next(); ev.typ != "gone" || ev.data["kind"] != "task" || ev.data["deleted"] != true {
 		t.Fatalf("alice got %+v", ev)
 	}
 	// htcondordb sends ads in the new ClassAd syntax too.

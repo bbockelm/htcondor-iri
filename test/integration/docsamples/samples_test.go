@@ -26,6 +26,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"mime/multipart"
 	"net/http"
 	"os"
@@ -39,6 +40,7 @@ import (
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/text"
 
+	"github.com/bbockelm/htcondor-iri/docs"
 	"github.com/bbockelm/htcondor-iri/internal/condortest"
 )
 
@@ -86,18 +88,25 @@ var md = goldmark.New()
 // page's source.
 func docBlocks(t *testing.T) ([]block, map[string][]byte) {
 	t.Helper()
-	names, err := filepath.Glob(filepath.Join(docsDir, "using", "*.md"))
+	// The pages come from the docs package's embedded copy, so the test
+	// binary checks them wherever it runs; -update reads and writes the
+	// checkout instead.
+	var fsys fs.FS = docs.FS
+	if *update {
+		fsys = os.DirFS(docsDir)
+	}
+	names, err := fs.Glob(fsys, "using/*.md")
 	if err != nil || len(names) == 0 {
-		t.Fatalf("no pages in %s/using: %v", docsDir, err)
+		t.Fatalf("no pages in using/: %v", err)
 	}
 	var out []block
 	srcs := map[string][]byte{}
 	for _, name := range names {
-		src, err := os.ReadFile(name)
+		src, err := fs.ReadFile(fsys, name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		page := "using/" + filepath.Base(name)
+		page := name
 		srcs[page] = src
 		doc := md.Parser().Parse(text.NewReader(src))
 		heading := ""

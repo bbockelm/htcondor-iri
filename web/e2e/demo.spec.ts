@@ -106,16 +106,26 @@ test('a test job runs on the demo pool as the user, shows in the activity, and i
   // The job's page may load before htcondordb has the job (404); the
   // stream brings it.
   const problems = watch(page, failedFetch(404));
+  // Whether the job page ever shows an error, however briefly: it waits
+  // for htcondordb to have the job instead.
+  await page.addInitScript(() => {
+    const w = window as unknown as { errorSeen: boolean };
+    w.errorSeen = false;
+    new MutationObserver(() => {
+      if (document.querySelector('#detail-error')) w.errorSeen = true;
+    }).observe(document, { childList: true, subtree: true });
+  });
   await login(page, user);
   await settled(page);
   await page.goto('/submit');
-  await page.locator('#js-preset').selectOption('hello');
+  await page.locator('button.card[data-preset="hello"]').click();
   await expect(page.locator('#js-directory')).not.toHaveValue('');
   await page.locator('#js-submit').click();
-  await expect(page).toHaveURL(new RegExp('/activity/job/[0-9]+\\.0$'));
-  const id = page.url().split('/').pop()!;
+  await expect(page).toHaveURL(new RegExp('/activity/job/[0-9]+\\.0\\?submitted=[0-9]+$'));
+  const id = new URL(page.url()).pathname.split('/').pop()!;
   await expect(page.locator('#detail-title .state')).toHaveText('completed', { timeout: 150_000 });
   await expect(page.locator('#detail')).toContainText('Exit code');
+  expect(await page.evaluate(() => (window as unknown as { errorSeen: boolean }).errorSeen)).toBe(false);
   await shot(page, 'demo-04-test-job');
   const info = await (await page.request.get('/web/api/info')).json();
   const res = info.resources.find((r: { kind: string }) => r.kind === 'compute').id;
@@ -142,5 +152,46 @@ test('a test job runs on the demo pool as the user, shows in the activity, and i
     const row = page.locator('tr', { hasText: id });
     await expect(row.locator('.test-mark')).toHaveText('test', { timeout: 1_000 });
   }).toPass({ intervals: [1_000, 2_000], timeout: 120_000 });
+  expect(problems).toEqual([]);
+});
+
+test('a running job moves from the queue to history without a reload', async ({ page }) => {
+  const problems = watch(page);
+  await login(page, user);
+  await expect(page.locator('#live')).toHaveAttribute('data-live', 'on');
+  const tok = await mintToken(page.request);
+  const auth = { headers: { Authorization: 'Bearer ' + tok } };
+  const info = await (await page.request.get('/web/api/info')).json();
+  const res = info.resources.find((r: { kind: string }) => r.kind === 'compute').id;
+  const fsID = info.resources.find((r: { kind: string }) => r.kind === 'filesystem').id;
+  const home = (await (await page.request.get(`/api/v2/storage/locations/${fsID}`, auth)).json())[0].path;
+  const r = await page.request.post(`/api/v2/compute/job/${res}`, {
+    ...auth,
+    data: { name: 'demo-live-sleep', executable: '/bin/sleep', arguments: ['3'], directory: home },
+  });
+  expect(r.status()).toBe(200);
+  const id = (await r.json()).id;
+  // The page is not reloaded: the stream brings the job, then moves it.
+  await expect(page.locator(`#jobs-current tr[data-id="${id}"]`)).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator(`#jobs-history tr[data-id="${id}"]`)).toBeVisible({ timeout: 120_000 });
+  await expect(page.locator(`#jobs-current tr[data-id="${id}"]`)).toHaveCount(0);
+  await expect(page.locator(`#jobs-history tr[data-id="${id}"] .state`)).toHaveText('completed', { timeout: 60_000 });
+  await shot(page, 'demo-05-left-queue');
+  expect(problems).toEqual([]);
+});
+
+test('the file browser lists the home directory, with an empty file as 0 bytes', async ({ page }) => {
+  const problems = watch(page);
+  await login(page, user);
+  await settled(page);
+  await page.goto('/files');
+  // The seeded hello job wrote nothing to standard error.
+  const err = page.locator('#fb-list tr[data-name="seed-hello.err"]');
+  await expect(err).toBeVisible({ timeout: 60_000 });
+  await expect(err.locator('td').nth(1)).toHaveText('0 bytes');
+  await err.click();
+  await expect(page.locator('#fb-size')).toHaveText('0 bytes');
+  await expect(page.locator('#fb-path .here')).toHaveText(user);
+  await shot(page, 'demo-06-files');
   expect(problems).toEqual([]);
 });

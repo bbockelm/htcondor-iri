@@ -14,9 +14,13 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en">
       <body>
-        <Nav />
-        <ServiceBanner />
-        <main>{children}</main>
+        <div className="shell">
+          <Nav />
+          <div className="content">
+            <ServiceBanner />
+            <main>{children}</main>
+          </div>
+        </div>
       </body>
     </html>
   );

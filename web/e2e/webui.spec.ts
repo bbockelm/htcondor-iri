@@ -1,4 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 
 import {
   alice,
@@ -18,6 +21,7 @@ import {
   toIssuer,
   watch,
 } from './common';
+import { aliceTree, installMockFS } from './mockfs';
 
 // The web interface in a real browser against the real Go server and a
 // stub OIDC issuer (test/webui/run.sh starts both).
@@ -238,18 +242,18 @@ test.describe('activity', () => {
   });
 });
 
-test.describe('submit and test jobs', () => {
-  /** Submits a preset from the submit page; ends on the job's page. Returns its id. */
-  async function submitPreset(page: Page, preset: string, param?: number, project?: string): Promise<string> {
-    await page.goto('/submit');
-    await page.locator('#js-preset').selectOption(preset);
-    if (param !== undefined) await page.locator('#js-param').fill(String(param));
-    if (project) await page.locator('#js-project').selectOption(project);
-    await page.locator('#js-submit').click();
-    await expect(page).toHaveURL(new RegExp('/activity/job/[0-9]+\\.0$'));
-    return page.url().split('/').pop()!;
-  }
+/** Submits a preset from the submit page; ends on the job's page. Returns its id. */
+async function submitPreset(page: Page, preset: string, param?: number, project?: string): Promise<string> {
+  await page.goto('/submit');
+  await page.locator(`button.card[data-preset="${preset}"]`).click();
+  if (param !== undefined) await page.locator('#js-param').fill(String(param));
+  if (project) await page.locator('#js-project').selectOption(project);
+  await page.locator('#js-submit').click();
+  await expect(page).toHaveURL(new RegExp('/activity/job/[0-9]+\\.0\\?submitted=[0-9]+$'));
+  return new URL(page.url()).pathname.split('/').pop()!;
+}
 
+test.describe('submit and test jobs', () => {
   test('a user submits a test job and follows it to its end @fixture', async ({ page }) => {
     test.skip(!expectActivity, 'the fake compute backend runs in the fixture run');
     const problems = watch(page);
@@ -257,7 +261,7 @@ test.describe('submit and test jobs', () => {
     await expect(page.locator('header nav')).toContainText('Submit a job');
     await page.goto('/submit');
     await expect(page.locator('#js-project option')).toHaveText(['(none)', 'alice-project', 'no-allocation']);
-    await page.locator('#js-preset').selectOption('exit');
+    await page.locator('button.card[data-preset="exit"]').click();
     await page.locator('#js-param').fill('3');
     await page.locator('#js-project').selectOption('alice-project');
     // The preview is what is sent.
@@ -267,8 +271,8 @@ test.describe('submit and test jobs', () => {
     await expect(preview).toContainText('"account": "alice-project"');
     await shot(page, '17-submit-form');
     await page.locator('#js-submit').click();
-    await expect(page).toHaveURL(new RegExp('/activity/job/[0-9]+\\.0$'));
-    const id = page.url().split('/').pop()!;
+    await expect(page).toHaveURL(new RegExp('/activity/job/[0-9]+\\.0\\?submitted=[0-9]+$'));
+    const id = new URL(page.url()).pathname.split('/').pop()!;
     // Followed live: queued, running, then failed with the code it exited with.
     await expect(page.locator('#detail-title .state')).toHaveText('failed', { timeout: 20_000 });
     await expect(page.locator('#detail')).toContainText('Exit code');
@@ -287,7 +291,7 @@ test.describe('submit and test jobs', () => {
     const problems = watch(page, failedFetch(403, 501));
     await login(page, alice);
     await page.goto('/submit');
-    await page.locator('#js-preset').selectOption('hello');
+    await page.locator('button.card[data-preset="hello"]').click();
     await page.locator('#js-project').selectOption('no-allocation');
     await page.locator('#js-submit').click();
     await expect(page.locator('#js-error')).toHaveText('No allocation: Allocation: project no-allocation has no allocation for this resource.');
@@ -481,7 +485,7 @@ test.describe('documentation and API reference', () => {
     // not the site's filled buttons.
     const names = models.locator('article button');
     expect(await names.count()).toBeGreaterThan(5);
-    const accent = 'rgb(31, 95, 174)';
+    const accent = 'rgb(182, 31, 36)';
     const styles = await names.evaluateAll((els) =>
       els.slice(0, 20).map((el) => {
         const cs = getComputedStyle(el);
@@ -526,6 +530,348 @@ test.describe('documentation and API reference', () => {
       await expect(page.locator('main h1').first()).toBeVisible();
     }
     await expect(page.locator('#swagger .opblock').first()).toBeVisible({ timeout: 20_000 });
+    expect(problems).toEqual([]);
+  });
+});
+
+test.describe('submit page', () => {
+  test('the examples are cards above the form, and one fills it @fixture', async ({ page }) => {
+    test.skip(!expectActivity, 'the fake compute backend runs in the fixture run');
+    const problems = watch(page);
+    await login(page, alice);
+    await page.goto('/submit');
+    const cards = page.locator('#js-presets button.card');
+    await expect(cards).toHaveCount(3);
+    for (const c of await cards.all()) await expect(c).toBeInViewport();
+    const cardsBox = (await page.locator('#presets').boundingBox())!;
+    const formBox = (await page.locator('#submit-form').boundingBox())!;
+    expect(cardsBox.y + cardsBox.height).toBeLessThanOrEqual(formBox.y);
+    await page.locator('button.card[data-preset="sleep"]').click();
+    await expect(page.locator('button.card[data-preset="sleep"]')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('#js-executable')).toHaveValue('/bin/sleep');
+    await expect(page.locator('#js-args input')).toHaveCount(1);
+    await expect(page.locator('#js-args input').first()).toHaveValue('30');
+    await page.locator('#js-param').fill('45');
+    await expect(page.locator('#js-args input').first()).toHaveValue('45');
+    await expect(page.locator('#js-test')).toBeChecked();
+    // The JSON is there but closed until asked for.
+    await expect(page.locator('#js-preview')).toBeHidden();
+    await expect(page.locator('#js-preview')).toContainText('"/bin/sleep"');
+    await page.locator('#js-preview-box summary').click();
+    await expect(page.locator('#js-preview')).toBeVisible();
+    // The advanced inputs are closed too.
+    await expect(page.locator('#js-nodes')).toBeHidden();
+    await shot(page, '21-submit-preset');
+    expect(problems).toEqual([]);
+  });
+
+  test('environment variables are a list of names and values, checked before sending @fixture', async ({ page }) => {
+    test.skip(!expectActivity, 'the fake compute backend runs in the fixture run');
+    const problems = watch(page);
+    await login(page, alice);
+    await page.goto('/submit');
+    await page.locator('#js-executable').fill('/bin/env');
+    await page.locator('#js-advanced summary').click();
+    const env = page.locator('#js-env');
+    await page.locator('#js-env-add').click();
+    await page.locator('#js-env-add').click();
+    await env.locator('[aria-label="Variable 1 name"]').fill('GREETING');
+    await env.locator('[aria-label="Variable 1 value"]').fill('hello world');
+    await env.locator('[aria-label="Variable 2 name"]').fill('2BAD');
+    await expect(env).toContainText('do not start with a digit');
+    await page.locator('#js-submit').click();
+    await expect(page.locator('#js-error')).toHaveText('Check the fields marked above.');
+    await expect(page).toHaveURL(base + '/submit');
+    await env.locator('[aria-label="Variable 2 name"]').fill('GREETING');
+    await expect(env).toContainText('GREETING is given twice');
+    await shot(page, '22-submit-env-errors');
+    await page.locator('[aria-label="Remove variable 2"]').click();
+    await expect(env.locator('.row-problem')).toHaveCount(0);
+    await expect(page.locator('#js-preview')).toContainText('"GREETING": "hello world"');
+    expect(problems).toEqual([]);
+  });
+
+  test('a missing executable and bad numbers are marked at their fields @fixture', async ({ page }) => {
+    test.skip(!expectActivity, 'the fake compute backend runs in the fixture run');
+    const problems = watch(page);
+    await login(page, alice);
+    await page.goto('/submit');
+    await page.locator('#js-submit').click();
+    await expect(page.locator('#js-executable-problem')).toHaveText('Give the program to run.');
+    await page.locator('#js-memory').fill('0');
+    await expect(page.locator('#js-memory-problem')).toHaveText('At least 1.');
+    await page.locator('#js-memory').fill('2048');
+    await expect(page.locator('#js-memory-problem')).toHaveCount(0);
+    await expect(page.locator('#js-memory')).not.toHaveAttribute('aria-invalid', 'true');
+    expect(problems).toEqual([]);
+  });
+
+  test('the directory is chosen by browsing, which offers only directories alice can list @fixture', async ({ page }) => {
+    test.skip(!expectActivity, 'the fake compute backend runs in the fixture run');
+    const problems = watch(page);
+    const log = await installMockFS(page, aliceTree());
+    await login(page, alice);
+    await page.goto('/submit');
+    await expect(page.locator('#js-directory')).toHaveValue('/home/alice');
+    await expect(page.locator('#js-directory')).toHaveAttribute('readonly', '');
+    await page.locator('#js-browse').click();
+    const dlg = page.locator('#dir-picker');
+    await expect(dlg).toBeVisible();
+    await expect(dlg.locator('li[data-name="data"] button')).toBeVisible();
+    // bob's directory is shown as closed; files and the link out are not offered.
+    await expect(dlg.locator('li[data-name="private"]')).toHaveAttribute('data-access', 'no');
+    await expect(dlg.locator('li[data-name="private"] button')).toHaveCount(0);
+    await expect(dlg.locator('li[data-name="notes.txt"], li[data-name="outside"]')).toHaveCount(0);
+    // The root, which alice cannot list, is not a link.
+    await expect(dlg.locator('#dir-picker-path [data-crumb-closed="/home"]')).toBeVisible();
+    await expect(dlg.locator('#dir-picker-path button[data-crumb="/home"]')).toHaveCount(0);
+    await dlg.locator('li[data-name="data"] button').click();
+    await expect(dlg.locator('#dir-picker-path .here')).toHaveText('data');
+    await shot(page, '23-submit-directory-picker');
+    await dlg.locator('#dir-picker-choose').click();
+    await expect(dlg).toBeHidden();
+    await expect(page.locator('#js-directory')).toHaveValue('/home/alice/data');
+    await expect(page.locator('#js-preview')).toContainText('"directory": "/home/alice/data"');
+    expect(log.listed).not.toContain('/home/alice/private');
+    expect(problems).toEqual([]);
+  });
+
+  test('input files dragged onto the drop zone are uploaded into the directory before the job @fixture', async ({ page, browserName }) => {
+    test.skip(!expectActivity, 'the fake compute backend runs in the fixture run');
+    test.skip(browserName !== 'chromium', 'a real drag needs Chromium input events');
+    const problems = watch(page);
+    const log = await installMockFS(page, aliceTree());
+    await login(page, alice);
+    await page.goto('/submit');
+    await expect(page.locator('#js-directory')).toHaveValue('/home/alice');
+    await page.locator('button.card[data-preset="hello"]').click();
+    const local = fs.mkdtempSync(path.join(os.tmpdir(), 'iri-submit-drop-'));
+    const file = path.join(local, 'input-a.txt');
+    fs.writeFileSync(file, 'dropped\n');
+    // A real drag of a file, through the browser's input pipeline.
+    const cdp = await page.context().newCDPSession(page);
+    const zone = page.locator('#js-drop');
+    await zone.scrollIntoViewIfNeeded();
+    const box = (await zone.boundingBox())!;
+    const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    const data = { items: [], files: [file], dragOperationsMask: 1 };
+    await cdp.send('Input.dispatchDragEvent', { type: 'dragEnter', ...at, data });
+    await cdp.send('Input.dispatchDragEvent', { type: 'dragOver', ...at, data });
+    await expect(zone).toHaveClass(/over/);
+    await shot(page, '24-submit-drag-over');
+    await cdp.send('Input.dispatchDragEvent', { type: 'drop', ...at, data });
+    await expect(zone).not.toHaveClass(/over/);
+    const item = page.locator('#js-input-progress li[data-file="input-a.txt"]');
+    await expect(item).toContainText('8 bytes');
+    await page.locator('#js-submit').click();
+    await expect(page).toHaveURL(/\/activity\/job\/[0-9]+\.0\?submitted=/);
+    expect(log.uploaded).toEqual(['/home/alice/input-a.txt']);
+    fs.rmSync(local, { recursive: true, force: true });
+    expect(problems).toEqual([]);
+  });
+
+  test('after submit the job page waits for the job, with no error shown @fixture', async ({ page }) => {
+    test.skip(!expectActivity, 'the fake compute backend runs in the fixture run');
+    const problems = watch(page, failedFetch(404));
+    // Record whether an error ever appears, however briefly.
+    await page.addInitScript(() => {
+      const w = window as unknown as { errorSeen: boolean; pendingSeen: boolean };
+      w.errorSeen = false;
+      w.pendingSeen = false;
+      new MutationObserver(() => {
+        if (document.querySelector('#detail-error')) w.errorSeen = true;
+        if (document.querySelector('#detail-pending')) w.pendingSeen = true;
+      }).observe(document, { childList: true, subtree: true });
+    });
+    // The mirror has not caught up: its first answers for the job are 404.
+    let misses = 0;
+    await page.route('**/web/api/activity/job/*', async (route) => {
+      if (misses < 3) {
+        misses++;
+        return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'No such job or task of yours.' }) });
+      }
+      return route.continue();
+    });
+    await login(page, alice);
+    const id = await submitPreset(page, 'hello');
+    await expect(page.locator('#detail-pending')).toBeVisible();
+    await shot(page, '25-job-pending');
+    await expect(page.locator('#detail-title')).toContainText('Job ' + id, { timeout: 20_000 });
+    expect(misses).toBe(3);
+    const seen = await page.evaluate(() => {
+      const w = window as unknown as { errorSeen: boolean; pendingSeen: boolean };
+      return { errorSeen: w.errorSeen, pendingSeen: w.pendingSeen };
+    });
+    expect(seen.pendingSeen).toBe(true);
+    expect(seen.errorSeen).toBe(false);
+    expect(problems).toEqual([]);
+  });
+});
+
+test.describe('files page', () => {
+  test('only listable directories are offered, and an empty file is 0 bytes', async ({ page }) => {
+    const problems = watch(page);
+    const log = await installMockFS(page, aliceTree());
+    await login(page, alice);
+    await page.goto('/files');
+    const list = page.locator('#fb-list');
+    await expect(list.locator('tr[data-name="data"]')).toBeVisible();
+    // Directories alice cannot list are not links.
+    await expect(list.locator('tr[data-name="data"] .fb-open')).toBeVisible();
+    await expect(list.locator('tr[data-name="private"]')).toHaveAttribute('data-access', 'no');
+    await expect(list.locator('tr[data-name="private"] .fb-open')).toHaveCount(0);
+    await expect(list.locator('tr[data-name="private"]')).toContainText('no access');
+    await expect(list.locator('tr[data-name="outside"] .fb-open')).toHaveCount(0);
+    await expect(list.locator('tr[data-name="outside"]')).toContainText('link outside');
+    // The root, which cannot be listed, is no breadcrumb link, and there is no way up to it.
+    await expect.poll(() => log.listed.includes('/home')).toBe(true);
+    await expect(page.locator('#fb-path [data-crumb-closed="/home"]')).toBeVisible();
+    await expect(page.locator('#fb-path button')).toHaveCount(0);
+    await expect(page.locator('#fb-up')).toHaveCount(0);
+    // Sizes: an empty file is 0 bytes, nowhere "no limit".
+    await expect(list.locator('tr[data-name="empty.txt"] td').nth(1)).toHaveText('0 bytes');
+    await expect(list.locator('tr[data-name="notes.txt"] td').nth(1)).toHaveText('12 bytes');
+    await list.locator('tr[data-name="empty.txt"]').click();
+    await expect(page.locator('#fb-size')).toHaveText('0 bytes');
+    await page.locator('#fb-viewer .fb-view').click();
+    await expect(page.locator('#fb-view')).toContainText('The file is empty.');
+    await expect(page.locator('#fb-dir, #fb-viewer')).not.toContainText(['no limit']);
+    await shot(page, '26-files-home');
+
+    // A directory only a group may list is listed before the page moves;
+    // refused, the page stays where it was and marks it.
+    await list.locator('tr[data-name="shared"] .fb-open').click();
+    await expect(page.locator('#fb-error')).toContainText('/home/alice/shared cannot be listed');
+    await expect(page.locator('#fb-path .here')).toHaveText('alice');
+    await expect(list.locator('tr[data-name="shared"]')).toHaveAttribute('data-access', 'no');
+    await expect(list.locator('tr[data-name="shared"] .fb-open')).toHaveCount(0);
+
+    // Into data and back by the breadcrumb.
+    await list.locator('tr[data-name="data"] .fb-open').click();
+    await expect(page.locator('#fb-path .here')).toHaveText('data');
+    await expect(list.locator('tr[data-name="blob.bin"] td').nth(1)).toHaveText('1.5 KiB');
+    await expect(page.locator('#fb-up')).toBeVisible();
+    await page.locator('#fb-path button[data-crumb="/home/alice"]').click();
+    await expect(page.locator('#fb-path .here')).toHaveText('alice');
+    // The file panel is a panel of its own beside the listing.
+    await list.locator('tr[data-name="notes.txt"]').click();
+    await page.locator('#fb-viewer .fb-view').click();
+    await expect(page.locator('#fb-view pre')).toHaveText('hello notes\n');
+    const dirBox = (await page.locator('#fb-dir').boundingBox())!;
+    const viewBox = (await page.locator('#fb-viewer').boundingBox())!;
+    expect(viewBox.x).toBeGreaterThanOrEqual(dirBox.x + dirBox.width);
+    await shot(page, '27-files-viewer');
+    // Every listing the page asked for was of a path it offered.
+    for (const p of log.listed) expect(['/home', '/home/alice', '/home/alice/shared', '/home/alice/data']).toContain(p);
+    expect(problems).toEqual([]);
+  });
+});
+
+test.describe('activity tables', () => {
+  test('the tables sort by column and filter by text @fixture', async ({ page }) => {
+    test.skip(!expectActivity, 'no htcondordb in this run');
+    const problems = watch(page, failedFetch(404, 501));
+    await login(page, alice);
+    const hist = page.locator('#jobs-history');
+    await expect(hist).toContainText('alice-done');
+    const ids = () => hist.locator('tbody tr').evaluateAll((rows) => rows.map((r) => r.getAttribute('data-id')));
+    const before = await ids();
+    expect(before.length).toBeGreaterThanOrEqual(2);
+    await hist.locator('th[data-col="what"] button').click();
+    await expect(hist.locator('th[data-col="what"]')).toHaveAttribute('aria-sort', 'ascending');
+    const names = () => hist.locator('tbody tr td:nth-child(2)').allInnerTexts();
+    const asc = await names();
+    expect(asc).toEqual([...asc].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })));
+    await hist.locator('th[data-col="what"] button').click();
+    await expect(hist.locator('th[data-col="what"]')).toHaveAttribute('aria-sort', 'descending');
+    expect(await names()).toEqual([...asc].reverse());
+    // One filter box narrows every table.
+    await page.locator('#activity-filter').fill('alice-failed');
+    await expect(hist.locator('tbody tr')).toHaveCount(1);
+    await expect(hist).toContainText('alice-failed');
+    await expect(page.locator('#jobs-current tbody tr')).toHaveCount(0);
+    await expect(page.locator('#jobs-current')).toContainText('No rows match');
+    await page.locator('#activity-filter').fill('');
+    expect((await ids()).length).toBe(before.length);
+    expect(problems).toEqual([]);
+  });
+
+  test('a job specification reads as labelled fields, the JSON behind a disclosure @fixture', async ({ page }) => {
+    test.skip(!expectActivity, 'no htcondordb in this run');
+    const problems = watch(page, failedFetch(404, 501));
+    await login(page, alice);
+    await page.goto('/activity/job/151.0');
+    const view = page.locator('#job-spec-view');
+    await expect(view.locator('[data-field="Executable"] dd')).toHaveText('/bin/hostname');
+    await expect(page.locator('#job-spec')).toBeHidden();
+    await page.locator('#job-spec-json summary').click();
+    await expect(page.locator('#job-spec')).toBeVisible();
+    expect(problems).toEqual([]);
+  });
+
+  test('a running job updates in place: its row is not redrawn and the columns keep their widths @fixture', async ({ page }) => {
+    test.skip(!expectActivity, 'the fake compute backend runs in the fixture run');
+    const problems = watch(page);
+    await login(page, alice);
+    await expect(page.locator('#live')).toHaveAttribute('data-live', 'on');
+    const tok = await mintToken(page.request);
+    const info = await (await page.request.get('/web/api/info')).json();
+    const res = info.resources.find((r: { kind: string }) => r.kind === 'compute').id;
+    const r = await page.request.post(`/api/v2/compute/job/${res}`, {
+      headers: { Authorization: 'Bearer ' + tok },
+      data: { name: 'steady-sleep', executable: '/bin/sleep', arguments: ['30'] },
+    });
+    const id = (await r.json()).id;
+    const row = page.locator(`#jobs-current tr[data-id="${id}"]`);
+    await expect(row).toBeVisible({ timeout: 10_000 });
+    const widths = () => page.locator('#jobs-current th').evaluateAll((ths) => ths.map((th) => Math.round(th.getBoundingClientRect().width)));
+    const w0 = await widths();
+    await row.evaluate((el) => ((el as unknown as { mark: number }).mark = 42));
+    // The fake backend starts it a moment later: queued, then active.
+    await expect(row.locator('.state')).toHaveText('active', { timeout: 15_000 });
+    expect(await row.evaluate((el) => (el as unknown as { mark?: number }).mark)).toBe(42);
+    expect(await widths()).toEqual(w0);
+    expect(problems).toEqual([]);
+  });
+
+  test('a job leaves the queue for history whatever order the stream gives the two events @fixture', async ({ page }) => {
+    test.skip(!expectActivity, 'no htcondordb in this run');
+    const problems = watch(page, failedFetch(404, 501));
+    const queued = { kind: 'job', id: '777.0', owner: 'alice', name: 'order-test', state: 'active', submitted: 1_900_000_000, started: 1_900_000_010, in_queue: true };
+    const done = { ...queued, state: 'completed', exit_code: 0, finished: 1_900_000_100, in_queue: false };
+    for (const order of [
+      // History first, then the queue's last update and its removal.
+      ['row:' + JSON.stringify({ type: 'row', row: done }), 'row:' + JSON.stringify({ type: 'row', row: { ...queued, state: 'completed' } }), 'gone:' + JSON.stringify({ type: 'gone', kind: 'job', id: '777.0' })],
+      // The removal first, then history.
+      ['gone:' + JSON.stringify({ type: 'gone', kind: 'job', id: '777.0' }), 'row:' + JSON.stringify({ type: 'row', row: done })],
+      // Only the removal: the job moves to history with its last state until its record comes.
+      ['gone:' + JSON.stringify({ type: 'gone', kind: 'job', id: '777.0' })],
+    ]) {
+      const onlyGone = order.length === 1;
+      await page.unrouteAll();
+      await page.route('**/web/api/activity', async (route) => {
+        const resp = await route.fetch();
+        const body = await resp.json();
+        body.rows = [queued, ...body.rows];
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+      });
+      let sent = false;
+      await page.route('**/web/api/events', (route) => {
+        const events = sent ? [] : order;
+        sent = true;
+        const text = 'retry: 600000\n\n' + events.map((e, i) => `id: t-${i}\nevent: ${e.slice(0, e.indexOf(':'))}\ndata: ${e.slice(e.indexOf(':') + 1)}\n\n`).join('');
+        return route.fulfill({ status: 200, headers: { 'Content-Type': 'text/event-stream' }, body: text });
+      });
+      if (await page.locator('#whoami').isVisible()) await page.goto('/activity');
+      else await login(page, alice);
+      const hist = page.locator('#jobs-history');
+      await expect(hist.locator('tr[data-id="777.0"]')).toBeVisible({ timeout: 10_000 });
+      await expect(page.locator('#jobs-current tr[data-id="777.0"]')).toHaveCount(0);
+      // Its last known state until the history record arrives.
+      await expect(hist.locator('tr[data-id="777.0"] .state')).toHaveText(onlyGone ? 'active' : 'completed');
+      if (onlyGone) await expect(hist.locator('tr[data-id="777.0"]')).toContainText('leaving the queue');
+    }
+    await shot(page, '28-activity-left-queue');
     expect(problems).toEqual([]);
   });
 });

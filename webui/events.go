@@ -74,6 +74,9 @@ type event struct {
 	Row   *Row   `json:"row,omitempty"`
 	Kind  string `json:"kind,omitempty"` // gone
 	ID    string `json:"id,omitempty"`   // gone
+	// Deleted marks a gone task that was deleted: it has no history
+	// record to follow.
+	Deleted bool `json:"deleted,omitempty"`
 }
 
 type subscriber struct {
@@ -225,7 +228,7 @@ func (h *hub) handle(table string, ev WatchEvent) {
 				delete(h.queue, ev.Key)
 				h.mu.Unlock()
 			}
-			h.publish(event{Type: "gone", owner: row.Owner, Kind: row.Kind, ID: row.ID})
+			h.publish(event{Type: "gone", owner: row.Owner, Kind: row.Kind, ID: row.ID, Deleted: true})
 			return
 		}
 		if inQueue {

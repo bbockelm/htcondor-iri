@@ -10,6 +10,13 @@ export interface Resource {
   name: string;
   kind: string;
   multinode: boolean;
+  /** Compute: the queue names a job may give (AP), and whether any name is accepted. */
+  queues?: string[];
+  any_queue?: boolean;
+  /** Compute on a CE: the batch queue the resource submits to. */
+  batch_queue?: string;
+  /** Filesystem: its root path. */
+  root?: string;
 }
 
 export interface Limits {
@@ -66,14 +73,28 @@ export function useHome(resources: Resource[] | undefined, enabled: boolean): st
   return h;
 }
 
+/** A size in bytes: "0 bytes", "512 bytes", "1.5 KiB", "20 MiB". */
 export function fmtBytes(n: number): string {
-  if (!n) return 'no limit';
-  const u = ['bytes', 'KiB', 'MiB', 'GiB', 'TiB'];
+  if (!Number.isFinite(n) || n < 0) return '';
+  const u = ['bytes', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
   let i = 0;
   let v = n;
   while (v >= 1024 && i < u.length - 1) {
     v /= 1024;
     i++;
   }
-  return `${i ? v.toFixed(v < 10 ? 1 : 0) : v} ${u[i]}`;
+  if (i === 0) return `${v} ${v === 1 ? 'byte' : 'bytes'}`;
+  return `${v.toFixed(v < 10 ? 1 : 0)} ${u[i]}`;
+}
+
+/** A size limit: 0 means the server set none. */
+export function fmtLimit(n: number | undefined): string {
+  return n ? fmtBytes(n) : 'no limit';
+}
+
+/** A file entry's size, which the API gives as a decimal string. */
+export function entrySize(size: string | number | undefined): number | undefined {
+  if (size === undefined || size === null || size === '') return undefined;
+  const n = Number(size);
+  return Number.isFinite(n) ? n : undefined;
 }
