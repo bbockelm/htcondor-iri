@@ -70,7 +70,7 @@ profile; the toolkit's own facility profiles name their directories explicitly.
 | generated `getIncident`, `getEventByIncident` 404: no incident existed | env | seeded one resolved incident |
 | schemathesis 501 for `launcher` and for updating `arguments` | gate vs DESIGN | open: DESIGN prescribes 501 for unsupported fields, the gate allows no 5xx. Decide which yields |
 | `chown` 501 | intentional | a task runs as the user, who cannot chown |
-| resources lack `iri:has-capability` (differential `ours`) | ours | open, small: link the compute capability |
+| resources lack `iri:has-capability` (differential `ours`) | ours | fixed: the compute resource links the compute capability (`capability_uris`, `iri:has-capability`); filesystem resources have no storage capability to link |
 | notebooks skipped | client | BASE_URL is a literal and they call `input()` |
 | `cancelJob` 204 labeled application/json; symlink `link_target` null | reference | upstream |
 

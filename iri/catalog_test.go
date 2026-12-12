@@ -83,6 +83,17 @@ func TestResourceLinks(t *testing.T) {
 	if pl["iri:located-at"].(map[string]any)["href"] != pool["site_uri"] {
 		t.Errorf("located-at %v != site_uri %v", pl["iri:located-at"], pool["site_uri"])
 	}
+	// The compute capability (node-hours) is the pool's, not home's.
+	wantCap := "http://example.com/api/v2/account/capabilities/cpu"
+	if cu, _ := pool["capability_uris"].([]any); len(cu) != 1 || cu[0] != wantCap {
+		t.Errorf("pool capability_uris %v, want [%s]", pool["capability_uris"], wantCap)
+	}
+	if hc, _ := pl["iri:has-capability"].([]any); len(hc) != 1 || hc[0].(map[string]any)["href"] != wantCap {
+		t.Errorf("pool iri:has-capability %v, want one link to %s", pl["iri:has-capability"], wantCap)
+	}
+	if cu, _ := home["capability_uris"].([]any); len(cu) != 0 || home["_links"].(map[string]any)["iri:has-capability"] != nil {
+		t.Errorf("home links a capability: %v", home["capability_uris"])
+	}
 	hl := home["_links"].(map[string]any)
 	if hl["iri:change-file-owner"] != nil {
 		t.Error("chown is unsupported but advertised")
@@ -136,7 +147,9 @@ func TestResourceFilters(t *testing.T) {
 		"?group=storage":                                         1,
 		"?name=pool":                                             1,
 		"?description=hom":                                       1,
-		"?capability=cpu":                                        0,
+		"?capability=cpu":                                        1,
+		"?capability=nope":                                       0,
+		"?capability=nope&capability=cpu":                        1,
 		"?limit=1":                                               1,
 		"?offset=1":                                              1,
 		"?offset=5":                                              0,

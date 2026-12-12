@@ -3,6 +3,8 @@ package iri
 import (
 	"context"
 	"maps"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -191,9 +193,43 @@ func (s *server) resourceStatuses(ctx context.Context, rs []ResourceInfo) map[st
 	return st
 }
 
+// capabilityKinds maps an allocation unit's prefix to the kind of resource
+// whose time or space a capability in that unit is.
+var capabilityKinds = map[string]ResourceKind{
+	"urn:doe-iri:allocation:compute:": KindCompute,
+	"urn:doe-iri:allocation:storage:": KindFilesystem,
+}
+
+// resourceCapabilities returns the ids of the account capabilities each
+// kind of resource provides, judged by the capabilities' units. Without
+// an account backend, or when it fails, no resource has a capability.
+func (s *server) resourceCapabilities(ctx context.Context) map[ResourceKind][]string {
+	if s.h.deps.Account == nil {
+		return nil
+	}
+	caps, err := s.h.deps.Account.Capabilities(ctx)
+	if err != nil {
+		s.h.log.WarnContext(ctx, "capabilities unavailable for resource links", "error", err)
+		return nil
+	}
+	out := map[ResourceKind][]string{}
+	for _, c := range caps {
+		seen := map[ResourceKind]bool{}
+		for _, u := range c.Units {
+			for prefix, kind := range capabilityKinds {
+				if strings.HasPrefix(u, prefix) && !seen[kind] {
+					seen[kind] = true
+					out[kind] = append(out[kind], c.Id)
+				}
+			}
+		}
+	}
+	return out
+}
+
 // resource renders r. statuses nil means no status source: current_status
-// is left out.
-func (s *server) resource(base string, r ResourceInfo, statuses map[string]api.Status) api.Resource {
+// is left out. caps are the capability ids per resource kind.
+func (s *server) resource(base string, r ResourceInfo, statuses map[string]api.Status, caps map[ResourceKind][]string) api.Resource {
 	self := base + "/status/resources/" + r.ID
 	siteURI := base + "/facility/sites/" + r.SiteID
 	l := newLinks(self, ProfileResource)
@@ -243,6 +279,11 @@ func (s *server) resource(base string, r ResourceInfo, statuses map[string]api.S
 			advertised = true
 		}
 	}
+	capURIs := []string{}
+	for _, id := range caps[r.Kind] {
+		capURIs = append(capURIs, base+"/account/capabilities/"+url.PathEscape(id))
+	}
+	l.many("iri:has-capability", capURIs, ProfileCapability)
 	if advertised {
 		l.one("service-desc", base+"/openapi.json", "", serviceDescType, false)
 	}
@@ -256,7 +297,7 @@ func (s *server) resource(base string, r ResourceInfo, statuses map[string]api.S
 		ResourceType:    r.Type,
 		SelfUri:         &self,
 		SiteUri:         &siteURI,
-		CapabilityUris:  &[]string{},
+		CapabilityUris:  &capURIs,
 		UnderscoreLinks: &l.m,
 	}
 	if len(r.Attributes) > 0 {
@@ -281,6 +322,7 @@ func (s *server) GetResources(ctx context.Context, req api.GetResourcesRequestOb
 	p := req.Params
 	all := s.h.deps.Catalog.Resources
 	statuses := s.resourceStatuses(ctx, all)
+	caps := s.resourceCapabilities(ctx)
 	var out []api.Resource
 	for _, r := range all {
 		if p.Name != nil && r.Name != *p.Name {
@@ -295,14 +337,15 @@ func (s *server) GetResources(ctx context.Context, req api.GetResourcesRequestOb
 		if p.ResourceType != nil && !urnMatches(*p.ResourceType, r.Type) {
 			continue
 		}
-		if p.Capability != nil && len(*p.Capability) > 0 {
-			// No resource here carries a capability.
+		if p.Capability != nil && len(*p.Capability) > 0 && !slices.ContainsFunc(*p.Capability, func(id string) bool {
+			return slices.Contains(caps[r.Kind], id)
+		}) {
 			continue
 		}
 		if !modifiedSince(r.LastModified, p.ModifiedSince) {
 			continue
 		}
-		res := s.resource(base, r, statuses)
+		res := s.resource(base, r, statuses, caps)
 		if p.CurrentStatus != nil && (res.CurrentStatus == nil || *res.CurrentStatus != *p.CurrentStatus) {
 			continue
 		}
@@ -317,7 +360,7 @@ func (s *server) GetResource(ctx context.Context, req api.GetResourceRequestObje
 		return nil, NotFound("No resource %q.", req.ResourceId)
 	}
 	statuses := s.resourceStatuses(ctx, []ResourceInfo{r})
-	return api.GetResource200JSONResponse(s.resource(s.h.apiBase(ctx), r, statuses)), nil
+	return api.GetResource200JSONResponse(s.resource(s.h.apiBase(ctx), r, statuses, s.resourceCapabilities(ctx))), nil
 }
 
 // resourcesOfKind renders the catalog's resources of one kind.
@@ -330,9 +373,10 @@ func (s *server) resourcesOfKind(ctx context.Context, kind ResourceKind) []api.R
 		}
 	}
 	statuses := s.resourceStatuses(ctx, rs)
+	caps := s.resourceCapabilities(ctx)
 	out := make([]api.Resource, 0, len(rs))
 	for _, r := range rs {
-		out = append(out, s.resource(base, r, statuses))
+		out = append(out, s.resource(base, r, statuses, caps))
 	}
 	return out
 }
