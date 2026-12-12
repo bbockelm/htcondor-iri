@@ -3,6 +3,7 @@ package allocation
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -109,6 +110,63 @@ func (m *fakeMirror) Ascending(_ context.Context, table, constraint string, _ []
 	return out, nil
 }
 
+// fakeLog is a HistoryLog: the history in the order records were added.
+// A cursor is "epoch:position"; rotate drops the oldest records, crash
+// starts a new epoch, as htcondordb's archive watch does.
+type fakeLog struct {
+	mu    sync.Mutex
+	epoch int
+	recs  []*classad.ClassAd
+	floor int
+	reads int
+}
+
+func (l *fakeLog) append(ads ...*classad.ClassAd) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.recs = append(l.recs, ads...)
+}
+
+func (l *fakeLog) cursor(pos int) []byte { return []byte(fmt.Sprintf("%d:%d", l.epoch, pos)) }
+
+func (l *fakeLog) Head(context.Context) ([]byte, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.cursor(len(l.recs)), nil
+}
+
+func (l *fakeLog) Read(_ context.Context, cursor []byte, maxRecords int) (LogPage, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.reads++
+	var page LogPage
+	pos := l.floor
+	var epoch, at int
+	if n, err := fmt.Sscanf(string(cursor), "%d:%d", &epoch, &at); len(cursor) == 0 || err != nil || n != 2 ||
+		epoch != l.epoch || at < l.floor || at > len(l.recs) {
+		page.Reset = true
+	} else {
+		pos = at
+	}
+	for pos < len(l.recs) && len(page.Records) < maxRecords {
+		pos++
+		page.Records = append(page.Records, LogRecord{Ad: l.recs[pos-1], Cursor: l.cursor(pos)})
+	}
+	page.CaughtUp = pos == len(l.recs)
+	return page, nil
+}
+
+// rotate drops the oldest n records from the log and the history.
+func (e *env) rotate(n int) {
+	e.log.mu.Lock()
+	dropped := e.log.recs[e.log.floor : e.log.floor+n]
+	e.log.floor += n
+	e.log.mu.Unlock()
+	for _, ad := range dropped {
+		e.mirror.remove(TableHistory, str(ad, "GlobalJobId"))
+	}
+}
+
 // failingDB is a store.Memory whose Write fails once writes reaches
 // failAt (counting from 1); 0 never fails.
 type failingDB struct {
@@ -136,7 +194,14 @@ type env struct {
 	db     *failingDB
 	store  *Store
 	mirror *fakeMirror
+	log    *fakeLog
 	clock  *clock
+}
+
+// finish adds finished jobs to the history: its table and its log.
+func (e *env) finish(ads ...*classad.ClassAd) {
+	e.mirror.add(TableHistory, ads...)
+	e.log.append(ads...)
 }
 
 func newEnv(t *testing.T) *env {
@@ -144,12 +209,12 @@ func newEnv(t *testing.T) *env {
 	db := &failingDB{Memory: store.NewMemory()}
 	s := NewStore(db, "fac")
 	s.Now = c.Now
-	return &env{t: t, db: db, store: s, mirror: newFakeMirror(), clock: c}
+	return &env{t: t, db: db, store: s, mirror: newFakeMirror(), log: &fakeLog{}, clock: c}
 }
 
 func (e *env) reconciler(o ReconcilerOptions) *Reconciler {
 	e.t.Helper()
-	o.Store, o.Mirror, o.Now = e.store, e.mirror, e.clock.Now
+	o.Store, o.Mirror, o.Log, o.Now = e.store, e.mirror, e.log, e.clock.Now
 	r, err := NewReconciler(o)
 	if err != nil {
 		e.t.Fatal(err)

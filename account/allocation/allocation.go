@@ -9,7 +9,8 @@
 //     GlobalJobId, so a job is charged once) and per manual adjustment,
 //     plus the reconciler's checkpoint.
 //   - iri_usage_running: one ad per job still in the queue that has used
-//     time (running, or run before), rewritten on every reconciler pass.
+//     time (running, or run before) or that reserves time (idle or held
+//     with a declared duration), rewritten on every reconciler pass.
 //
 // The Reconciler folds the schedd's history (from the htcondordb mirror)
 // into the ledger and refreshes the running table; the account source and
@@ -26,6 +27,7 @@ package allocation
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"math"
@@ -180,28 +182,46 @@ type Entry struct {
 }
 
 // Accrual is the usage so far of one job still in the queue (or one that
-// has left the queue and is not in the history yet: Departed).
+// has left the queue and is not in the history yet: Departed), and what
+// it reserves.
 type Accrual struct {
-	Key         string    `json:"key"`
-	Project     string    `json:"project"`
-	Owner       string    `json:"owner"`
-	NodeHours   float64   `json:"node_hours"`
-	CoreHours   float64   `json:"core_hours"`
-	JobHours    float64   `json:"job_hours"`
+	Key       string  `json:"key"`
+	Project   string  `json:"project"`
+	Owner     string  `json:"owner"`
+	NodeHours float64 `json:"node_hours"`
+	CoreHours float64 `json:"core_hours"`
+	JobHours  float64 `json:"job_hours"`
+	// Reserved is the node-hours an idle or held job declares it may use
+	// (its duration at its size), not yet used.
+	Reserved    float64   `json:"reserved,omitempty"`
 	GlobalJobID string    `json:"global_job_id"`
 	ClusterID   int64     `json:"cluster_id"`
 	ProcID      int64     `json:"proc_id"`
 	Running     bool      `json:"running"`
 	Departed    time.Time `json:"departed,omitzero"`
 	AsOf        time.Time `json:"as_of"`
+
+	leaving bool
 }
 
 // Checkpoint is the reconciler's progress through the history.
 type Checkpoint struct {
-	// Watermark: every history record with EnteredHistoryTime below it
-	// has been read.
-	Watermark int64     `json:"watermark"`
-	LastPass  time.Time `json:"last_pass,omitzero"`
+	// Cursor is the position in htcondordb's history log (the order
+	// records were added) just after the last record read; LastKey and
+	// LastHistoryTime name that record.
+	Cursor          []byte `json:"cursor,omitempty"`
+	LastKey         string `json:"last_key,omitempty"`
+	LastHistoryTime int64  `json:"last_history_time,omitempty"`
+	// Watermark is the newest EnteredHistoryTime read.
+	Watermark int64 `json:"watermark"`
+	// FallbackFrom, when FallbackHead is set, is how far a time-ordered
+	// read of the history has got after the log lost the cursor; the
+	// log resumes at FallbackHead once it is done. DedupeSince marks the
+	// log pages after a fallback that may repeat what it read.
+	FallbackFrom int64  `json:"fallback_from,omitempty"`
+	FallbackHead []byte `json:"fallback_head,omitempty"`
+	DedupeSince  int64  `json:"dedupe_since,omitempty"`
+	LastPass     time.Time `json:"last_pass,omitzero"`
 	// Charged counts the jobs the reconciler has charged, over all passes.
 	Charged int64 `json:"charged"`
 }
@@ -220,7 +240,15 @@ type Usage struct {
 	// NodeHours, CoreHours and JobHours).
 	RunningNodeHours float64 `json:"running_node_hours"`
 	RunningJobs      int     `json:"running_jobs"`
+	// Reserved is what idle and held jobs declare they may still use
+	// (not included in NodeHours).
+	Reserved     float64 `json:"reserved"`
+	ReservedJobs int     `json:"reserved_jobs"`
 }
+
+// Committed is what counts against the allocation: usage plus
+// reservations.
+func (u Usage) Committed() float64 { return u.NodeHours + u.Reserved }
 
 // Store reads and writes the tables.
 type Store struct {
@@ -692,14 +720,15 @@ func (s *Store) Usage(ctx context.Context, project, owner string, from, until, n
 		if owner != "" {
 			rcons += " && Owner == " + quote(owner)
 		}
-		run, n, err := s.db.Sum(ctx, RunningTable, rcons, attrs)
+		run, _, err := s.db.Sum(ctx, RunningTable, rcons, []string{"NodeHours", "CoreHours", "JobHours", "Reserved", "Accruing", "Reserving"})
 		if err != nil {
 			return Usage{}, fmt.Errorf("reading %s: %w", RunningTable, err)
 		}
-		u.RunningNodeHours, u.RunningJobs = run[0], n
+		u.RunningNodeHours, u.RunningJobs = run[0], int(run[4])
 		u.NodeHours += run[0]
 		u.CoreHours += run[1]
 		u.JobHours += run[2]
+		u.Reserved, u.ReservedJobs = run[3], int(run[5])
 	}
 	return u, nil
 }
@@ -776,9 +805,16 @@ func (s *Store) Checkpoint(ctx context.Context) (Checkpoint, error) {
 	if err != nil {
 		return Checkpoint{}, err
 	}
-	w, _ := ad.EvaluateAttrInt("Watermark")
-	n, _ := ad.EvaluateAttrInt("Charged")
-	return Checkpoint{Watermark: w, LastPass: unix(ad, "LastPass"), Charged: n}, nil
+	cp := Checkpoint{
+		Cursor: b64(ad, "Cursor"), LastKey: str(ad, "LastKey"), FallbackHead: b64(ad, "FallbackHead"),
+		LastPass: unix(ad, "LastPass"),
+	}
+	cp.LastHistoryTime, _ = ad.EvaluateAttrInt("LastHistoryTime")
+	cp.Watermark, _ = ad.EvaluateAttrInt("Watermark")
+	cp.FallbackFrom, _ = ad.EvaluateAttrInt("FallbackFrom")
+	cp.DedupeSince, _ = ad.EvaluateAttrInt("DedupeSince")
+	cp.Charged, _ = ad.EvaluateAttrInt("Charged")
+	return cp, nil
 }
 
 // ---- ClassAd encoding ----
@@ -925,7 +961,21 @@ func encodeCheckpoint(c Checkpoint) string {
 	ad := classad.New()
 	ad.InsertAttrString("MyType", checkpointType)
 	ad.InsertAttrString("Id", checkpointKey)
+	if len(c.Cursor) > 0 {
+		ad.InsertAttrString("Cursor", base64.StdEncoding.EncodeToString(c.Cursor))
+	}
+	if c.LastKey != "" {
+		ad.InsertAttrString("LastKey", c.LastKey)
+	}
+	ad.InsertAttr("LastHistoryTime", c.LastHistoryTime)
 	ad.InsertAttr("Watermark", c.Watermark)
+	if len(c.FallbackHead) > 0 {
+		ad.InsertAttrString("FallbackHead", base64.StdEncoding.EncodeToString(c.FallbackHead))
+		ad.InsertAttr("FallbackFrom", c.FallbackFrom)
+	}
+	if c.DedupeSince != 0 {
+		ad.InsertAttr("DedupeSince", c.DedupeSince)
+	}
 	ad.InsertAttr("LastPass", c.LastPass.Unix())
 	ad.InsertAttr("Charged", c.Charged)
 	return ad.MarshalOld()
@@ -940,6 +990,11 @@ func encodeAccrual(a Accrual) string {
 	ad.InsertAttrFloat("NodeHours", a.NodeHours)
 	ad.InsertAttrFloat("CoreHours", a.CoreHours)
 	ad.InsertAttrFloat("JobHours", a.JobHours)
+	ad.InsertAttrFloat("Reserved", a.Reserved)
+	// Counted by htcondordb's sums: jobs with usage, jobs with a
+	// reservation.
+	ad.InsertAttr("Accruing", boolInt(a.NodeHours > 0 || a.JobHours > 0))
+	ad.InsertAttr("Reserving", boolInt(a.Reserved > 0))
 	ad.InsertAttrString("GlobalJobId", a.GlobalJobID)
 	ad.InsertAttr("ClusterId", a.ClusterID)
 	ad.InsertAttr("ProcId", a.ProcID)
@@ -963,6 +1018,7 @@ func decodeAccrual(text string) (Accrual, error) {
 	a.NodeHours, _ = ad.EvaluateAttrNumber("NodeHours")
 	a.CoreHours, _ = ad.EvaluateAttrNumber("CoreHours")
 	a.JobHours, _ = ad.EvaluateAttrNumber("JobHours")
+	a.Reserved, _ = ad.EvaluateAttrNumber("Reserved")
 	a.ClusterID, _ = ad.EvaluateAttrInt("ClusterId")
 	a.ProcID, _ = ad.EvaluateAttrInt("ProcId")
 	a.Running, _ = ad.EvaluateAttrBool("Running")
@@ -998,6 +1054,25 @@ func unix(ad *classad.ClassAd, attr string) time.Time {
 
 func quote(s string) string { return classad.Quote(s) }
 
+func boolInt(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func b64(ad *classad.ClassAd, attr string) []byte {
+	v := str(ad, attr)
+	if v == "" {
+		return nil
+	}
+	b, err := base64.StdEncoding.DecodeString(v)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
 func sortedKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
@@ -1011,3 +1086,16 @@ func sortedKeys[V any](m map[string]V) []string {
 func Round(f float64) float64 { return math.Round(f*1000) / 1000 }
 
 func fmtHours(f float64) string { return fmt.Sprintf("%g", Round(f)) }
+
+// Accrual returns the running table's row for a job key, if any.
+func (s *Store) Accrual(ctx context.Context, key string) (Accrual, bool, error) {
+	rows, err := s.db.Query(ctx, RunningTable, "MyType == "+quote(runningType)+" && Id == "+quote(key), 1)
+	if err != nil {
+		return Accrual{}, false, fmt.Errorf("reading %s: %w", RunningTable, err)
+	}
+	if len(rows) == 0 {
+		return Accrual{}, false, nil
+	}
+	a, err := decodeAccrual(rows[0])
+	return a, err == nil, err
+}

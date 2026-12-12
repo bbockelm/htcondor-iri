@@ -22,7 +22,8 @@
 //   - Usage, in node-hours, comes from the usage ledger the allocation
 //     reconciler keeps: the finished jobs charged to the project within
 //     the allocation's window, adjustments, and the jobs in the queue so
-//     far. A project allocation's usage is every user's; a user
+//     far. Each entry's attributes also say what queued jobs reserve (their
+//     declared duration at their size) and what remains after it. A project allocation's usage is every user's; a user
 //     allocation's is the caller's alone. Each entry's attributes carry
 //     the core-hours, job-hours and job counts behind it. A project's usage
 //     counts any user's job that names it, so unless the access point
@@ -341,8 +342,10 @@ func (s *Source) entry(ctx context.Context, a allocation.Allocation, u allocatio
 		"running_jobs":       u.RunningJobs,
 		"running_node_hours": allocation.Round(u.RunningNodeHours),
 		"valid_from":         a.ValidFrom.Format(time.RFC3339),
+		"reserved":           allocation.Round(u.Reserved),
+		"reserved_jobs":      u.ReservedJobs,
 		"limit":              allocation.Round(limit),
-		"remaining":          allocation.Round(limit - u.NodeHours),
+		"remaining":          allocation.Round(limit - u.Committed()),
 	}
 	if u.Adjustments != 0 {
 		attrs["adjustments"] = allocation.Round(u.Adjustments)

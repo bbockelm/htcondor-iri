@@ -137,7 +137,7 @@ func buildAccount(cfg *config.Config, conn *conditionalConn, log *slog.Logger) (
 			}
 			pm = m
 		}
-		st, mirror := allocationTables(cfg, conn.c)
+		st, mirror, hlog := allocationTables(cfg, conn.c)
 		st.Seed = cfg.AccountAllocations
 		src, err := htcacct.New(htcacct.Options{
 			Mirror:             htcacct.LocatorMirror{Locator: conn.c.Mirror()},
@@ -153,7 +153,7 @@ func buildAccount(cfg *config.Config, conn *conditionalConn, log *slog.Logger) (
 		if err != nil {
 			return nil, err
 		}
-		if err := startReconciler(cfg, conn.c, st, mirror, log); err != nil {
+		if err := startReconciler(cfg, conn.c, st, mirror, hlog, log); err != nil {
 			return nil, err
 		}
 		return src, nil

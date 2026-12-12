@@ -30,15 +30,15 @@ func buildCompute(cfg *config.Config, conn *conditionalConn, account iri.Account
 	if conn.err != nil {
 		return nil, conn.err
 	}
-	return newAPCompute(cfg, conn.c, accountProjects(account), allocationCheck(account), log)
+	return newAPCompute(cfg, conn.c, accountProjects(account), allocationChecker(account), log)
 }
 
-// allocationCheck is the account source's submit-time allocation check,
-// or nil when it has none.
-func allocationCheck(a iri.Account) func(context.Context, allocation.Request) (allocation.Decision, error) {
+// allocationChecker is the account source's allocation check for
+// submits and updates, or nil when it has none.
+func allocationChecker(a iri.Account) *allocation.Checker {
 	type checker interface{ AllocationChecker() *allocation.Checker }
 	if c, ok := a.(checker); ok {
-		return c.AllocationChecker().Check
+		return c.AllocationChecker()
 	}
 	return nil
 }
@@ -71,7 +71,7 @@ func accountProjects(a iri.Account) func(context.Context, principal.Principal) (
 
 // newAPCompute is the AP backend over conn.
 func newAPCompute(cfg *config.Config, conn *condor.Conn, projects func(context.Context, principal.Principal) ([]string, error),
-	check func(context.Context, allocation.Request) (allocation.Decision, error), log *slog.Logger) (iri.Compute, error) {
+	check *allocation.Checker, log *slog.Logger) (iri.Compute, error) {
 	schedd, mirror := apcompute.FromConn(conn)
 	if mirror == nil {
 		log.Warn("no htcondordb mirror: job reads go to the schedd and requests with an Idempotency-Key are refused")
@@ -93,7 +93,7 @@ func newAPCompute(cfg *config.Config, conn *condor.Conn, projects func(context.C
 			return u.HomeDir, nil
 		}
 	}
-	return apcompute.New(apcompute.Options{
+	o := apcompute.Options{
 		ResourceID: cr.ID,
 		Schedd:     schedd,
 		Mirror:     mirror,
@@ -107,10 +107,13 @@ func newAPCompute(cfg *config.Config, conn *condor.Conn, projects func(context.C
 			CustomAttributes: cfg.Jobs.CustomAttributes,
 		},
 		Projects:                 projects,
-		Allocation:               check,
 		AllocationMode:           cfg.Allocations.Enforcement,
 		IdempotencyHistoryWindow: cfg.IdempotencyHistoryWindow,
 		RecentWindow:             cfg.Jobs.RecentWindow,
 		Logger:                   log,
-	})
+	}
+	if check != nil {
+		o.Allocation, o.AllocationUpdate = check.Check, check.CheckUpdate
+	}
+	return apcompute.New(o)
 }
