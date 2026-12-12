@@ -64,7 +64,7 @@ echo "== ${pkgs[*]} in $image as an ordinary user"
 uid=$(id -u)
 ((uid != 0)) || uid=1000
 args=
-(($# == 0)) || args="-- $(printf '%q ' "$@")"
+(($# == 0)) || args="-- tier1 $(printf '%q ' "$@")"
 set +e
 docker run --rm --name "$name" -v "$work:/opt/tier1:ro" -v "$out:/out" --entrypoint /bin/bash "$image" -c "
 	useradd -m -u $uid tier1 && su tier1 -s /bin/bash -c $(printf '%q' "$script") $args
