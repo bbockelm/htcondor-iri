@@ -67,7 +67,7 @@ var openStore = func(cfg *config.Config) (*store.Store, error) {
 
 func cliSetup(file string, stdout, stderr io.Writer) (*cliEnv, error) {
 	quietLibraries()
-	cfg, err := loadConfig(file)
+	cfg, err := loadConfigIDs(file)
 	if err != nil {
 		return nil, err
 	}

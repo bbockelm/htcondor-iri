@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"reflect"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -206,11 +205,12 @@ type statusKey struct {
 	Compute     []config.ComputeResource
 	Filesystems []config.Filesystem
 	Pelican     string
+	PelicanID   string
 	FacilityID  string
 }
 
 func statusKeyOf(cfg *config.Config) statusKey {
-	return statusKey{cfg.Compute, cfg.Filesystems, cfg.PelicanFederation, cfg.Facility.ID}
+	return statusKey{cfg.Compute, cfg.Filesystems, cfg.PelicanFederation, cfg.PelicanID, cfg.Facility.ID}
 }
 
 // knobValue is a knob's value as a lookup returned it.
@@ -341,16 +341,14 @@ func (s *server) reload(hc *htcconfig.Config) {
 	if s.listen != "" {
 		cur.Listen = s.listen
 	}
-	if cur.Facility.ShortName != s.started.Facility.ShortName {
-		// Every resource id, and the allocations' facility, derive from
-		// it: none of the new configuration applies until a restart.
-		s.log.Error("reconfig: IRI_FACILITY_SHORT_NAME changed, which changes every id; the running configuration stays until the server restarts")
-		if pending := *s.pending.Load(); !slices.Contains(pending, "IRI_FACILITY_SHORT_NAME") {
-			pending = append(slices.Clone(pending), "IRI_FACILITY_SHORT_NAME")
-			s.pending.Store(&pending)
-		}
+	// The ids: ids.json in the state directory the server started with,
+	// extended with the resources the configuration adds.
+	cur.StateDir = s.started.StateDir
+	if err := cur.ResolveIDs(true); err != nil {
+		s.log.Error("reconfig: the running configuration stays", "error", err)
 		return
 	}
+	logIDs(cur, s.log)
 	merged, pending := liveConfig(s.started, cur)
 	for _, w := range merged.Warnings {
 		s.log.Warn("configuration", "warning", w)
@@ -417,6 +415,8 @@ var restartOnly = []struct {
 	{"IRI_DROP_PRIVILEGES", func(c *config.Config) any { return c.DropPrivileges }, func(d, s *config.Config) { d.DropPrivileges = s.DropPrivileges }},
 	{"IRI_STATUS_STORE", func(c *config.Config) any { return c.StatusStore }, func(d, s *config.Config) { d.StatusStore = s.StatusStore }},
 	{"IRI_STATE_DIR", func(c *config.Config) any { return c.StateDir }, func(d, s *config.Config) { d.StateDir = s.StateDir }},
+	// The facility's id names the allocations the reconciler keeps.
+	{"IRI_FACILITY_ID", func(c *config.Config) any { return c.Facility.ID }, func(d, s *config.Config) { d.Facility.ID = s.Facility.ID }},
 	{"IRI_LOG", func(c *config.Config) any { return c.LogFile }, func(d, s *config.Config) { d.LogFile = s.LogFile }},
 	{"IRI_COMMAND_LISTEN", func(c *config.Config) any { return c.CommandListen }, func(d, s *config.Config) { d.CommandListen = s.CommandListen }},
 	{"IRI_ADVERTISE", func(c *config.Config) any { return c.Advertise }, func(d, s *config.Config) { d.Advertise = s.Advertise }},
@@ -525,8 +525,8 @@ func (s *server) commandServer(cfg *config.Config) (net.Listener, *cedarserver.S
 }
 
 func init() {
-	// The changes the incident, event, issuer and allocation commands make.
-	daemoncmd.AllowReport(iriaudit.Incident, iriaudit.StatusEvent, iriaudit.IssuerKey, iriaudit.Allocation)
+	// The changes the incident, event, issuer, allocation and resource commands make.
+	daemoncmd.AllowReport(iriaudit.Incident, iriaudit.StatusEvent, iriaudit.IssuerKey, iriaudit.Allocation, iriaudit.ResourceRename)
 	// The test-token key installation (IRI_TEST_TOKENS), on the current
 	// configuration and chain.
 	daemoncmd.Register(func(c *daemoncmd.Context) {

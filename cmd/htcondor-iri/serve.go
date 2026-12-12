@@ -230,7 +230,7 @@ func (rp *rootParts) close() {
 
 // rootPhase does, in order, everything that needs root before the server
 // switches to its account: checks the directories of the files it writes
-// as that account, sets up the off-host issuer, reads the signing key
+// as that account, reads (and extends) ids.json, sets up the off-host issuer, reads the signing key
 // (into the schedd connection's minter), reads the web client secret and
 // hands over the web session files, reads the TLS key pair, binds
 // IRI_LISTEN (which may be a privileged port) and, outside condor_master,
@@ -252,6 +252,11 @@ func rootPhase(ctx context.Context, cfg *config.Config, hc *htcconfig.Config, re
 		return nil, err
 	}
 	rp.id, rp.drop = id, drop
+	// The ids the server publishes, kept in IRI_STATE_DIR.
+	if err := resolveIDs(cfg, owner); err != nil {
+		return nil, err
+	}
+	logIDs(cfg, log)
 
 	// Off-host, the SciTokens issuer is how the server acts as a user
 	// toward the schedd, and its metadata and JWKS are served beside the

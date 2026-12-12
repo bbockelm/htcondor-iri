@@ -20,6 +20,7 @@ import (
 func memoryStore(t *testing.T) *store.Store {
 	t.Helper()
 	t.Setenv("CONDOR_CONFIG", "ONLY_ENV")
+	t.Setenv("_CONDOR_IRI_STATE_DIR", t.TempDir()) // ids.json
 	st := store.New(store.NewMemory())
 	old := openStore
 	openStore = func(*config.Config) (*store.Store, error) { return st, nil }

@@ -73,7 +73,7 @@ type Params interface {
 
 // Facility describes the facility (IRI_FACILITY_*).
 type Facility struct {
-	ID        string
+	ID        string // the facility's id (IDs)
 	Name      string // IRI_FACILITY_NAME
 	ShortName string // IRI_FACILITY_SHORT_NAME
 	URL       string // IRI_FACILITY_URL; published as the support URI
@@ -218,15 +218,21 @@ type Config struct {
 	StatusStore string
 
 	// PelicanFederation (IRI_PELICAN_FEDERATION_URL), when set, is
-	// advertised as a service:dtn resource.
+	// advertised as a service:dtn resource, with the id PelicanID.
 	PelicanFederation string
+	PelicanID         string
+
+	// IDs are the ids of the facility, the site and every resource, also
+	// set in their ID fields: each an IRI_*_ID override or, after
+	// ResolveIDs, the one ids.json in StateDir keeps for it.
+	IDs []IDEntry
 
 	HTCondorDBAddress string // IRI_HTCONDORDB_ADDRESS; empty: locate through the collector
 
 	IdempotencyHistoryWindow time.Duration // IRI_IDEMPOTENCY_HISTORY_WINDOW (seconds), default 1 day
 
-	// StateDir (IRI_STATE_DIR) holds the off-host issuer's keystore and the
-	// web interface's sessions. Default $(SPOOL)/iri co-located,
+	// StateDir (IRI_STATE_DIR) holds the ids (ids.json), the off-host
+	// issuer's keystore and the web interface's sessions. Default $(SPOOL)/iri co-located,
 	// /var/lib/htcondor-iri off-host.
 	StateDir string
 
@@ -348,7 +354,7 @@ func FromParams(p Params) (*Config, error) {
 	c.Facility.ShortName = r.str("IRI_FACILITY_SHORT_NAME", "")
 	switch {
 	case c.Facility.ShortName == "":
-		r.errf("IRI_FACILITY_SHORT_NAME", "is required (resource ids derive from it)")
+		r.errf("IRI_FACILITY_SHORT_NAME", "is required")
 	case !nameRE.MatchString(c.Facility.ShortName):
 		r.errf("IRI_FACILITY_SHORT_NAME", "%q may contain only letters, digits and _", c.Facility.ShortName)
 	}
@@ -356,12 +362,10 @@ func FromParams(p Params) (*Config, error) {
 	if c.Facility.URL != "" {
 		r.httpURL("IRI_FACILITY_URL", c.Facility.URL)
 	}
-	c.Facility.ID = FacilityID(c.Facility.ShortName)
 
 	c.Site.Name = r.str("IRI_SITE_NAME", c.Facility.Name)
 	c.Site.Location = r.str("IRI_SITE_LOCATION", "")
 	c.Site.Locality, c.Site.StateOrProvince, c.Site.Country = splitLocation(c.Site.Location)
-	c.Site.ID = SiteID(c.Facility.ShortName, c.Site.Name)
 
 	// Compute resources.
 	for _, name := range r.names("IRI_COMPUTE_RESOURCES") {
@@ -369,7 +373,6 @@ func FromParams(p Params) (*Config, error) {
 			Name:        name,
 			Description: r.str("IRI_COMPUTE_"+name+"_DESCRIPTION", ""),
 			Queue:       r.str("IRI_COMPUTE_"+name+"_QUEUE", ""),
-			ID:          ResourceID(c.Facility.ShortName, KindCompute, name),
 		}
 		if c.Backend == BackendCE && cr.Queue == "" {
 			r.errf("IRI_COMPUTE_"+name+"_QUEUE", "is required in CE mode (the batch queue this resource submits to)")
@@ -391,7 +394,6 @@ func FromParams(p Params) (*Config, error) {
 			Root:        r.str("IRI_FILESYSTEM_"+name+"_ROOT", ""),
 			LogicalName: strings.ToLower(r.str("IRI_FILESYSTEM_"+name+"_LOGICAL_NAME", strings.ToLower(name))),
 			Description: r.str("IRI_FILESYSTEM_"+name+"_DESCRIPTION", ""),
-			ID:          ResourceID(c.Facility.ShortName, KindFilesystem, name),
 		}
 		knob := "IRI_FILESYSTEM_" + name + "_ROOT"
 		switch {
@@ -534,6 +536,7 @@ func FromParams(p Params) (*Config, error) {
 	c.Tasks = r.tasks()
 	c.Issuer = readIssuer(&r, c)
 	c.Web = r.web(c)
+	r.readIDs(c)
 
 	if len(r.errs) > 0 {
 		return nil, &Error{Problems: r.errs}

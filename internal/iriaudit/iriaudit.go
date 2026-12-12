@@ -42,6 +42,7 @@ const (
 	PrivilegesDropped = "app.iri.privileges.dropped"
 	TestKey           = "app.iri.testkey"
 	WebSessions       = "app.iri.web.sessions.revoke"
+	ResourceRename    = "app.iri.resource.rename"
 )
 
 // Reasons.

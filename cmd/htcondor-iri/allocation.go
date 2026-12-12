@@ -225,7 +225,7 @@ var openAllocations = func(cfg *config.Config) (*allocation.Store, allocation.Mi
 
 func allocSetup(file string, stdout io.Writer) (*allocEnv, error) {
 	quietLibraries()
-	cfg, err := loadConfig(file)
+	cfg, err := loadConfigIDs(file)
 	if err != nil {
 		return nil, err
 	}
