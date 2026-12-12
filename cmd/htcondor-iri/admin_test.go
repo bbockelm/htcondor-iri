@@ -20,6 +20,8 @@ import (
 
 	"github.com/htcondor/golang-htcondor/audit"
 
+	"github.com/bbockelm/htcondor-iri/auth"
+	"github.com/bbockelm/htcondor-iri/auth/testtoken"
 	"github.com/bbockelm/htcondor-iri/internal/admin"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
@@ -196,6 +198,7 @@ func (j *journalRecorder) ofType(typ string) []audit.AppEvent {
 type adminServer struct {
 	t       *testing.T
 	h       http.Handler
+	chain   *auth.Chain
 	iss     *tokenissuer.Server
 	journal *journalRecorder
 }
@@ -239,11 +242,11 @@ func newAdminServer(t *testing.T, db *store.Memory) *adminServer {
 	rec := iriaudit.New()
 	rec.Attach(j)
 	s := &server{rp: &rootParts{conn: &conditionalConn{err: errors.New("no schedd in this test")}}, rec: rec, log: quiet, httpLog: quiet}
-	h, _, err := s.build(cfg, backends{})
+	h, b, err := s.build(cfg, backends{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &adminServer{t: t, h: h, iss: iss, journal: j}
+	return &adminServer{t: t, h: h, chain: b.chain, iss: iss, journal: j}
 }
 
 func (a *adminServer) token(sub string) string {
@@ -297,6 +300,24 @@ func TestServerAdminAPI(t *testing.T) {
 	if len(evs) != 2 || evs[0].Outcome != audit.OutcomeDenied || evs[0].Actor != "alice" ||
 		evs[1].Outcome != audit.OutcomeSuccess || evs[1].Actor != "ops" || evs[1].Details["Via"] != "api" || evs[1].Details["Provider"] != "idp" {
 		t.Errorf("audit %+v", evs)
+	}
+
+	// A test token never acts as an administrator: one for ops is
+	// refused (IRI_ADMINS accounts are privileged for test keys).
+	priv, err := testtoken.GenerateKey("ES256")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exp := time.Now().Add(5 * time.Minute)
+	if _, err := a.chain.InstallTemporaryKey(context.Background(), "idp", priv.Public(), exp, "ops-sub", "test"); err != nil {
+		t.Fatal(err)
+	}
+	testTok, err := testtoken.Mint(priv, testtoken.Claims{Issuer: a.iss.URL(), Subject: "ops-sub", Audience: []string{"https://iri.example.org"}, Expires: exp}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := a.do("PUT", mode, testTok, `{"mode":"normal"}`); code != http.StatusUnauthorized {
+		t.Errorf("a test token for ops: %d, want 401", code)
 	}
 
 	// A restarted server (a new build over the same store) starts in the

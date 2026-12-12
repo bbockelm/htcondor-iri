@@ -29,6 +29,9 @@ func (tokens) Authenticate(_ context.Context, bearer string) (principal.Principa
 	if u, ok := strings.CutSuffix(bearer, "-token"); ok && u != "" {
 		return principal.Principal{LocalUser: u, Provider: "test", Issuer: "https://issuer.example.com", Subject: u + "-sub"}, nil
 	}
+	if u, ok := strings.CutSuffix(bearer, "-testkey"); ok && u != "" {
+		return principal.Principal{LocalUser: u, Provider: "test", Issuer: "https://issuer.example.com", Subject: u, TestKey: "iri-test-0123"}, nil
+	}
 	if u, ok := strings.CutSuffix(bearer, "-session"); ok && u != "" {
 		return principal.Principal{LocalUser: u, Provider: "web", Session: "abcd"}, nil
 	}
@@ -70,7 +73,7 @@ func newREST(t *testing.T) *restEnv {
 		Authenticators: []principal.Authenticator{tokens{}},
 		Compute:        compute{},
 		Extensions:     f.svc.Extensions(),
-		Admins:         func(p principal.Principal) bool { return p.LocalUser == "ops" },
+		Admins:         func(p principal.Principal) bool { return IsAdmin([]string{"ops"}, p) },
 		WriteGate:      f.svc.WriteGate,
 		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
@@ -147,14 +150,16 @@ func TestRESTAuthorization(t *testing.T) {
 		if a := e.do(op.Method, path, "", body); a.code != http.StatusUnauthorized {
 			t.Errorf("%s without a token: %d %s", op.Name, a.code, a.body)
 		}
-		for _, tok := range []string{"alice-token", "alice-session"} {
+		for _, tok := range []string{"alice-token", "alice-session", "ops-testkey"} {
 			n := len(e.j.all())
 			a := e.do(op.Method, path, tok, body)
 			if a.code != http.StatusForbidden {
 				t.Errorf("%s as %s: %d %s", op.Name, tok, a.code, a.body)
 			}
 			evs := e.j.all()
-			if len(evs) != n+1 || evs[n].Outcome != audit.OutcomeDenied || evs[n].Type != op.AuditType || evs[n].Actor != "alice" {
+			want := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(tok, "-token"), "-session"), "-testkey")
+			if len(evs) != n+1 || evs[n].Outcome != audit.OutcomeDenied || evs[n].Type != op.AuditType || evs[n].Actor != want ||
+				(tok == "ops-testkey") != (evs[n].Details["TestKey"] == "iri-test-0123") {
 				t.Errorf("%s as %s: refusal recorded as %+v", op.Name, tok, evs[n:])
 			}
 		}
@@ -291,5 +296,26 @@ func TestRESTDocument(t *testing.T) {
 	slices.Sort(want)
 	if !slices.Equal(ids, want) {
 		t.Errorf("extensions in the document %v, want %v", ids, want)
+	}
+}
+
+func TestIsAdmin(t *testing.T) {
+	admins := []string{"ops", "alice"}
+	for _, c := range []struct {
+		p    principal.Principal
+		want bool
+	}{
+		{principal.Principal{LocalUser: "ops"}, true},
+		{principal.Principal{LocalUser: "ops", Session: "abcd"}, true},
+		{principal.Principal{LocalUser: "bob"}, false},
+		{principal.Principal{LocalUser: "ops", TestKey: "iri-test-1"}, false},
+		{principal.Principal{}, false},
+	} {
+		if got := IsAdmin(admins, c.p); got != c.want {
+			t.Errorf("IsAdmin(%+v) = %v", c.p, got)
+		}
+	}
+	if IsAdmin(nil, principal.Principal{LocalUser: "ops"}) {
+		t.Error("an empty list admits someone")
 	}
 }

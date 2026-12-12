@@ -22,7 +22,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"slices"
 	"syscall"
 	"time"
 
@@ -138,7 +137,7 @@ func run(cfgFile, fixFile string) error {
 		Compute:        compute,
 		Account:        fakecompute.Account{},
 		Extensions:     adm.Extensions(),
-		Admins:         func(p principal.Principal) bool { return slices.Contains(cfg.Admins, p.LocalUser) },
+		Admins:         func(p principal.Principal) bool { return admin.IsAdmin(cfg.Admins, p) },
 		WriteGate:      adm.WriteGate,
 		Logger:         log,
 	})

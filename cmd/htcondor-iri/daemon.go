@@ -316,7 +316,7 @@ func (s *server) build(cfg *config.Config, prev backends) (http.Handler, backend
 		Compute:         s.rec.Compute(compute),
 		Tasks:           s.rec.Tasks(next.tasks),
 		Extensions:      sp.admin.Extensions(),
-		Admins:          func(p principal.Principal) bool { return slices.Contains(cfg.Admins, p.LocalUser) },
+		Admins:          func(p principal.Principal) bool { return admin.IsAdmin(cfg.Admins, p) },
 		WriteGate:       sp.admin.WriteGate,
 		Logger:          s.httpLog,
 		AuthRefused: func(ctx context.Context, err error) {

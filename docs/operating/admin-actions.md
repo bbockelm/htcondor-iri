@@ -12,6 +12,8 @@ IRI_ADMINS = alice ops
 
 `IRI_WEB_ADMINS`, its former name, is read when `IRI_ADMINS` is not set, with a warning.
 
+A token signed by a temporary test key (`htcondor-iri test-token`, [Self-test](self-test.md#test-tokens)) never has admin rights: test tokens may not map to an `IRI_ADMINS` account, and the admin operations refuse one that does. The audit event of a refused one carries `Details.TestKey`.
+
 The CLI needs no entry in `IRI_ADMINS`: it writes as the server's own identity, so it runs as root on the server's host (co-located), or as `htcondor-iri` off-host, as the [incident commands](incidents.md) do.
 
 ## Service mode

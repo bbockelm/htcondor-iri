@@ -56,6 +56,14 @@ func CallerFrom(ctx context.Context) Caller {
 	return c
 }
 
+// IsAdmin reports whether p may use the admin operations: its local
+// account is one of admins (IRI_ADMINS), and its token was not signed by
+// a temporary test key (htcondor-iri test-token), which never carries
+// admin rights.
+func IsAdmin(admins []string, p principal.Principal) bool {
+	return p.TestKey == "" && p.LocalUser != "" && slices.Contains(admins, p.LocalUser)
+}
+
 // Resource is a configured resource.
 type Resource struct {
 	ID, Name, Kind string
@@ -220,6 +228,9 @@ func (s *Service) event(c Caller, op, action, subject string) audit.AppEvent {
 	}
 	if p := c.Principal; p != nil {
 		d["Provider"], d["Issuer"], d["TokenSubject"] = p.Provider, p.Issuer, p.Subject
+		if p.TestKey != "" {
+			d["TestKey"] = p.TestKey
+		}
 	}
 	return audit.AppEvent{Type: operation(op).AuditType, Actor: c.User, Peer: c.Peer, Subject: subject, Details: d}
 }
