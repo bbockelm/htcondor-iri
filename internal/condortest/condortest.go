@@ -70,6 +70,11 @@ const (
 	EnvLogDir = "IRI_TEST_LOG_DIR"
 )
 
+// baseConfig comes before Options.Config. API jobs request a GiB of disk
+// by default; each slot offers half of DISK whatever the host has free.
+const baseConfig = `DISK = 16777216
+`
+
 // Options configures the environment of one test binary.
 type Options struct {
 	// Users are the demo users (default alice and bob).
@@ -316,7 +321,7 @@ func start(o Options, bins binaries) (*Env, error) {
 	defer cancel()
 	env.in, err = demo.Start(ctx, demo.Options{
 		Dir: env.Dir, Port: port, Users: users, HTCondorDB: bins.htcondordb, Executable: bins.iri,
-		Config: o.Config + env.setup.config.String(), Out: out,
+		Config: baseConfig + o.Config + env.setup.config.String(), Out: out,
 	})
 	if err != nil {
 		return env, err
