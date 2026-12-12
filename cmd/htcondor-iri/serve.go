@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/htcondor/golang-htcondor/audit"
@@ -87,6 +88,7 @@ func runServe(args []string, _, stderr io.Writer) int {
 	for _, w := range cfg.Warnings {
 		log.Warn("configuration", "warning", w)
 	}
+	defaultAuditLog(hc)
 	rec := iriaudit.New()
 	ctx := context.Background()
 
@@ -114,6 +116,10 @@ func runServe(args []string, _, stderr io.Writer) int {
 			return 1
 		}
 	}
+	// The daemon package keeps CEDAR sessions across restarts sealed
+	// with the pool signing key, which the server no longer reads once it
+	// has given up root.
+	hc.Set("SEC_PERSIST_SESSIONS", "false")
 	if os.Geteuid() == 0 {
 		// Still root (IRI_DROP_PRIVILEGES = false, or not Linux): the
 		// daemon package would otherwise make the condor account the
@@ -244,6 +250,19 @@ func rootPhase(ctx context.Context, cfg *config.Config, hc *htcconfig.Config, re
 		}
 	}
 
+	// Started without root but with CAP_NET_BIND_SERVICE (the systemd
+	// unit): the listeners are bound, so the capability goes, and the
+	// commands the server runs do not inherit it.
+	if released, err := privdrop.ReleaseBindCapability(); err != nil {
+		if !errors.Is(err, syscall.ENOTSUP) {
+			rp.close()
+			return nil, fmt.Errorf("cannot give up CAP_NET_BIND_SERVICE: %w", err)
+		}
+		log.Warn("CAP_NET_BIND_SERVICE kept: this build cannot change the capabilities of every thread", "error", err)
+	} else if released {
+		log.Info("gave up CAP_NET_BIND_SERVICE after binding the listeners")
+	}
+
 	if drop {
 		if err := dropPrivileges(id, log); err != nil {
 			rp.close()
@@ -254,6 +273,24 @@ func rootPhase(ctx context.Context, cfg *config.Config, hc *htcconfig.Config, re
 		log.Warn("running as root: IRI_DROP_PRIVILEGES is false or this is not Linux")
 	}
 	return rp, nil
+}
+
+// defaultAuditLog sets IRI_AUDIT_LOG, when unset, to $(LOG)/iri/IriAuditLog:
+// in a directory of the server's own, as the journal rotates there. A
+// server that is not root creates the directory if it can.
+func defaultAuditLog(hc *htcconfig.Config) {
+	if _, set := hc.Get(Subsys + "_AUDIT_LOG"); set {
+		return
+	}
+	logDir, ok := hc.Get("LOG")
+	if !ok || logDir == "" {
+		return
+	}
+	dir := filepath.Join(logDir, "iri")
+	hc.Set(Subsys+"_AUDIT_LOG", filepath.Join(dir, "IriAuditLog"))
+	if os.Geteuid() != 0 {
+		_ = os.MkdirAll(dir, 0o755)
+	}
 }
 
 // prepareFiles makes the directories of IRI_LOG and IRI_AUDIT_LOG, and the

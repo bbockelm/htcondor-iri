@@ -17,8 +17,8 @@
 #
 # The server listens on 443. It is started the way htcondor-iri.service
 # starts it (as htcondor-iri, holding only CAP_NET_BIND_SERVICE, with
-# no_new_privs), and in the last step as root, which binds 443 and then
-# gives up root.
+# no_new_privs), which binds 443 and then gives up the capability, and in
+# the last step as root, which binds 443 and then gives up root.
 #
 # Results, one JSON object per line: .cache/offhost/ap/results.jsonl. Exits
 # non-zero unless every expected result is present and PASS.
@@ -180,11 +180,14 @@ fi
 
 pid=$(docker exec $REMOTE pgrep -x htcondor-iri || true)
 svc=$(docker exec $REMOTE id -u htcondor-iri)
-status=$([[ -n "$pid" ]] && docker exec $REMOTE grep -E '^(Uid|CapEff|CapAmb):' /proc/$pid/status | tr '\t\n' '  ')
+status=$([[ -n "$pid" ]] && docker exec $REMOTE grep -E '^(Uid|CapPrm|CapEff|CapAmb):' /proc/$pid/status | tr '\t\n' '  ')
 listening=$([[ -n "$pid" ]] && ports "$pid")
-if [[ "$status" == *"Uid: $svc $svc $svc $svc "* && "$status" == *"CapEff: 0000000000000400 "* &&
-    " $listening" == *" 443 "* ]]; then
-    result service-start PASS "started as the unit starts it: uid $svc, CapEff 0x400 (CAP_NET_BIND_SERVICE only), listening on $listening"
+# The server binds 443 with the unit's CAP_NET_BIND_SERVICE, then gives it
+# up, so the commands it runs do not inherit it.
+if [[ "$status" == *"Uid: $svc $svc $svc $svc "* && "$status" == *"CapPrm: 0000000000000000 "* &&
+    "$status" == *"CapEff: 0000000000000000 "* && "$status" == *"CapAmb: 0000000000000000 "* &&
+    " $listening" == *" 443 "* ]] && docker exec $REMOTE grep -q 'gave up CAP_NET_BIND_SERVICE' /tmp/iri-serve.log; then
+    result service-start PASS "started as the unit starts it: uid $svc, listening on $listening, CAP_NET_BIND_SERVICE given up after binding (CapPrm/CapEff/CapAmb 0)"
 else
     result service-start FAIL "pid ${pid:-none}: $status; listening on: $listening"
 fi
