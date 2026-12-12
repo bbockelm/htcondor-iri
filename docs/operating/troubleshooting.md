@@ -2,6 +2,7 @@
 
 ## Where to look
 
+- `htcondor-iri self-test` ([Self-test](self-test.md)): every part of the deployment, each failure with its fix; `-e2e` runs a job through the API.
 - The server's log: `IRI_LOG` (co-located, such as `/var/log/condor/iri/IriLog`) or `journalctl -u htcondor-iri` (off-host). Each request is one `access` line with its method, path, status, local user and duration. `serve -debug` adds debug lines, among them why a token was refused.
 - `htcondor-iri config check` (off-host and on a CE, with the server's `CONDOR_CONFIG`): the configuration as the server reads it, the resources and their ids, and warnings.
 - The schedd's log with `SCHEDD_DEBUG = D_COMMAND`: each command with the identity it authenticated as.

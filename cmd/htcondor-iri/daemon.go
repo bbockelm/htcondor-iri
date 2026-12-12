@@ -24,6 +24,7 @@ import (
 
 	"github.com/bbockelm/htcondor-iri/api"
 	"github.com/bbockelm/htcondor-iri/auth"
+	"github.com/bbockelm/htcondor-iri/auth/testtoken"
 	"github.com/bbockelm/htcondor-iri/backend/memstatus"
 	"github.com/bbockelm/htcondor-iri/backend/status"
 	"github.com/bbockelm/htcondor-iri/internal/config"
@@ -53,6 +54,7 @@ type server struct {
 	started  *config.Config // the configuration the server started with
 	mu       sync.Mutex     // serializes reloads
 	cfg      atomic.Pointer[config.Config]
+	chain    atomic.Pointer[auth.Chain] // the current chain; nil: no provider
 	handler  atomic.Pointer[http.Handler]
 	backends backends                 // the running backends, guarded by mu
 	pending  atomic.Pointer[[]string] // settings that take effect at restart
@@ -80,6 +82,7 @@ func runDaemon(ctx context.Context, d *daemon.Daemon, cfg *config.Config, rp *ro
 	}()
 	s.handler.Store(&h)
 	s.backends = b
+	s.chain.Store(b.chain)
 	s.cfg.Store(cfg)
 	s.pending.Store(&[]string{})
 	d.OnReconfig(s.reload)
@@ -325,12 +328,18 @@ func (s *server) reload(hc *htcconfig.Config) {
 		return
 	}
 	s.handler.Store(&h)
+	if b.chain == s.backends.chain {
+		// A kept chain keeps its temporary keys, unless test tokens are
+		// now off.
+		applyTestTokenSetting(merged, b.chain, s.log)
+	}
 	if old := s.backends.web; old != nil && old != b.web {
 		// Requests still in flight on the old interface finish; it only
 		// stops purging sessions, which the new one does.
 		old.Close()
 	}
 	s.backends = b
+	s.chain.Store(b.chain)
 	s.cfg.Store(merged)
 	s.pending.Store(&pending)
 	for _, k := range pending {
@@ -422,7 +431,7 @@ func (s *server) commandServer(cfg *config.Config) (net.Listener, *cedarserver.S
 		_ = ln.Close()
 		return nil, nil, nil, fmt.Errorf("command socket security: %w", err)
 	}
-	names := map[int]string{}
+	names := map[int]string{testtoken.Command: "IRI_TEST_TOKEN"}
 	az, err := s.d.NewAuthz(daemon.AuthzOptions{CommandNames: names})
 	if err != nil {
 		_ = ln.Close()
@@ -440,13 +449,20 @@ func (s *server) commandServer(cfg *config.Config) (net.Listener, *cedarserver.S
 	daemoncmd.Install(&daemoncmd.Context{
 		Handle: handle, Server: srv, Record: s.rec.Record, Logger: s.log,
 		Config: s.cfg.Load,
-		Chain: func() *auth.Chain {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			return s.backends.chain
-		},
+		Chain:  s.chain.Load,
 	})
 	return ln, srv, az, nil
+}
+
+func init() {
+	// The test-token key installation (IRI_TEST_TOKENS), on the current
+	// configuration and chain.
+	daemoncmd.Register(func(c *daemoncmd.Context) {
+		current := func() (*config.Config, *auth.Chain) { return c.Config(), c.Chain() }
+		if err := registerTestTokenCommand(c.Server, current, c.Logger, c.Record); err != nil {
+			c.Logger.Error("test-token command not registered", "error", err)
+		}
+	})
 }
 
 // writeAddressFile writes the command address to IRI_ADDRESS_FILE

@@ -25,14 +25,16 @@ type command struct {
 
 // commands lists the subcommands.
 var commands = map[string]command{
-	"serve":    {"run the HTTP service", runServe},
-	"config":   {"configuration tools (config check)", runConfig},
-	"version":  {"print the version", runVersion},
-	"fsop":     {"run one filesystem operation (used by task jobs)", runFsop},
-	"ce-route": {"check a job against an HTCondor-CE's routes (used by off-host route-check jobs)", runCERoute},
-	"incident": {"open, update, resolve or list incidents", runIncident},
-	"event":    {"add or list events", runEvent},
-	"issuer":   {"the off-host SciTokens issuer: init, list, rotate, jwks, schedd-config", runIssuer},
+	"serve":      {"run the HTTP service", runServe},
+	"config":     {"configuration tools (config check)", runConfig},
+	"version":    {"print the version", runVersion},
+	"fsop":       {"run one filesystem operation (used by task jobs)", runFsop},
+	"ce-route":   {"check a job against an HTCondor-CE's routes (used by off-host route-check jobs)", runCERoute},
+	"incident":   {"open, update, resolve or list incidents", runIncident},
+	"event":      {"add or list events", runEvent},
+	"issuer":     {"the off-host SciTokens issuer: init, list, rotate, jwks, schedd-config", runIssuer},
+	"self-test":  {"check the deployment, optionally end to end (-e2e)", runSelfTest},
+	"test-token": {"mint a token the running server accepts, for testing", runTestToken},
 }
 
 func main() {
@@ -95,7 +97,7 @@ func usage(w io.Writer) {
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		fmt.Fprintf(w, "  %-9s %s\n", n, commands[n].summary)
+		fmt.Fprintf(w, "  %-10s %s\n", n, commands[n].summary)
 	}
 }
 

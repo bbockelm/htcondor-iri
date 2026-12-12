@@ -27,6 +27,7 @@ For the administrators of an AP or CE.
 - [Incidents and events](operating/incidents.md): the `htcondor-iri incident` and `event` commands.
 - [Web interface](operating/web-interface.md): browser login, users' activity, the admin views.
 - [Configuration reference](operating/configuration.md): every `IRI_*` knob.
+- [Self-test](operating/self-test.md): `htcondor-iri self-test`, end to end with `-e2e`, and test tokens.
 - [Troubleshooting](operating/troubleshooting.md)
 - [Upgrades](operating/upgrades.md)
 

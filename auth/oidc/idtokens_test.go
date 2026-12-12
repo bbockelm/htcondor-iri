@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/bbockelm/htcondor-iri/auth/jwtauth"
 	"github.com/bbockelm/htcondor-iri/auth/oidc"
+	"github.com/bbockelm/htcondor-iri/auth/testtoken"
 	"github.com/bbockelm/htcondor-iri/test/tokenissuer"
 )
 
@@ -78,5 +81,37 @@ func TestIDTokens(t *testing.T) {
 	}
 	if _, err := e.auth.IDTokens(""); err == nil {
 		t.Error("IDTokens accepted an empty client id")
+	}
+}
+
+// TestIDTokenFromTestKeyRefused: a temporary (test) key verifies API
+// bearer tokens but never an ID token for login.
+func TestIDTokenFromTestKeyRefused(t *testing.T) {
+	e := setup(t, nil)
+	ids, err := e.auth.IDTokens(webClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv, err := testtoken.GenerateKey("ES256")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exp := time.Now().Add(5 * time.Minute)
+	if err := e.auth.Verifier().Keys().AddTemporaryKey(jwtauth.TemporaryKey{Key: priv.Public(), Expires: exp, Subject: "literal-sub"}); err != nil {
+		t.Fatal(err)
+	}
+	mint := func(audience string, extra map[string]any) string {
+		tok, err := testtoken.Mint(priv, testtoken.Claims{Issuer: e.iss.URL(), Subject: "literal-sub", Audience: []string{audience}, Expires: exp, Extra: extra}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	ctx := context.Background()
+	if p, err := e.auth.Authenticate(ctx, mint(aud, nil)); err != nil || p.TestKey == "" {
+		t.Fatalf("bearer token from the test key: %+v %v", p, err)
+	}
+	if _, err := ids.Verify(ctx, mint(webClient, map[string]any{"nonce": "n-1", "azp": webClient}), "n-1"); !errors.Is(err, oidc.ErrTestKeyLogin) {
+		t.Errorf("ID token from the test key: %v, want ErrTestKeyLogin", err)
 	}
 }

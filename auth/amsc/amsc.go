@@ -213,7 +213,9 @@ func (a *Authenticator) Authenticate(ctx context.Context, bearer string) (princi
 			return principal.Principal{}, err
 		}
 	}
-	if a.cfg.UserinfoCheck {
+	// The issuer never saw a token signed with a temporary key, so its
+	// userinfo endpoint cannot vouch for it.
+	if a.cfg.UserinfoCheck && claims.TemporaryKey == "" {
 		if err := a.checkUserinfo(ctx, bearer); err != nil {
 			return principal.Principal{}, err
 		}
@@ -228,8 +230,13 @@ func (a *Authenticator) Authenticate(ctx context.Context, bearer string) (princi
 		Issuer:    claims.Issuer,
 		Subject:   sub,
 		Project:   project,
+		TestKey:   claims.TemporaryKey,
 	}, nil
 }
+
+// Verifier returns the token verifier, whose key source takes temporary
+// keys.
+func (a *Authenticator) Verifier() *jwtauth.Verifier { return a.verifier }
 
 func (a *Authenticator) checkUserinfo(ctx context.Context, bearer string) error {
 	url := a.cfg.UserinfoURL

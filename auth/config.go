@@ -57,6 +57,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
+
 	"github.com/bbockelm/htcondor-iri/auth/amsc"
 	"github.com/bbockelm/htcondor-iri/auth/jwtauth"
 	"github.com/bbockelm/htcondor-iri/auth/mapcallout"
@@ -109,6 +111,7 @@ type Issuing interface {
 
 type provider struct {
 	name string
+	typ  string
 	auth Issuing
 }
 
@@ -118,10 +121,47 @@ type provider struct {
 // accept it wins.
 type Chain struct {
 	providers []provider
+	// privileged are the local accounts a token signed by a temporary key
+	// never maps to.
+	privileged map[string]bool
+	log        *slog.Logger
 }
 
 // ErrUnknownIssuer: no configured provider is for the token's issuer.
 var ErrUnknownIssuer = errors.New("auth: no provider is configured for the token's issuer")
+
+// ErrTestKeyPrivileged: a token signed by a temporary key maps to an
+// account test tokens may not act as.
+var ErrTestKeyPrivileged = errors.New("auth: a test token may not act as a privileged account")
+
+// privilegedAccounts are the accounts test tokens may not act as: root,
+// condor, the server's own account (IRI_SERVICE_USER) and the schedd's
+// queue super-users (QUEUE_SUPER_USERS), without their @domain.
+func privilegedAccounts(lookup Lookup) map[string]bool {
+	out := map[string]bool{"root": true, "condor": true}
+	svc := get(lookup, "IRI_SERVICE_USER")
+	if svc == "" {
+		svc = "htcondor-iri"
+	}
+	out[svc] = true
+	for _, u := range splitList(get(lookup, "QUEUE_SUPER_USERS")) {
+		local, _, _ := strings.Cut(u, "@")
+		if local != "" {
+			out[local] = true
+		}
+	}
+	return out
+}
+
+// PrivilegedAccounts lists the accounts test tokens may not act as.
+func (c *Chain) PrivilegedAccounts() []string {
+	out := make([]string, 0, len(c.privileged))
+	for u := range c.privileged {
+		out = append(out, u)
+	}
+	slices.Sort(out)
+	return out
+}
 
 // Authenticate implements principal.Authenticator.
 func (c *Chain) Authenticate(ctx context.Context, bearer string) (principal.Principal, error) {
@@ -135,6 +175,11 @@ func (c *Chain) Authenticate(ctx context.Context, bearer string) (principal.Prin
 			continue
 		}
 		pr, err := p.auth.Authenticate(ctx, bearer)
+		if err == nil && pr.TestKey != "" && c.privileged[pr.LocalUser] {
+			c.log.Warn("auth: test token refused: it maps to a privileged account",
+				"provider", p.name, "sub", pr.Subject, "user", pr.LocalUser, "kid", pr.TestKey)
+			err = fmt.Errorf("%w: %s", ErrTestKeyPrivileged, pr.LocalUser)
+		}
 		if err == nil {
 			return pr, nil
 		}
@@ -165,6 +210,101 @@ func (c *Chain) Provider(name string) (Issuing, bool) {
 	return nil, false
 }
 
+// ProviderInfo is what a token must carry for one provider to accept it.
+type ProviderInfo struct {
+	Name       string
+	Type       string // TypeAmSCKeycard or TypeOIDC
+	Issuer     string
+	Audiences  []string
+	Algorithms []string // accepted signing algorithms
+}
+
+// verifying is an Authenticator whose verifier can be reached, to install
+// temporary keys in its key source.
+type verifying interface {
+	Verifier() *jwtauth.Verifier
+}
+
+// ErrUnknownProvider: no provider of that name is configured.
+var ErrUnknownProvider = errors.New("auth: no such provider")
+
+// Info describes the named provider (names compare without case). Its
+// accepted algorithms may come from the issuer's discovery document,
+// which this fetches when it is not cached.
+func (c *Chain) Info(ctx context.Context, name string) (ProviderInfo, error) {
+	for _, p := range c.providers {
+		if !strings.EqualFold(p.name, name) {
+			continue
+		}
+		v, ok := p.auth.(verifying)
+		if !ok {
+			return ProviderInfo{}, fmt.Errorf("auth: provider %q takes no temporary keys", p.name)
+		}
+		ver := v.Verifier()
+		return ProviderInfo{
+			Name:       p.name,
+			Type:       p.typ,
+			Issuer:     p.auth.Issuer(),
+			Audiences:  ver.Audiences(),
+			Algorithms: ver.Algorithms(ctx),
+		}, nil
+	}
+	return ProviderInfo{}, fmt.Errorf("%w: %q", ErrUnknownProvider, name)
+}
+
+// ErrAlgorithmNotAccepted: the provider does not accept tokens signed
+// with the temporary key's algorithm.
+var ErrAlgorithmNotAccepted = errors.New("auth: the provider does not accept this signing algorithm")
+
+// InstallTemporaryKey adds a public key to the named provider's
+// verification keys until expires, in memory only (see
+// jwtauth.KeySource.AddTemporaryKey). key.Algorithm must be one the
+// provider accepts. It returns the provider's description.
+func (c *Chain) InstallTemporaryKey(ctx context.Context, name string, key jose.JSONWebKey, expires time.Time, subject, note string) (ProviderInfo, error) {
+	info, err := c.Info(ctx, name)
+	if err != nil {
+		return info, err
+	}
+	if !slices.Contains(info.Algorithms, key.Algorithm) {
+		return info, fmt.Errorf("%w: %q (accepted: %s)", ErrAlgorithmNotAccepted, key.Algorithm, strings.Join(info.Algorithms, ", "))
+	}
+	for _, p := range c.providers {
+		if p.name == info.Name {
+			ks := p.auth.(verifying).Verifier().Keys()
+			err := ks.AddTemporaryKey(jwtauth.TemporaryKey{Key: key, Expires: expires, Subject: subject, Note: note})
+			return info, err
+		}
+	}
+	return info, fmt.Errorf("%w: %q", ErrUnknownProvider, name)
+}
+
+// RemoveTemporaryKey removes the temporary key kid from the named
+// provider.
+func (c *Chain) RemoveTemporaryKey(ctx context.Context, name, kid, why string) (ProviderInfo, error) {
+	info, err := c.Info(ctx, name)
+	if err != nil {
+		return info, err
+	}
+	for _, p := range c.providers {
+		if p.name == info.Name {
+			return info, p.auth.(verifying).Verifier().Keys().RemoveTemporaryKey(kid, why)
+		}
+	}
+	return info, fmt.Errorf("%w: %q", ErrUnknownProvider, name)
+}
+
+// DropTemporaryKeys removes every provider's temporary keys and returns
+// how many there were.
+func (c *Chain) DropTemporaryKeys(why string) int {
+	n := 0
+	for _, p := range c.providers {
+		if v, ok := p.auth.(verifying); ok {
+			n += v.Verifier().Keys().DropTemporaryKeys(why)
+		}
+	}
+	return n
+}
+
 // FromConfig builds every provider in IRI_AUTH_PROVIDERS. Any error in any
 // provider's configuration fails the whole call.
 func FromConfig(lookup Lookup, opts ...Option) (*Chain, error) {
@@ -176,7 +316,7 @@ func FromConfig(lookup Lookup, opts ...Option) (*Chain, error) {
 	if len(names) == 0 {
 		return nil, ErrNoProviders
 	}
-	c := &Chain{}
+	c := &Chain{privileged: privilegedAccounts(lookup), log: o.logger}
 	seen := map[string]bool{}
 	for _, name := range names {
 		if seen[strings.ToLower(name)] {
@@ -187,7 +327,8 @@ func FromConfig(lookup Lookup, opts ...Option) (*Chain, error) {
 		if err != nil {
 			return nil, err
 		}
-		c.providers = append(c.providers, provider{name: name, auth: a})
+		typ := strings.ToLower(get(lookup, "IRI_AUTH_"+name+"_TYPE"))
+		c.providers = append(c.providers, provider{name: name, typ: typ, auth: a})
 	}
 	return c, nil
 }

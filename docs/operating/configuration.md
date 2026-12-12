@@ -180,6 +180,13 @@ Read only with `IRI_TOPOLOGY = REMOTE`.
 | `IRI_ISSUER_ALGORITHM` | `RS256` | The signing algorithm: `RS256`, `ES256`, `ML-DSA-44`, `ML-DSA-65` or `ML-DSA-87` ([Issuer keys and algorithms](offhost.md#issuer-keys-and-algorithms)). |
 | `IRI_ISSUER_STANDBY_ALGORITHMS` | `RS256, ML-DSA-44` | Algorithms whose keys are published without signing. |
 
+## Test tokens
+
+| Knob | Default | Meaning |
+|---|---|---|
+| `IRI_TEST_TOKENS` | `false` | `true` lets a peer with HTCondor `ADMINISTRATOR` authorization install a temporary verification key for `htcondor-iri test-token` ([Self-test](self-test.md#test-tokens)). |
+| `IRI_TEST_TOKENS_LOCAL_ONLY` | `true` | The peer installing a test key must be on the server's host: `FS` authentication or a loopback address. `false` accepts any peer with `ADMINISTRATOR`. |
+
 ## Web interface
 
 Read only with `IRI_WEB_ENABLE = true` ([Web interface](web-interface.md)).

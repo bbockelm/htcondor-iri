@@ -16,6 +16,9 @@ use security:recommended
 SEC_PASSWORD_DIRECTORY = /etc/htcondor-iri/passwords.d
 
 IRI_TOPOLOGY = REMOTE
+# Where the server writes its command address, which `htcondor-iri
+# test-token` and the incident, event and issuer commands read.
+IRI_ADDRESS_FILE = $(LOG)/.iri_address
 # The schedd to serve: its name, located through COLLECTOR_HOST, or its
 # address in IRI_SCHEDD_ADDRESS.
 #IRI_SCHEDD_NAME = ap.example.org

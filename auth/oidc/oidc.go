@@ -171,8 +171,13 @@ func (a *Authenticator) mapClaims(ctx context.Context, claims jwtauth.Claims) (p
 		Provider:  a.cfg.Name,
 		Issuer:    claims.Issuer,
 		Subject:   sub,
+		TestKey:   claims.TemporaryKey,
 	}, nil
 }
+
+// Verifier returns the token verifier, whose key source takes temporary
+// keys.
+func (a *Authenticator) Verifier() *jwtauth.Verifier { return a.verifier }
 
 // Discovery returns the issuer's discovery document (empty when the
 // provider is configured with a JWKS URL and no discovery URL).
@@ -198,6 +203,10 @@ type IDTokens struct {
 	clientID string
 	verifier *jwtauth.Verifier
 }
+
+// ErrTestKeyLogin is returned for an ID token signed by a temporary
+// (test) key.
+var ErrTestKeyLogin = errors.New("an ID token signed by a test key is not accepted for login")
 
 // ErrNonce is returned for an ID token whose nonce is not the one the
 // login sent.
@@ -231,6 +240,10 @@ func (t *IDTokens) Verify(ctx context.Context, raw, nonce string) (principal.Pri
 	claims, err := t.verifier.Verify(ctx, raw)
 	if err != nil {
 		return principal.Principal{}, err
+	}
+	if claims.TemporaryKey != "" {
+		// Test keys sign bearer tokens for the API only, never a login.
+		return principal.Principal{}, fmt.Errorf("%w: signed by test key %s", ErrTestKeyLogin, claims.TemporaryKey)
 	}
 	if azp, ok := claims.String("azp"); ok && azp != t.clientID {
 		return principal.Principal{}, fmt.Errorf("%w: azp %q", jwtauth.ErrAudience, azp)
