@@ -10,7 +10,9 @@
 #     is refused by htcondordb and writes nothing.
 #   - The project map (IRI_ACCOUNT_PROJECT_MAP) gives alice and bob their
 #     projects; their jobs' ProjectName gives node-hour usage under
-#     /account. bob cannot see alice's project, even after labelling a job
+#     /account, once `htcondor-iri allocation reconcile-now` has charged
+#     them. IRI_ACCOUNT_ALLOCATIONS is imported; IRI_ACCOUNT_DEFAULT_ALLOCATION
+#     gives the other project its allocation. bob cannot see alice's project, even after labelling a job
 #     of his own with it.
 #   - /storage/locations gives alice her home directory.
 #
@@ -207,6 +209,12 @@ inhist() {
     [[ $(dx htcondordb-cli -format json -e "SELECT ClusterId FROM history WHERE ProjectName == \"$P1\" || ProjectName == \"$P2\"" | grep -c ClusterId) == 4 ]]
 }
 if POLL_TIMEOUT=180 poll inhist; then ok "4 test jobs in htcondordb history"; else bad "4 test jobs in htcondordb history"; fi
+# Usage comes from the allocation ledger: charge the jobs now rather than
+# at the server's next pass.
+out=$(cli $DIR/htcondor-iri allocation reconcile-now -json 2>&1)
+if [[ $(python3 -c "import json,sys; print(json.loads(sys.argv[1])['checkpoint']['charged'] >= 4)" "$out") == True ]]; then
+    ok "allocation reconcile-now: the 4 test jobs charged"
+else bad "allocation reconcile-now" "$out"; fi
 
 get "$ALICE" /account/projects
 if [[ $(py "sorted(p['id'] for p in d if p['id'] in ('$P1','$P2','amsc-alice'))") == "['$P1', '$P2', 'amsc-alice']" ]]; then

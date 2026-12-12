@@ -149,34 +149,35 @@ type allocEnv struct {
 	cfg    *config.Config
 	store  *allocation.Store
 	mirror allocation.Mirror
+	holder allocation.Holder
 	actor  string
 	out    io.Writer
 }
 
 // openAllocations is replaced in tests.
-var openAllocations = func(cfg *config.Config) (*allocation.Store, allocation.Mirror, error) {
+var openAllocations = func(cfg *config.Config) (*allocation.Store, allocation.Mirror, allocation.Holder, error) {
 	var remote condor.Credentials
 	if cfg.Topology == config.TopologyRemote {
 		ks, err := openKeystore(context.Background(), cfg)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		iss, err := newIssuer(cfg, ks)
 		if err != nil {
 			_ = ks.Close()
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		remote = iss
 	}
 	conn, err := condorConn(cfg, remote)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if conn.Mirror() == nil {
-		return nil, nil, errors.New("no htcondordb: set COLLECTOR_HOST or IRI_HTCONDORDB_ADDRESS")
+		return nil, nil, nil, errors.New("no htcondordb: set COLLECTOR_HOST or IRI_HTCONDORDB_ADDRESS")
 	}
 	st, m := allocationTables(cfg, conn)
-	return st, m, nil
+	return st, m, condorHolder{conn}, nil
 }
 
 func allocSetup(file string, stdout io.Writer) (*allocEnv, error) {
@@ -185,11 +186,11 @@ func allocSetup(file string, stdout io.Writer) (*allocEnv, error) {
 	if err != nil {
 		return nil, err
 	}
-	st, m, err := openAllocations(cfg)
+	st, m, h, err := openAllocations(cfg)
 	if err != nil {
 		return nil, err
 	}
-	return &allocEnv{cfg: cfg, store: st, mirror: m, actor: actor(), out: stdout}, nil
+	return &allocEnv{cfg: cfg, store: st, mirror: m, holder: h, actor: actor(), out: stdout}, nil
 }
 
 // actor names who runs the command, for the change records: the local
@@ -717,11 +718,18 @@ func allocReconcile(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	r, err := allocation.NewReconciler(allocation.ReconcilerOptions{
+	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	o := allocation.ReconcilerOptions{
 		Store: e.store, Mirror: e.mirror, Rule: e.cfg.Policy().Rule,
 		PageSize: e.cfg.Allocations.ReconcilePageSize, MaxPages: e.cfg.Allocations.ReconcileMaxPages,
-		Logger: slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn})),
-	})
+		Logger: log,
+	}
+	// The pass the server makes: with IRI_ALLOCATION_HOLD_IDLE_JOBS, it
+	// holds and releases jobs too.
+	if e.cfg.Allocations.HoldIdleJobs && e.holder != nil {
+		o.Enforcer = &allocation.HoldEnforcer{Store: e.store, Mirror: e.mirror, Holder: e.holder, Policy: e.cfg.Policy(), Logger: log}
+	}
+	r, err := allocation.NewReconciler(o)
 	if err != nil {
 		return err
 	}

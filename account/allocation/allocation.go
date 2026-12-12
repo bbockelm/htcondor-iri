@@ -227,6 +227,10 @@ type Store struct {
 	db DB
 	// Namespace scopes derived allocation ids (the facility id).
 	Namespace string
+	// Seed holds the configured allocations (IRI_ACCOUNT_ALLOCATIONS),
+	// in node-hours by project. Import writes them; a project read before
+	// that gets its seed amount rather than the default.
+	Seed map[string]float64
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 }
@@ -550,6 +554,10 @@ func (s *Store) Import(ctx context.Context, amounts map[string]float64, actor, r
 // allocation in force now. The change record's key is fixed, so two
 // servers doing this at once write the same ads.
 func (s *Store) EnsureDefault(ctx context.Context, project string, amount float64, actor string) (Allocation, bool, error) {
+	return s.ensure(ctx, project, amount, actor, "IRI_ACCOUNT_DEFAULT_ALLOCATION")
+}
+
+func (s *Store) ensure(ctx context.Context, project string, amount float64, actor, reason string) (Allocation, bool, error) {
 	id := DerivedID(s.Namespace, project)
 	if a, err := s.Get(ctx, id); err == nil {
 		return a, a.ActiveAt(s.now()), nil
@@ -560,7 +568,7 @@ func (s *Store) EnsureDefault(ctx context.Context, project string, amount float6
 		return a, ok, err
 	}
 	a := Allocation{ID: id, Project: project, Amount: amount, ValidFrom: time.Unix(0, 0).UTC()}
-	if err := s.importOne(ctx, a, actor, "IRI_ACCOUNT_DEFAULT_ALLOCATION"); err != nil {
+	if err := s.importOne(ctx, a, actor, reason); err != nil {
 		return Allocation{}, false, err
 	}
 	a, err := s.Get(ctx, id)

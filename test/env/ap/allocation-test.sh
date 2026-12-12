@@ -1,0 +1,240 @@
+#!/bin/bash
+# Allocations against the running `ap` environment with its real
+# htcondordb, through the API and `htcondor-iri allocation`:
+#
+#   - The CLI (as root, so as htcondor-iri@iri-ap.test) creates
+#     allocations; as another identity it is refused and writes nothing.
+#   - Jobs submitted with condor_submit reach the history; `allocation
+#     reconcile-now` charges each once (a second pass charges none), and
+#     counts a running job's time so far.
+#   - GET /account shows the allocation, usage and job counts from the
+#     tables.
+#   - IRI_ALLOCATION_ENFORCEMENT = deny: an API submit to a project with
+#     nothing left answers 403; after a credit, a job whose duration fits
+#     is accepted and one whose duration does not is refused.
+#   - IRI_ALLOCATION_HOLD_IDLE_JOBS: a pass holds an idle condor_submit job
+#     of the exhausted project, and releases it after the credit.
+#
+# The server's own passes are an hour apart; every pass the checks depend
+# on is driven with reconcile-now. Needs `env.sh up` first. Prints one
+# PASS/FAIL line per check and the totals; exits 1 on any failure.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../../.." && pwd)
+C=${IRI_AP_CONTAINER:-iri-ap-ap}
+DIR=/tmp/iri-alloc-test
+CONF=/etc/condor/config.d/73-iri-allocation-test.conf
+PORT=18444
+ISS=http://127.0.0.1:18901
+AUD=https://iri.test
+run=$(date +%s)
+P=AllocP$run # alice and bob; 0.01 node-hours (36 s)
+Q=AllocQ$run # bob; 100 node-hours, one long-running job
+pass=0
+fail=0
+
+ok() { pass=$((pass + 1)); echo "PASS $1"; }
+bad() { fail=$((fail + 1)); echo "FAIL $1${2:+: $2}"; }
+dx() { docker exec "$C" "$@"; }
+dxi() { docker exec -i "$C" "$@"; }
+
+cleanup() {
+    for u in alice bob; do
+        dx su $u -c "condor_rm -constraint 'ProjectName == \"$P\" || ProjectName == \"$Q\"'" >/dev/null 2>&1 || true
+    done
+    dx bash -c "pkill -f '${DIR%?}[${DIR: -1}]/'; rm -rf $DIR $CONF" >/dev/null 2>&1 || true
+}
+
+# --- build and install ---------------------------------------------------
+arch=$(dx uname -m)
+case "$arch" in
+aarch64) goarch=arm64 ;;
+x86_64) goarch=amd64 ;;
+*) echo "unknown container arch $arch" >&2; exit 1 ;;
+esac
+bin=$(mktemp -d)
+trap 'cleanup; rm -rf "$bin"' EXIT
+(cd "$repo" && GOOS=linux GOARCH=$goarch CGO_ENABLED=0 go build -o "$bin/htcondor-iri" ./cmd/htcondor-iri &&
+    GOOS=linux GOARCH=$goarch CGO_ENABLED=0 go build -o "$bin/iri-test-issuer" ./cmd/iri-test-issuer)
+cleanup
+dx mkdir -p $DIR
+docker cp -q "$bin/htcondor-iri" "$C:$DIR/htcondor-iri"
+docker cp -q "$bin/iri-test-issuer" "$C:$DIR/iri-test-issuer"
+dxi bash -c "cat > $DIR/projects.json" <<'EOF'
+{"project_mapping": {"amsc-alice": {"local_user": "alice"}, "amsc-bob": {"local_user": "bob"}}}
+EOF
+dxi bash -c "cat > $DIR/projects.map" <<EOF
+* alice $P
+* bob $P,$Q
+EOF
+dxi bash -c "cat > $CONF" <<EOF
+IRI_BACKEND = AP
+IRI_TOPOLOGY = COLOCATED
+IRI_LISTEN = 127.0.0.1:$PORT
+IRI_FACILITY_NAME = IRI AP test facility
+IRI_FACILITY_SHORT_NAME = iriap
+IRI_SITE_NAME = Test site
+IRI_SITE_LOCATION = Madison, WI, United States
+IRI_COMPUTE_RESOURCES = pool
+IRI_FILESYSTEMS = home
+IRI_FILESYSTEM_home_ROOT = /home
+IRI_ACCOUNT_SOURCE = htcondor
+IRI_ACCOUNT_PROJECT_MAP = $DIR/projects.map
+IRI_ALLOCATION_ENFORCEMENT = deny
+IRI_ALLOCATION_HOLD_IDLE_JOBS = true
+IRI_ALLOCATION_RECONCILE_INTERVAL = 3600
+IRI_STATUS_STORE = htcondordb
+IRI_AUTH_PROVIDERS = amsc
+IRI_AUTH_amsc_TYPE = amsc_keycard
+IRI_AUTH_amsc_ISSUER = $ISS
+IRI_AUTH_amsc_AUDIENCE = $AUD
+IRI_AUTH_amsc_PROJECT_MAP = $DIR/projects.json
+IRI_AUTH_amsc_REVOCATION_CHECK = false
+EOF
+dx chmod 755 $DIR
+
+# poll CMD... : rerun CMD until it succeeds or the deadline passes.
+poll() {
+    local deadline=$((SECONDS + ${POLL_TIMEOUT:-60}))
+    until "$@" >/dev/null 2>&1; do
+        if ((SECONDS >= deadline)); then return 1; fi
+        sleep 0.5
+    done
+}
+cli() { dx env "$@"; }
+alloc() { dx $DIR/htcondor-iri allocation "$@"; }
+# sql QUERY: the number of rows htcondordb answers.
+sql() { dx htcondordb-cli -format json -e "$1" | python3 -c "import json,sys; t=sys.stdin.read().strip(); print(len(json.loads(t)) if t.startswith('[') else sum(1 for l in t.splitlines() if l.strip().startswith('{')))"; }
+
+# --- issuer and server (its first pass runs now, before any test job) ----
+docker exec -d "$C" bash -c "$DIR/iri-test-issuer serve -listen ${ISS#http://} -keys $DIR/keys.json > $DIR/issuer.log 2>&1"
+docker exec -d "$C" bash -c "$DIR/htcondor-iri serve > $DIR/serve.log 2>&1"
+up() { dx curl -sf -o /dev/null http://127.0.0.1:$PORT/api/v2/facility && dx test -s $DIR/keys.json; }
+firstpass() { dx grep -q "allocation reconciler pass" $DIR/serve.log; }
+if poll up && poll firstpass; then ok "server, issuer and the server's first pass"; else
+    bad "server, issuer and the server's first pass"
+    dx tail -20 $DIR/serve.log $DIR/issuer.log || true
+    exit 1
+fi
+mint() { dx $DIR/iri-test-issuer mint -keys $DIR/keys.json -iss $ISS -aud $AUD -sub "$1-sub" -project "amsc-$1" -ttl 1h; }
+ALICE=$(mint alice)
+BOB=$(mint bob)
+
+# get|post TOKEN PATH [BODY]: CODE and BODY are set.
+call() {
+    local method=$1 tok=$2 path=$3 data=${4:-} out
+    local args=(-s -w '\n%{http_code}' -X "$method" -H "Authorization: Bearer $tok")
+    [[ -z $data ]] || args+=(-H 'Content-Type: application/json' -d "$data")
+    out=$(dx curl "${args[@]}" "http://127.0.0.1:$PORT/api/v2$path")
+    CODE=${out##*$'\n'}
+    BODY=${out%$'\n'*}
+}
+py() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)" <<<"$BODY"; }
+
+# --- allocations through the CLI -------------------------------------------
+PA=$(alloc create -project "$P" -amount 0.01 -from -1h -reason "integration test" 2>&1) &&
+    [[ $PA =~ ^[0-9a-f-]{36}$ ]] && ok "allocation create $P (as root)" || bad "allocation create $P" "$PA"
+out=$(alloc create -project "$Q" -amount 100 -from -1h -reason "integration test" 2>&1) &&
+    ok "allocation create $Q" || bad "allocation create $Q" "$out"
+out=$(alloc create -project "$P" -amount 5 -reason overlap 2>&1) && rc=0 || rc=$?
+if [[ $rc == 1 && $out == *"may not overlap"* ]]; then ok "overlapping allocation refused"; else bad "overlapping allocation refused" "rc=$rc $out"; fi
+for who in alice condor; do
+    out=$(cli _CONDOR_IRI_SERVICE_USER=$who $DIR/htcondor-iri allocation create -project "Forged$run" -amount 1 -reason forged 2>&1) && rc=0 || rc=$?
+    if [[ $rc == 1 && $out == *"read-only table"*"not permitted"* ]]; then ok "allocation create as $who refused"; else bad "allocation create as $who refused" "rc=$rc $out"; fi
+done
+n=$(sql "SELECT Id FROM iri_allocations WHERE Project == \"Forged$run\"")
+if [[ $n == 0 ]]; then ok "no forged allocation stored"; else bad "no forged allocation stored" "$n"; fi
+
+# --- jobs ----------------------------------------------------------------------
+dxi bash -c "cat > $DIR/p.sub; chmod 644 $DIR/p.sub" <<EOF
+executable = /bin/sleep
+arguments = 25
++ProjectName = "$P"
+queue 2
+EOF
+dxi bash -c "cat > $DIR/q.sub; chmod 644 $DIR/q.sub" <<EOF
+executable = /bin/sleep
+arguments = 600
++ProjectName = "$Q"
+queue
+EOF
+dx su alice -c "cd /tmp && condor_submit -terse $DIR/p.sub" >/dev/null
+dx su bob -c "cd /tmp && condor_submit -terse $DIR/q.sub" >/dev/null
+dx condor_reschedule >/dev/null
+inhist() { [[ $(sql "SELECT ClusterId FROM history WHERE ProjectName == \"$P\"") == 2 ]]; }
+running() { [[ $(sql "SELECT ClusterId FROM jobs WHERE ProjectName == \"$Q\" && JobStatus == 2") == 1 ]]; }
+if POLL_TIMEOUT=180 poll inhist; then ok "2 $P jobs in htcondordb history"; else bad "2 $P jobs in htcondordb history"; fi
+if POLL_TIMEOUT=60 poll running; then ok "the $Q job running in the mirror"; else bad "the $Q job running in the mirror"; fi
+
+# --- reconcile -------------------------------------------------------------------
+out=$(alloc reconcile-now -json 2>&1)
+if [[ $(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(d['charged'], d['queue'] >= 1)" "$out") == "2 True" ]]; then
+    ok "reconcile-now: 2 jobs charged, the running job in the queue table"
+else bad "reconcile-now" "$out"; fi
+out=$(alloc reconcile-now -json 2>&1)
+if [[ $(python3 -c "import json,sys; print(json.loads(sys.argv[1])['charged'])" "$out") == 0 ]]; then
+    ok "second reconcile-now charges nothing"
+else bad "second reconcile-now" "$out"; fi
+n=$(sql "SELECT Id FROM iri_usage_ledger WHERE Kind == \"job\" && Project == \"$P\"")
+if [[ $n == 2 ]]; then ok "ledger: 2 entries for $P"; else bad "ledger entries for $P" "$n"; fi
+n=$(sql "SELECT Id FROM iri_usage_running WHERE Project == \"$Q\"")
+if [[ $n == 1 ]]; then ok "running table: 1 job of $Q"; else bad "running table for $Q" "$n"; fi
+
+# --- the API reads the tables ---------------------------------------------------
+call GET "$ALICE" "/account/projects/$P/project_allocations"
+read -r amount jobs usage remaining <<<"$(py "d[0]['entries'][0]['allocation'], d[0]['entries'][0]['attributes']['jobs'], d[0]['entries'][0]['usage'], d[0]['entries'][0]['attributes']['remaining']")"
+if [[ $CODE == 200 && $amount == 0.01 && $jobs == 2 ]] && python3 -c "import sys; u,r=float(sys.argv[1]),float(sys.argv[2]); sys.exit(not (u > 0.01 and r < 0))" "$usage" "$remaining"; then
+    ok "$P: allocation 0.01, 2 jobs, usage $usage, remaining $remaining"
+else bad "$P project allocation" "$CODE $BODY"; fi
+AID=$(py "d[0]['id']")
+if [[ $AID == "$PA" ]]; then ok "API allocation id is the CLI's"; else bad "API allocation id" "$AID != $PA"; fi
+call GET "$ALICE" "/account/projects/$P/project_allocations/$AID/user_allocations"
+if [[ $CODE == 200 && $(py "d[0]['entries'][0]['attributes']['jobs']") == 2 ]]; then ok "alice's user allocation: 2 jobs"; else bad "alice's user allocation" "$CODE $BODY"; fi
+call GET "$BOB" "/account/projects/$P/project_allocations/$AID/user_allocations"
+if [[ $CODE == 200 && $(py "d[0]['entries'][0]['attributes']['jobs'], d[0]['entries'][0]['usage']") == "0 0" ]]; then ok "bob's user allocation in $P: none of alice's jobs"; else bad "bob's user allocation" "$CODE $BODY"; fi
+call GET "$BOB" "/account/projects/$Q/project_allocations"
+if [[ $CODE == 200 && $(py "d[0]['entries'][0]['attributes']['running_jobs'], d[0]['entries'][0]['attributes']['jobs'], d[0]['entries'][0]['usage'] > 0") == "1 0 True" ]]; then
+    ok "$Q: 1 running job counted so far"
+else bad "$Q running usage" "$CODE $BODY"; fi
+call GET "$ALICE" "/account/projects/$Q/project_allocations"
+if [[ $CODE == 404 ]]; then ok "alice cannot read $Q (404)"; else bad "alice reads $Q" "$CODE"; fi
+
+# --- jobs submitted outside the API: held while nothing is left --------------
+dx su bob -c "cd /tmp && condor_submit -terse -a 'requirements = false' $DIR/p.sub" >/dev/null
+idle() { [[ $(sql "SELECT ClusterId FROM jobs WHERE ProjectName == \"$P\" && JobStatus == 1") == 2 ]]; }
+if poll idle; then ok "bob's 2 idle $P jobs in the mirror"; else bad "bob's idle jobs in the mirror"; fi
+alloc reconcile-now >/dev/null 2>&1
+held() { [[ $(dx condor_q -allusers -const "ProjectName == \"$P\" && JobStatus == 5 && regexp(\"^htcondor-iri: project $P has used its allocation\", HoldReason)" -af ClusterId | wc -l) -eq 2 ]]; }
+if poll held; then ok "a pass held bob's 2 idle jobs of $P"; else bad "a pass held bob's idle jobs" "$(dx condor_q -allusers -const "ProjectName == \"$P\"" -af JobStatus HoldReason)"; fi
+
+# --- the API under deny -----------------------------------------------------------
+call GET "$ALICE" /compute/resources
+RID=$(py "d[0]['id']")
+spec() { echo "{\"executable\": \"/bin/true\", \"directory\": \"/home/alice\", \"attributes\": {\"account\": \"$P\"${1:+, \"duration\": $1}}}"; }
+call POST "$ALICE" "/compute/job/$RID" "$(spec)"
+if [[ $CODE == 403 && $BODY == *"$P"* ]]; then ok "submit with nothing left: 403"; else bad "submit with nothing left" "$CODE $BODY"; fi
+call POST "$ALICE" "/compute/job/$RID" "$(spec 600)"
+if [[ $CODE == 403 ]]; then ok "submit of 600 s with nothing left: 403"; else bad "submit of 600 s with nothing left" "$CODE $BODY"; fi
+
+out=$(alloc adjust -project "$P" -credit 1 -reason "integration test credit" 2>&1) && ok "allocation adjust -credit 1" || bad "allocation adjust" "$out"
+call POST "$ALICE" "/compute/job/$RID" "$(spec 600)"
+if [[ $CODE == 200 && $(py "'allocation_warning' in d['status']['meta_data']") == False ]]; then ok "submit of 600 s after the credit: 200"; else bad "submit of 600 s after the credit" "$CODE $BODY"; fi
+call POST "$ALICE" "/compute/job/$RID" "$(spec 36000)"
+if [[ $CODE == 403 && $BODY == *"may use 10"* ]]; then ok "submit of 10 h after the credit: 403"; else bad "submit of 10 h after the credit" "$CODE $BODY"; fi
+
+alloc reconcile-now >/dev/null 2>&1
+released() { [[ $(dx condor_q -allusers -const "ProjectName == \"$P\" && Owner == \"bob\" && JobStatus == 1" -af ClusterId | wc -l) -eq 2 ]]; }
+if poll released; then ok "the next pass released bob's 2 jobs"; else bad "bob's jobs released" "$(dx condor_q -allusers -const "ProjectName == \"$P\"" -af Owner JobStatus HoldReason)"; fi
+
+# --- the record of changes ----------------------------------------------------------
+n=$(sql "SELECT Id FROM iri_allocation_changes WHERE Project == \"$P\"")
+out=$(alloc show "$P" 2>&1)
+if [[ $n == 2 && $out == *"create"*"adjust"*"integration test credit"* ]]; then ok "2 change records for $P (create, adjust), with reasons"; else bad "change records" "$n $out"; fi
+out=$(alloc list -project "$P" -json 2>&1)
+if [[ $(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(len(d), d[0]['usage']['jobs'], d[0]['usage']['adjustments'])" "$out") == "1 2 -1" ]]; then
+    ok "allocation list: 1 allocation, 2 jobs, -1 in adjustments"
+else bad "allocation list" "$out"; fi
+
+echo "allocation: $pass passed, $fail failed"
+((fail == 0 && pass == 29))

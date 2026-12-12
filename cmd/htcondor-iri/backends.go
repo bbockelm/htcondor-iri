@@ -138,6 +138,7 @@ func buildAccount(cfg *config.Config, conn *conditionalConn, log *slog.Logger) (
 			pm = m
 		}
 		st, mirror := allocationTables(cfg, conn.c)
+		st.Seed = cfg.AccountAllocations
 		src, err := htcacct.New(htcacct.Options{
 			Mirror:             htcacct.LocatorMirror{Locator: conn.c.Mirror()},
 			ProjectMap:         pm,

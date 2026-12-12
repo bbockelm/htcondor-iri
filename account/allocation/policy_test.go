@@ -207,6 +207,14 @@ func TestImportAndDefault(t *testing.T) {
 	if len(list) != 1 || list[0].Amount != 1000 || len(changes) != 1 {
 		t.Errorf("default allocations %+v, changes %d; want one of 1000 with one change record", list, len(changes))
 	}
+	// A configured allocation read before the import gets its own amount.
+	s.Seed = map[string]float64{"ProjD": 7}
+	if a, ok, err := s.ActiveOrDefault(ctx, "ProjD", 1000, "htcondor-iri"); err != nil || !ok || a.Amount != 7 {
+		t.Errorf("seeded project: %+v %v %v; want 7", a, ok, err)
+	}
+	if created, err := s.Import(ctx, s.Seed, "htcondor-iri", "IRI_ACCOUNT_ALLOCATIONS"); err != nil || len(created) != 0 {
+		t.Errorf("import after the read created %v (%v)", created, err)
+	}
 	// A deleted default is not made again; ProjB keeps no allocation.
 	if _, ok, err := s.ActiveOrDefault(ctx, "ProjB", 1000, "htcondor-iri"); err != nil || ok {
 		t.Errorf("ProjB after its deletion: %v %v; want none", ok, err)
@@ -260,7 +268,7 @@ func (h *recordingHolder) Hold(_ context.Context, owner, cons, reason string) (i
 	ads, err := h.m.match(TableJobs, cons)
 	for _, ad := range ads {
 		ad.InsertAttr("JobStatus", 5)
-		ad.InsertAttrString("HoldReason", reason)
+		ad.InsertAttrString("HoldReason", reason+" (by user "+owner+")")
 	}
 	return len(ads), err
 }

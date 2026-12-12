@@ -155,10 +155,13 @@ func (c *Checker) Check(ctx context.Context, req Request) (Decision, error) {
 	return c.Policy.Decide(a, u.NodeHours, req), nil
 }
 
-// ActiveOrDefault returns project's allocation in force now, giving it
-// one of defaultAmount node-hours first if it never had one and
-// defaultAmount is positive.
+// ActiveOrDefault returns project's allocation in force now. A project
+// that never had one is first given its Seed amount, or else
+// defaultAmount node-hours when that is positive.
 func (s *Store) ActiveOrDefault(ctx context.Context, project string, defaultAmount float64, actor string) (Allocation, bool, error) {
+	if v, ok := s.Seed[project]; ok {
+		return s.ensure(ctx, project, v, actor, "IRI_ACCOUNT_ALLOCATIONS")
+	}
 	if defaultAmount > 0 {
 		return s.EnsureDefault(ctx, project, defaultAmount, actor)
 	}
@@ -171,8 +174,8 @@ func (s *Store) ActiveOrDefault(ctx context.Context, project string, defaultAmou
 // holds.
 const HoldReasonPrefix = "htcondor-iri: project "
 
-// HoldReason is the hold reason of a job of project held because the
-// project has used its allocation.
+// HoldReason starts the hold reason of a job of project held because the
+// project has used its allocation. The schedd adds " (by user <owner>)".
 func HoldReason(project string) string {
 	return HoldReasonPrefix + project + " has used its allocation"
 }
@@ -250,13 +253,14 @@ func (h *HoldEnforcer) Enforce(ctx context.Context) error {
 	projects := map[string]string{}
 	for _, ad := range held {
 		p := str(ad, attr)
-		if p != "" && !exhausted[strings.ToLower(p)] && str(ad, "HoldReason") == HoldReason(p) {
+		if p != "" && !exhausted[strings.ToLower(p)] && strings.HasPrefix(str(ad, "HoldReason"), HoldReason(p)) {
 			projects[strings.ToLower(p)] = p
 		}
 	}
 	for _, key := range sortedKeys(projects) {
 		p := projects[key]
-		cons := fmt.Sprintf("%s == %s && JobStatus == 5 && HoldReason =?= %s", attr, quote(p), quote(HoldReason(p)))
+		reason := HoldReason(p)
+		cons := fmt.Sprintf("%s == %s && JobStatus == 5 && substr(HoldReason, 0, %d) =?= %s", attr, quote(p), len(reason), quote(reason))
 		n, err := h.act(ctx, cons, "htcondor-iri: project "+p+" has node-hours again", h.Holder.Release)
 		if err != nil {
 			errs = append(errs, err)

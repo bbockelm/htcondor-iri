@@ -62,7 +62,9 @@ func memoryAllocations(t *testing.T, history ...string) *allocation.Store {
 		m.history = append(m.history, ad)
 	}
 	old := openAllocations
-	openAllocations = func(*config.Config) (*allocation.Store, allocation.Mirror, error) { return st, m, nil }
+	openAllocations = func(*config.Config) (*allocation.Store, allocation.Mirror, allocation.Holder, error) {
+		return st, m, nil, nil
+	}
 	t.Cleanup(func() { openAllocations = old })
 	return st
 }
