@@ -1,0 +1,436 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"reflect"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/PelicanPlatform/classad/classad"
+	cedarcmd "github.com/htcondor/cedar/commands"
+	cedarserver "github.com/htcondor/cedar/server"
+	htcondor "github.com/htcondor/golang-htcondor"
+	htcconfig "github.com/htcondor/golang-htcondor/config"
+	"github.com/htcondor/golang-htcondor/daemon"
+	"github.com/htcondor/golang-htcondor/logging"
+
+	"github.com/bbockelm/htcondor-iri/api"
+	"github.com/bbockelm/htcondor-iri/backend/memstatus"
+	"github.com/bbockelm/htcondor-iri/backend/status"
+	"github.com/bbockelm/htcondor-iri/internal/config"
+	"github.com/bbockelm/htcondor-iri/internal/daemoncmd"
+	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
+	"github.com/bbockelm/htcondor-iri/iri"
+)
+
+// AdType is the MyType of the server's collector ad.
+const AdType = "IRI"
+
+// healthInterval is how often the schedd is probed for the daemon ad.
+const healthInterval = time.Minute
+
+// server is the running daemon: the HTTP API, swapped whole on reconfig,
+// and the DaemonCore command socket.
+type server struct {
+	d       *daemon.Daemon
+	rp      *rootParts
+	rec     *iriaudit.Recorder
+	log     *slog.Logger
+	httpLog *slog.Logger
+	listen  string // serve -listen, which overrides IRI_LISTEN on every reload
+
+	started *config.Config // the configuration the server started with
+	mu      sync.Mutex     // serializes reloads
+	cfg     atomic.Pointer[config.Config]
+	handler atomic.Pointer[http.Handler]
+	status  iri.Status
+	pending atomic.Pointer[[]string] // settings that take effect at restart
+
+	requests, serverErrors, authRefused atomic.Int64
+	scheddProbe                         atomic.Pointer[status.Probe]
+}
+
+func runDaemon(ctx context.Context, d *daemon.Daemon, cfg *config.Config, rp *rootParts, rec *iriaudit.Recorder, log *slog.Logger, listen string) error {
+	s := &server{
+		d: d, rp: rp, rec: rec, log: log, listen: listen,
+		httpLog: d.Logger().Slog(logging.DestinationHTTP),
+		started: cfg,
+	}
+	h, st, err := s.build(cfg, nil)
+	if err != nil {
+		return err
+	}
+	s.handler.Store(&h)
+	s.status = st
+	s.cfg.Store(cfg)
+	s.pending.Store(&[]string{})
+	d.OnReconfig(s.reload)
+
+	cmdLn, srv, az, err := s.commandServer(cfg)
+	if err != nil {
+		return err
+	}
+	addrFile := writeAddressFile(d, log)
+	defer removeAddressFile(addrFile)
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if err := d.Logger().StartMaintenance(ctx); err != nil {
+		log.Warn("log maintenance not started", "error", err)
+	}
+	log.Info("daemon starting", "command_address", d.AdvertisedAddress(), "under_master", d.UnderMaster(),
+		"audit_journal", d.Audit() != nil)
+
+	serveCmd := az.Serve(srv, d.Logger().Slog(logging.DestinationCedar))
+	return d.Serve(ctx, cmdLn, func(ctx context.Context, ln net.Listener) error {
+		var wg sync.WaitGroup
+		// The audit recorder's last flush, the collector's INVALIDATE and
+		// the HTTP shutdown all finish before the journal closes.
+		wg.Go(func() { rec.Run(ctx) })
+		if cfg.Advertise {
+			wg.Go(func() { s.probeLoop(ctx) })
+			wg.Go(func() {
+				d.Advertise(ctx, daemon.AdvertiseConfig{MyType: AdType, Augment: s.augment, Logger: d.Logger().Slog(logging.DestinationCollector)})
+			})
+		}
+		errc := make(chan error, 2)
+		go func() { errc <- serveCmd(ctx, ln) }()
+		go func() { errc <- serveHTTP(ctx, cfg, rp.httpLn, rp.tlsCfg, s, s.httpLog) }()
+		err := <-errc
+		cancel()
+		err2 := <-errc
+		wg.Wait()
+		if ctx.Err() != nil && (errors.Is(err, context.Canceled) || err == nil) {
+			err = err2
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, net.ErrClosed) {
+			err = nil
+		}
+		return err
+	})
+}
+
+// ServeHTTP counts the request and hands it to the current API handler.
+func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.requests.Add(1)
+	sw := &statusWriter{ResponseWriter: w}
+	(*s.handler.Load()).ServeHTTP(sw, r)
+	if sw.status >= 500 {
+		s.serverErrors.Add(1)
+	}
+}
+
+// statusWriter notes the status of a response.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	if w.status == 0 {
+		w.status = code
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Write(b []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+// Unwrap lets http.ResponseController reach the underlying writer.
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// build assembles the API handler for cfg. prev is the running Status
+// backend: an in-memory one is kept, with its incidents.
+func (s *server) build(cfg *config.Config, prev iri.Status) (http.Handler, iri.Status, error) {
+	auths, err := buildAuthenticators(cfg, s.log)
+	if err != nil {
+		return nil, nil, fmt.Errorf("authentication setup: %w", err)
+	}
+	account, err := buildAccount(cfg, s.rp.conn, s.log)
+	if err != nil {
+		return nil, nil, fmt.Errorf("account setup: %w", err)
+	}
+	compute, err := buildCompute(cfg, s.rp.conn, account, s.log)
+	if err != nil {
+		return nil, nil, fmt.Errorf("compute setup: %w", err)
+	}
+	tasks, err := buildTasks(cfg, s.rp.conn, s.log)
+	if err != nil {
+		return nil, nil, fmt.Errorf("filesystem task setup: %w", err)
+	}
+	st := prev
+	if _, mem := prev.(*memstatus.Store); !mem {
+		st = buildStatus(cfg, s.rp.conn, s.log)
+	}
+	h := iri.New(iri.Deps{
+		Catalog:        cfg.Catalog(time.Now()),
+		PublicURL:      cfg.PublicURL,
+		Authenticators: auths,
+		// An upload's body is bounded by the task backend's own limit.
+		MaxRequestBytes: cfg.HTTP.MaxRequestBytes,
+		MaxUploadBytes:  cfg.Tasks.UploadLimit,
+		Status:          st,
+		Account:         account,
+		Storage:         buildStorage(cfg),
+		Compute:         s.rec.Compute(compute),
+		Tasks:           s.rec.Tasks(tasks),
+		Logger:          s.httpLog,
+		AuthRefused: func(ctx context.Context, err error) {
+			s.authRefused.Add(1)
+			s.rec.AuthRefusedFunc(ctx, err)
+		},
+	})
+	if s.rp.iss != nil {
+		h = s.rp.iss.Mount(h)
+	}
+	return h, st, nil
+}
+
+// reload applies a reconfig: the API is rebuilt from the new
+// configuration, except for the settings only a restart applies, which
+// keep their running values and are logged. A configuration the server
+// refuses leaves the running one in place.
+func (s *server) reload(hc *htcconfig.Config) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, err := config.FromParams(hc)
+	if err != nil {
+		s.log.Error("reconfig: configuration refused; the running configuration stays", "error", err)
+		return
+	}
+	if s.listen != "" {
+		cur.Listen = s.listen
+	}
+	merged, pending := liveConfig(s.started, cur)
+	for _, w := range merged.Warnings {
+		s.log.Warn("configuration", "warning", w)
+	}
+	h, st, err := s.build(merged, s.status)
+	if err != nil {
+		s.log.Error("reconfig: the running configuration stays", "error", err)
+		return
+	}
+	s.handler.Store(&h)
+	s.status = st
+	s.cfg.Store(merged)
+	s.pending.Store(&pending)
+	for _, k := range pending {
+		s.log.Warn("reconfig: setting changed; it takes effect when the server restarts", "setting", k)
+	}
+	s.log.Info("reconfig: configuration applied")
+}
+
+// restartOnly are the settings a reconfig does not apply: each one's knob
+// names and the field it sets.
+var restartOnly = []struct {
+	knobs string
+	get   func(*config.Config) any
+	set   func(dst, src *config.Config)
+}{
+	{"IRI_BACKEND", func(c *config.Config) any { return c.Backend }, func(d, s *config.Config) { d.Backend = s.Backend }},
+	{"IRI_TOPOLOGY", func(c *config.Config) any { return c.Topology }, func(d, s *config.Config) { d.Topology = s.Topology }},
+	{"IRI_SCHEDD_NAME", func(c *config.Config) any { return c.ScheddName }, func(d, s *config.Config) { d.ScheddName = s.ScheddName }},
+	{"IRI_SCHEDD_ADDRESS", func(c *config.Config) any { return c.ScheddAddress }, func(d, s *config.Config) { d.ScheddAddress = s.ScheddAddress }},
+	{"IRI_HTCONDORDB_ADDRESS", func(c *config.Config) any { return c.HTCondorDBAddress }, func(d, s *config.Config) { d.HTCondorDBAddress = s.HTCondorDBAddress }},
+	{"IRI_LISTEN", func(c *config.Config) any { return c.Listen }, func(d, s *config.Config) { d.Listen = s.Listen }},
+	{"IRI_TLS_CERTIFICATE_FILE", func(c *config.Config) any { return c.TLSCertFile }, func(d, s *config.Config) { d.TLSCertFile = s.TLSCertFile }},
+	{"IRI_TLS_KEY_FILE", func(c *config.Config) any { return c.TLSKeyFile }, func(d, s *config.Config) { d.TLSKeyFile = s.TLSKeyFile }},
+	{"IRI_HTTP_READ_TIMEOUT", func(c *config.Config) any { return c.HTTP.ReadTimeout }, func(d, s *config.Config) { d.HTTP.ReadTimeout = s.HTTP.ReadTimeout }},
+	{"IRI_HTTP_WRITE_TIMEOUT", func(c *config.Config) any { return c.HTTP.WriteTimeout }, func(d, s *config.Config) { d.HTTP.WriteTimeout = s.HTTP.WriteTimeout }},
+	{"IRI_HTTP_IDLE_TIMEOUT", func(c *config.Config) any { return c.HTTP.IdleTimeout }, func(d, s *config.Config) { d.HTTP.IdleTimeout = s.HTTP.IdleTimeout }},
+	{"IRI_SERVICE_USER", func(c *config.Config) any { return c.ServiceUser }, func(d, s *config.Config) { d.ServiceUser = s.ServiceUser }},
+	{"IRI_DROP_PRIVILEGES", func(c *config.Config) any { return c.DropPrivileges }, func(d, s *config.Config) { d.DropPrivileges = s.DropPrivileges }},
+	{"IRI_STATUS_STORE", func(c *config.Config) any { return c.StatusStore }, func(d, s *config.Config) { d.StatusStore = s.StatusStore }},
+	{"IRI_STATE_DIR", func(c *config.Config) any { return c.StateDir }, func(d, s *config.Config) { d.StateDir = s.StateDir }},
+	{"IRI_LOG", func(c *config.Config) any { return c.LogFile }, func(d, s *config.Config) { d.LogFile = s.LogFile }},
+	{"IRI_COMMAND_LISTEN", func(c *config.Config) any { return c.CommandListen }, func(d, s *config.Config) { d.CommandListen = s.CommandListen }},
+	{"IRI_ADVERTISE", func(c *config.Config) any { return c.Advertise }, func(d, s *config.Config) { d.Advertise = s.Advertise }},
+	{"IRI_ISSUER_*", issuerSettings, func(d, s *config.Config) { d.Issuer = s.Issuer }},
+}
+
+// issuerSettings are the issuer's settings, which matter only off-host.
+func issuerSettings(c *config.Config) any {
+	if c.Topology != config.TopologyRemote {
+		return nil
+	}
+	return c.Issuer
+}
+
+// liveConfig is cur with the settings only a restart applies taken from
+// started, and the knobs of those that differ.
+func liveConfig(started, cur *config.Config) (*config.Config, []string) {
+	merged := *cur
+	var pending []string
+	for _, r := range restartOnly {
+		if !reflect.DeepEqual(r.get(started), r.get(cur)) {
+			pending = append(pending, r.knobs)
+		}
+		r.set(&merged, started)
+	}
+	return &merged, pending
+}
+
+// commandServer resolves the command socket (inherited from
+// condor_master, registered with a shared port server, or the one bound
+// before the drop) and builds the cedar server for it: the DaemonCore
+// commands, AUDIT_READ, IRI_RECORD_EVENT and whatever daemoncmd hooks add.
+func (s *server) commandServer(cfg *config.Config) (net.Listener, *cedarserver.Server, *daemon.Authz, error) {
+	ln, err := s.d.Listener(func() (net.Listener, error) {
+		if s.rp.cmdLn != nil {
+			ln := s.rp.cmdLn
+			s.rp.cmdLn = nil
+			return ln, nil
+		}
+		return net.Listen("tcp", cfg.CommandListen)
+	})
+	if s.rp.cmdLn != nil {
+		// A shared port server took the daemon instead.
+		_ = s.rp.cmdLn.Close()
+		s.rp.cmdLn = nil
+	}
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("command socket: %w", err)
+	}
+	sec, err := s.d.ServerSecurityConfig(cedarcmd.DC_NOP, "READ")
+	if err != nil {
+		_ = ln.Close()
+		return nil, nil, nil, fmt.Errorf("command socket security: %w", err)
+	}
+	srv := cedarserver.New(sec)
+	if err := s.d.InstallSecurityLevels(srv); err != nil {
+		_ = ln.Close()
+		return nil, nil, nil, fmt.Errorf("command socket security: %w", err)
+	}
+	names := map[int]string{}
+	az, err := s.d.NewAuthz(daemon.AuthzOptions{CommandNames: names})
+	if err != nil {
+		_ = ln.Close()
+		return nil, nil, nil, fmt.Errorf("command socket authorization: %w", err)
+	}
+	srv.Authorizer = az.Authorize
+	s.d.RegisterDefaultCommands(srv)
+
+	handle := func(cmd int, name string, fn cedarserver.HandlerFunc, perms ...string) {
+		names[cmd] = name
+		srv.Handle(cmd, fn, perms...)
+	}
+	daemoncmd.AllowReport(iriaudit.Incident, iriaudit.StatusEvent, iriaudit.IssuerKey)
+	handle(daemoncmd.RecordEvent, daemoncmd.Names[daemoncmd.RecordEvent], daemoncmd.RecordEventHandler(s.rec.Record), "ADMINISTRATOR")
+	daemoncmd.Install(&daemoncmd.Context{Handle: handle, Record: s.rec.Record, Logger: s.log})
+	return ln, srv, az, nil
+}
+
+// writeAddressFile writes the command address to IRI_ADDRESS_FILE
+// (default $(LOG)/.iri_address), where the server's own commands find it.
+func writeAddressFile(d *daemon.Daemon, log *slog.Logger) string {
+	path := htcondor.AddressFilePath(d.Config(), Subsys)
+	addr := d.AdvertisedAddress()
+	if path == "" || addr == "" {
+		return ""
+	}
+	if !strings.HasPrefix(addr, "<") {
+		addr = "<" + addr + ">"
+	}
+	body := addr + "\n" + daemon.CondorVersion() + "\n" + daemon.CondorPlatform() + "\n"
+	tmp := path + ".new"
+	if err := os.WriteFile(tmp, []byte(body), 0o644); err == nil {
+		if err := os.Rename(tmp, path); err == nil {
+			return path
+		}
+		_ = os.Remove(tmp)
+	}
+	// The directory may not be writable by the server: write the file
+	// prepared for it in place.
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		log.Warn("cannot write the address file; the incident, event and issuer commands will not reach the server", "path", path, "error", err)
+		return ""
+	}
+	return path
+}
+
+// removeAddressFile empties the address file, or removes it where the
+// server may.
+func removeAddressFile(path string) {
+	if path == "" {
+		return
+	}
+	if err := os.Remove(path); err != nil {
+		_ = os.Truncate(path, 0)
+	}
+}
+
+// probeLoop probes the schedd for the daemon ad until ctx ends.
+func (s *server) probeLoop(ctx context.Context) {
+	if s.rp.conn.c == nil {
+		return
+	}
+	probe := status.ScheddProbe(s.rp.conn.c, false)
+	t := time.NewTicker(healthInterval)
+	defer t.Stop()
+	for {
+		p := probe(ctx)
+		s.scheddProbe.Store(&p)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// augment adds the server's attributes to its daemon ad.
+func (s *server) augment(ad *classad.ClassAd) {
+	cfg := s.cfg.Load()
+	ad.InsertAttrString("IriVersion", version)
+	ad.InsertAttrString("IriBackend", string(cfg.Backend))
+	ad.InsertAttrString("IriTopology", string(cfg.Topology))
+	if cfg.PublicURL != "" {
+		ad.InsertAttrString("IriPublicURL", cfg.PublicURL)
+	}
+	if s.rp.httpLn != nil {
+		ad.InsertAttrString("IriListenAddress", s.rp.httpLn.Addr().String())
+	}
+	if cfg.Facility.ID != "" {
+		ad.InsertAttrString("IriFacilityID", cfg.Facility.ID)
+	}
+	if n := joinNonEmpty(" ", cfg.ScheddName, cfg.ScheddAddress); n != "" {
+		ad.InsertAttrString("IriSchedd", n)
+	}
+	ad.InsertAttr("IriRequests", s.requests.Load())
+	ad.InsertAttr("IriServerErrors", s.serverErrors.Load())
+	ad.InsertAttr("IriAuthRefused", s.authRefused.Load())
+	if p := s.scheddProbe.Load(); p != nil {
+		ad.InsertAttrBool("IriScheddReachable", p.Status == api.Up)
+		if p.Reason != "" {
+			ad.InsertAttrString("IriScheddError", p.Reason)
+		}
+	} else if s.rp.conn.err != nil {
+		ad.InsertAttrBool("IriScheddReachable", false)
+		ad.InsertAttrString("IriScheddError", s.rp.conn.err.Error())
+	}
+	if s.rp.conn.c != nil && s.rp.conn.c.Mirror() != nil {
+		h := s.rp.conn.c.Mirror().Health()
+		ad.InsertAttrBool("IriHTCondorDBDiscovered", h.Info != nil)
+		if !h.LastDialAttempt.IsZero() {
+			ad.InsertAttrBool("IriHTCondorDBReachable", h.LastDialError == "")
+		}
+		if e := joinNonEmpty("; ", h.LastError, h.LastDialError); e != "" {
+			ad.InsertAttrString("IriHTCondorDBError", e)
+		}
+	}
+	if p := *s.pending.Load(); len(p) > 0 {
+		ad.InsertAttrString("IriRestartNeeded", strings.Join(p, ","))
+	}
+}

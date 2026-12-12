@@ -209,6 +209,14 @@ type Config struct {
 	// needs it.
 	LogFile string
 
+	// CommandListen (IRI_COMMAND_LISTEN, default 127.0.0.1:0) is where the
+	// DaemonCore command socket binds when it is neither inherited from
+	// condor_master nor registered with a shared port server.
+	CommandListen string
+	// Advertise (IRI_ADVERTISE, default true) sends the server's daemon ad
+	// to the collectors in COLLECTOR_HOST.
+	Advertise bool
+
 	// CE holds the CE-mode knobs (IRI_CE_*).
 	CE CEConfig
 
@@ -459,6 +467,8 @@ func FromParams(p Params) (*Config, error) {
 	if !filepath.IsAbs(c.StateDir) {
 		r.errf("IRI_STATE_DIR", "%q is not an absolute path", c.StateDir)
 	}
+	c.CommandListen = r.str("IRI_COMMAND_LISTEN", "127.0.0.1:0")
+	c.Advertise = r.boolean("IRI_ADVERTISE", true)
 	c.LogFile = r.str("IRI_LOG", "")
 	if c.LogFile != "" && !filepath.IsAbs(c.LogFile) {
 		r.errf("IRI_LOG", "%q is not an absolute path", c.LogFile)

@@ -14,9 +14,12 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/htcondor/golang-htcondor/audit"
 	htcconfig "github.com/htcondor/golang-htcondor/config"
 
 	"github.com/bbockelm/htcondor-iri/internal/config"
+	"github.com/bbockelm/htcondor-iri/internal/daemoncmd"
+	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
 	"github.com/bbockelm/htcondor-iri/internal/privdrop"
 	"github.com/bbockelm/htcondor-iri/issuer"
 	"github.com/bbockelm/htcondor-iri/store/keystore"
@@ -50,10 +53,10 @@ func newIssuer(cfg *config.Config, keys issuer.Keys) (*issuer.Issuer, error) {
 
 // remoteIssuer sets up the REMOTE topology's SciTokens issuer: it opens
 // the keystore, generates a key for each configured algorithm that has
-// none, and returns the
+// none (calling generated, when set, for each), and returns the
 // issuer (the condor.Credentials for this topology) and a function that
 // closes the keystore.
-func remoteIssuer(ctx context.Context, cfg *config.Config, log *slog.Logger) (*issuer.Issuer, func(), error) {
+func remoteIssuer(ctx context.Context, cfg *config.Config, log *slog.Logger, generated func(keystore.Key)) (*issuer.Issuer, func(), error) {
 	ks, err := openKeystore(ctx, cfg)
 	if err != nil {
 		return nil, nil, err
@@ -76,6 +79,9 @@ func remoteIssuer(ctx context.Context, cfg *config.Config, log *slog.Logger) (*i
 	}
 	for _, k := range created {
 		log.Info("generated a SciTokens issuer key", "algorithm", k.Algorithm, "kid", k.ID)
+		if generated != nil {
+			generated(k)
+		}
 		if k.Algorithm == cfg.Issuer.Algorithm && len(had) > 0 {
 			log.Warn("the signing algorithm had no published key, so a new one signs at once: "+
 				"a schedd refuses its tokens until it refetches the issuer's keys (up to 10 minutes). "+
@@ -179,6 +185,7 @@ func runIssuer(args []string, stdout, stderr io.Writer) int {
 		}
 		for _, k := range created {
 			fmt.Fprintf(stdout, "# generated a %s key in %s\n", k.Algorithm, filepath.Join(cfg.StateDir, keystore.FileName))
+			report(stderr, cfg, keyEvent("init", k))
 		}
 		if len(created) == 0 {
 			fmt.Fprintf(stdout, "# the keystore in %s already holds keys for %s\n", filepath.Join(cfg.StateDir, keystore.FileName),
@@ -211,8 +218,11 @@ func runIssuer(args []string, stdout, stderr io.Writer) int {
 		for _, a := range algs {
 			k, err := ks.Rotate(ctx, a, lead, cfg.Issuer.KeyRetain())
 			if err != nil {
+				report(stderr, cfg, daemoncmd.Event{Type: iriaudit.IssuerKey, Outcome: audit.OutcomeFailure, Reason: "rotate_failed",
+					Details: map[string]any{"Action": "rotated", "Algorithm": a}})
 				return fail(err)
 			}
+			report(stderr, cfg, keyEvent("rotated", k))
 			fmt.Fprintf(stdout, "added %s key %s; it may sign from %s\n", k.Algorithm, k.ID, k.ActiveFrom.UTC().Format(time.RFC3339))
 		}
 	case "jwks":
@@ -231,6 +241,13 @@ func runIssuer(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, string(b))
 	}
 	return 0
+}
+
+// keyEvent reports a key the issuer command made.
+func keyEvent(action string, k keystore.Key) daemoncmd.Event {
+	return daemoncmd.Event{Type: iriaudit.IssuerKey, Subject: k.ID, Details: map[string]any{
+		"Action": action, "Algorithm": k.Algorithm, "SignsFrom": k.ActiveFrom.Unix(),
+	}}
 }
 
 func printKeys(w io.Writer, cfg *config.Config, keys []keystore.Key, wraps []string, now time.Time) {

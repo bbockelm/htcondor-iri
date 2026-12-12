@@ -1,0 +1,257 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/PelicanPlatform/classad/classad"
+	"github.com/htcondor/golang-htcondor/audit"
+
+	"github.com/bbockelm/htcondor-iri/internal/config"
+	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
+	"github.com/bbockelm/htcondor-iri/iri"
+)
+
+// TestMain runs the command itself when a test starts the test binary as
+// the server.
+func TestMain(m *testing.M) {
+	if os.Getenv("IRI_TEST_RUN_COMMAND") == "1" {
+		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	}
+	os.Exit(m.Run())
+}
+
+func TestDaemonCoreArgs(t *testing.T) {
+	for _, c := range []struct{ in, want []string }{
+		{[]string{"serve"}, []string{"serve"}},
+		{[]string{"-local-name", "IRI", "serve"}, []string{"serve", "-local-name", "IRI"}},
+		{[]string{"-f", "-local-name", "IRI", "serve", "-debug"}, []string{"serve", "-f", "-local-name", "IRI", "-debug"}},
+		{[]string{"-local-name"}, []string{"-local-name"}},
+		{[]string{"-f"}, []string{"-f"}},
+		{[]string{"version"}, []string{"version"}},
+	} {
+		if got := daemonCoreArgs(c.in); !slices.Equal(got, c.want) {
+			t.Errorf("daemonCoreArgs(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestLiveConfig(t *testing.T) {
+	base := params{"IRI_FACILITY_NAME": "Test", "IRI_FACILITY_SHORT_NAME": "test"}
+	started, err := config.FromParams(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := params{"IRI_FACILITY_NAME": "Renamed", "IRI_FACILITY_SHORT_NAME": "test",
+		"IRI_LISTEN": ":9443", "IRI_SERVICE_USER": "someone", "IRI_MAX_REQUEST_BYTES": "2048"}
+	cur, err := config.FromParams(changed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged, pending := liveConfig(started, cur)
+	if !slices.Equal(pending, []string{"IRI_LISTEN", "IRI_SERVICE_USER"}) {
+		t.Errorf("pending = %q", pending)
+	}
+	if merged.Listen != started.Listen || merged.ServiceUser != started.ServiceUser {
+		t.Errorf("restart-only settings applied live: listen %q user %q", merged.Listen, merged.ServiceUser)
+	}
+	if merged.Facility.Name != "Renamed" || merged.HTTP.MaxRequestBytes != 2048 {
+		t.Errorf("live settings not applied: %q %d", merged.Facility.Name, merged.HTTP.MaxRequestBytes)
+	}
+	if _, pending := liveConfig(started, started); len(pending) != 0 {
+		t.Errorf("unchanged configuration has pending settings %q", pending)
+	}
+	if len(restartOnly) != 19 {
+		t.Errorf("%d restart-only settings", len(restartOnly))
+	}
+}
+
+// TestServeStandalone runs the server as its own process outside
+// condor_master: it writes its address file, serves the API, applies a
+// reconfig (SIGHUP) to live settings and reports the others, records a
+// refused token in its audit journal, and stops on SIGTERM.
+func TestServeStandalone(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts the server")
+	}
+	dir := t.TempDir()
+	logDir := filepath.Join(dir, "log")
+	if err := os.Mkdir(logDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	conf := filepath.Join(dir, "condor_config")
+	body := func(name, listen string) string {
+		return "LOG = " + logDir + "\n" +
+			"USE_SHARED_PORT = false\n" +
+			"IRI_LOG = $(LOG)/IriLog\n" +
+			"IRI_LISTEN = " + listen + "\n" +
+			"IRI_STATUS_STORE = memory\n" +
+			"IRI_STATE_DIR = " + dir + "\n" +
+			"IRI_FACILITY_NAME = " + name + "\n" +
+			"IRI_FACILITY_SHORT_NAME = test\n"
+	}
+	if err := writeFile(conf, body("First", "127.0.0.1:0")); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "serve", "-config", conf)
+	cmd.Env = append(os.Environ(), "IRI_TEST_RUN_COMMAND=1", "CONDOR_CONFIG="+conf)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		<-exited
+	})
+
+	logFile := filepath.Join(logDir, "IriLog")
+	addrFile := filepath.Join(logDir, ".iri_address")
+	var addr string
+	waitFor(t, exited, &stderr, "the address file and the HTTP listener", func() bool {
+		if b, err := os.ReadFile(addrFile); err != nil || !strings.HasPrefix(string(b), "<") {
+			return false
+		}
+		addr = listenAddress(logFile)
+		return addr != ""
+	})
+
+	if got := facilityName(t, addr); got != "First" {
+		t.Fatalf("facility name = %q", got)
+	}
+	resp, err := http.Get("http://" + addr + "/api/v2/account/whoami")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get(iri.RequestIDHeader) == "" {
+		t.Fatalf("whoami without a token: %d, request id %q", resp.StatusCode, resp.Header.Get(iri.RequestIDHeader))
+	}
+
+	// Reconfig: the facility name applies at once, IRI_LISTEN at restart.
+	if err := writeFile(conf, body("Second", "127.0.0.1:1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, exited, &stderr, "the reconfig", func() bool { return facilityName(t, addr) == "Second" })
+	if b, _ := os.ReadFile(logFile); !strings.Contains(string(b), "IRI_LISTEN") || !strings.Contains(string(b), "takes effect when the server restarts") {
+		t.Errorf("the log does not report IRI_LISTEN as needing a restart:\n%s", b)
+	}
+
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-exited:
+		exited <- err
+		if err != nil {
+			t.Fatalf("server exit: %v\n%s", err, stderr.String())
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the server did not stop on SIGTERM")
+	}
+	if b, err := os.ReadFile(addrFile); err == nil && len(b) > 0 {
+		t.Errorf("address file left behind: %q", b)
+	}
+
+	journal := filepath.Join(logDir, "IriAuditLog")
+	if rep := audit.Verify(journal); !rep.OK() || rep.Records == 0 {
+		t.Errorf("audit journal: %d records, breaks %v", rep.Records, rep.Breaks)
+	}
+	refusals := 0
+	for _, ad := range journalAds(t, journal) {
+		if typ, _ := ad.EvaluateAttrString(audit.AttrType); typ == iriaudit.AuthRefused {
+			refusals++
+		}
+	}
+	if refusals != 1 {
+		t.Errorf("%d %s records, want 1", refusals, iriaudit.AuthRefused)
+	}
+}
+
+// waitFor polls cond until it holds, the server exits or a deadline
+// passes.
+func waitFor(t *testing.T, exited chan error, stderr *bytes.Buffer, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for !cond() {
+		select {
+		case err := <-exited:
+			exited <- err
+			t.Fatalf("server exited waiting for %s: %v\n%s", what, err, stderr.String())
+		case <-tick.C:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s\n%s", what, stderr.String())
+		}
+	}
+}
+
+var listeningRE = regexp.MustCompile(`listening.*address=(\S+)`)
+
+// listenAddress is the HTTP address the log says the server listens on.
+func listenAddress(logFile string) string {
+	b, err := os.ReadFile(logFile)
+	if err != nil {
+		return ""
+	}
+	if m := listeningRE.FindSubmatch(b); m != nil {
+		return strings.Trim(string(m[1]), `"`)
+	}
+	return ""
+}
+
+func facilityName(t *testing.T, addr string) string {
+	t.Helper()
+	resp, err := http.Get("http://" + addr + "/api/v2/facility")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var f struct {
+		Name string `json:"name"`
+	}
+	b, _ := io.ReadAll(resp.Body)
+	if err := json.Unmarshal(b, &f); err != nil {
+		t.Fatalf("facility: %d %s", resp.StatusCode, b)
+	}
+	return f.Name
+}
+
+func journalAds(t *testing.T, path string) []*classad.ClassAd {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	var ads []*classad.ClassAd
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1<<20), 1<<20)
+	for sc.Scan() {
+		ad, err := audit.ParseLine(sc.Bytes())
+		if err != nil {
+			t.Fatalf("journal line: %v", err)
+		}
+		ads = append(ads, ad)
+	}
+	return ads
+}

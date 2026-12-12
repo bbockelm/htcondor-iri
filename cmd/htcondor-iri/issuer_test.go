@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/bbockelm/htcondor-iri/internal/config"
+	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
 )
 
 // remoteConfig writes a REMOTE-topology configuration with its own
@@ -44,6 +45,7 @@ const wantMapfileLine = `SCITOKENS ^https://iri\.example\.org:8443/issuer,([A-Za
 
 func TestIssuerCLI(t *testing.T) {
 	conf := remoteConfig(t, "")
+	reported := reports(t)
 	issuer := func(args ...string) (int, string, string) {
 		return runCmd(append(append([]string{"issuer"}, args...), "-config", conf)...)
 	}
@@ -75,6 +77,16 @@ func TestIssuerCLI(t *testing.T) {
 
 	if code, out, errs = issuer("rotate"); code != 0 || !strings.Contains(out, "added RS256 key") || !strings.Contains(out, "added ML-DSA-44 key") {
 		t.Fatalf("rotate: %d %s %s", code, out, errs)
+	}
+	var actions []string
+	for _, e := range *reported {
+		if e.Type != iriaudit.IssuerKey || e.Subject == "" {
+			t.Errorf("reported %+v", e)
+		}
+		actions = append(actions, e.Details["Action"].(string)+" "+e.Details["Algorithm"].(string))
+	}
+	if strings.Join(actions, ", ") != "init RS256, init ML-DSA-44, rotated RS256, rotated ML-DSA-44" {
+		t.Errorf("reported %q", actions)
 	}
 	code, out, _ = issuer("list")
 	if code != 0 || !strings.Contains(out, "pending") || !strings.Contains(out, "retiring (signing)") {
@@ -173,7 +185,7 @@ func TestRemoteIssuerSetup(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	iss, closeIssuer, err := remoteIssuer(context.Background(), cfg, log)
+	iss, closeIssuer, err := remoteIssuer(context.Background(), cfg, log, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -15,10 +15,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/htcondor/golang-htcondor/audit"
 
 	"github.com/bbockelm/htcondor-iri/api"
 	"github.com/bbockelm/htcondor-iri/condor"
 	"github.com/bbockelm/htcondor-iri/internal/config"
+	"github.com/bbockelm/htcondor-iri/internal/daemoncmd"
+	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
 	"github.com/bbockelm/htcondor-iri/store"
 )
 
@@ -34,8 +37,9 @@ const cliTimeout = 30 * time.Second
 type cliEnv struct {
 	cfg   *config.Config
 	store *store.Store
-	now   time.Time
-	out   io.Writer
+	now    time.Time
+	out    io.Writer
+	errOut io.Writer
 }
 
 // openStore is replaced in tests.
@@ -61,7 +65,7 @@ var openStore = func(cfg *config.Config) (*store.Store, error) {
 	return incidentStore(conn)
 }
 
-func cliSetup(file string, stdout io.Writer) (*cliEnv, error) {
+func cliSetup(file string, stdout, stderr io.Writer) (*cliEnv, error) {
 	quietLibraries()
 	cfg, err := loadConfig(file)
 	if err != nil {
@@ -71,7 +75,7 @@ func cliSetup(file string, stdout io.Writer) (*cliEnv, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &cliEnv{cfg: cfg, store: st, now: time.Now().UTC().Truncate(time.Second), out: stdout}, nil
+	return &cliEnv{cfg: cfg, store: st, now: time.Now().UTC().Truncate(time.Second), out: stdout, errOut: stderr}, nil
 }
 
 // quietLibraries keeps the HTCondor client libraries' per-connection
@@ -211,7 +215,7 @@ func incidentOpen(args []string, stdout, stderr io.Writer) error {
 		fs.Usage()
 		return errUsage
 	}
-	e, err := cliSetup(*file, stdout)
+	e, err := cliSetup(*file, stdout, stderr)
 	if err != nil {
 		return err
 	}
@@ -251,19 +255,29 @@ func incidentOpen(args []string, stdout, stderr io.Writer) error {
 			in.ResourceIDs = append(in.ResourceIDs, id)
 		}
 	}
-	return e.write(in, statusEvents(in, in.Start, "Incident opened: "+string(in.Status)))
+	return e.write("open", in, statusEvents(in, in.Start, "Incident opened: "+string(in.Status)))
 }
 
-// write stores the incident, then its events.
-func (e *cliEnv) write(in store.Incident, evs []store.Event) error {
+// write stores the incident, then its events, and reports the change
+// (action open, update or resolve) to the running server.
+func (e *cliEnv) write(action string, in store.Incident, evs []store.Event) error {
 	ctx, cancel := context.WithTimeout(context.Background(), cliTimeout)
 	defer cancel()
+	ev := daemoncmd.Event{Type: iriaudit.Incident, Subject: in.ID, Details: map[string]any{
+		"Action": action, "Status": string(in.Status), "Resolution": string(in.Resolution),
+		"Resources": strings.Join(in.ResourceIDs, ","), "Events": int64(len(evs)),
+	}}
 	if err := e.store.PutIncident(ctx, in); err != nil {
+		ev.Outcome, ev.Reason = audit.OutcomeFailure, "store_failed"
+		report(e.errOut, e.cfg, ev)
 		return err
 	}
 	if err := e.store.PutEvents(ctx, evs...); err != nil {
+		ev.Outcome, ev.Reason = audit.OutcomeFailure, "events_not_stored"
+		report(e.errOut, e.cfg, ev)
 		return fmt.Errorf("incident %s stored, but its events were not: %w", in.ID, err)
 	}
+	report(e.errOut, e.cfg, ev)
 	fmt.Fprintln(e.out, in.ID)
 	return nil
 }
@@ -295,7 +309,7 @@ func incidentUpdate(args []string, stdout, stderr io.Writer) error {
 		fs.PrintDefaults()
 		return errUsage
 	}
-	e, err := cliSetup(*file, stdout)
+	e, err := cliSetup(*file, stdout, stderr)
 	if err != nil {
 		return err
 	}
@@ -365,7 +379,7 @@ func incidentUpdate(args []string, stdout, stderr io.Writer) error {
 		}
 		evs = statusEvents(in, at, "Status changed to "+string(in.Status))
 	}
-	return e.write(in, evs)
+	return e.write("update", in, evs)
 }
 
 func incidentResolve(args []string, stdout, stderr io.Writer) error {
@@ -383,7 +397,7 @@ func incidentResolve(args []string, stdout, stderr io.Writer) error {
 		fs.PrintDefaults()
 		return errUsage
 	}
-	e, err := cliSetup(*file, stdout)
+	e, err := cliSetup(*file, stdout, stderr)
 	if err != nil {
 		return err
 	}
@@ -406,7 +420,7 @@ func incidentResolve(args []string, stdout, stderr io.Writer) error {
 	}
 	in.End = &t
 	in.LastModified = e.now
-	return e.write(in, statusEvents(in, t, "Incident resolved ("+string(in.Resolution)+"): "+string(in.Status)))
+	return e.write("resolve", in, statusEvents(in, t, "Incident resolved ("+string(in.Resolution)+"): "+string(in.Status)))
 }
 
 func incidentList(args []string, stdout, stderr io.Writer) error {
@@ -418,7 +432,7 @@ func incidentList(args []string, stdout, stderr io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	e, err := cliSetup(*file, stdout)
+	e, err := cliSetup(*file, stdout, stderr)
 	if err != nil {
 		return err
 	}
