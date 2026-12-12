@@ -57,6 +57,8 @@ htcondor-iri web sessions revoke -user alice
 
 It needs `ADMINISTRATOR` authorization on the server's command port, and is recorded in the audit journal as `app.iri.web.sessions.revoke`.
 
+A revoke or a logout reaches the server process that receives it, and the session file. Other processes sharing the file (several servers behind one name) keep the sessions they hold in memory until they restart; revoke on each of them.
+
 ## Activity
 
 The activity pages read the jobs and their history from [htcondordb](htcondordb.md), as the server's own account, and show only those whose `Owner` is the logged-in user. History holds the jobs that left the queue within `IRI_WEB_ACTIVITY_WINDOW`. One read takes at most 5000 jobs and tasks from the queue and 5000 from history, the newest; when more match, the page says so. Without htcondordb the pages say activity is unavailable.
@@ -65,7 +67,7 @@ The admin views show a failed task's result and leave out the results of other t
 
 ## Live updates
 
-The activity, job and admin pages follow changes through a stream fed by htcondordb's watch of the `jobs` and `history` tables: one watch for the server, whatever the number of browsers, on htcondordb's background lane. A browser keeps at most 4 streams per account; the pages also read everything again every 3 minutes, and when a hidden tab is shown again. Without htcondordb the pages read again on those occasions only.
+The activity, job and admin pages follow changes through a stream fed by htcondordb's watch of the `jobs` and `history` tables: one watch per table for the server, whatever the number of browsers. The two watches are long-lived streams, not calls: they take no slot of the htcondordb rate limits' lanes. A browser keeps at most 4 streams per account; the pages also read everything again every 3 minutes, and when a hidden tab is shown again. Without htcondordb the pages read again on those occasions only.
 
 ## Building the pages
 

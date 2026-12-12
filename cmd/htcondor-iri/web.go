@@ -122,10 +122,18 @@ type webKey struct {
 	Facility  string
 	Resources []config.ResourceSummary
 	Docs      any
+	// What /web/api/info reports beside the resources.
+	Limits    webui.Limits
+	MultiNode string
+	Backend   config.Backend
 }
 
 func webKeyOf(cfg *config.Config) webKey {
-	return webKey{Web: cfg.Web, PublicURL: cfg.PublicURL, Facility: cfg.Facility.Name, Resources: cfg.Resources(), Docs: webui.DocsValues(cfg)}
+	return webKey{
+		Web: cfg.Web, PublicURL: cfg.PublicURL, Facility: cfg.Facility.Name, Resources: cfg.Resources(), Docs: webui.DocsValues(cfg),
+		Limits:    webui.Limits{Upload: cfg.Tasks.UploadLimit, Download: cfg.Tasks.DownloadLimit, View: cfg.Tasks.ViewLimit},
+		MultiNode: cfg.CE.MultiNode, Backend: cfg.Backend,
+	}
 }
 
 // checkLoginEndpoints reads the login provider's discovery document once

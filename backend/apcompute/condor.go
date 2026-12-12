@@ -191,16 +191,13 @@ type WatchEvent struct {
 }
 
 // Watch streams the changes to table from now on, until ctx ends or the
-// returned stop is called; the channel closes when the stream ends. It
-// holds one call of the mirror's background lane for as long as it runs.
+// returned stop is called; the channel closes when the stream ends. A
+// watch is one long-lived stream, not a call: it takes no slot of the
+// mirror gate, whose lanes bound the calls in progress. The web
+// interface keeps two (jobs and history) for the whole server.
 func (m *locatorMirror) Watch(ctx context.Context, table string) (<-chan WatchEvent, func(), error) {
-	done, err := m.gate.Enter(ratelimit.Background(ctx))
-	if err != nil {
-		return nil, nil, err
-	}
 	dbc, release, _, err := m.loc.Client(ctx)
 	if err != nil {
-		done()
 		return nil, nil, err
 	}
 	wctx, cancel := context.WithCancel(ctx)
@@ -208,14 +205,12 @@ func (m *locatorMirror) Watch(ctx context.Context, table string) (<-chan WatchEv
 	if err != nil {
 		cancel()
 		release()
-		done()
 		return nil, nil, err
 	}
 	in, stop, err := dbc.WatchTable(wctx, table, head)
 	if err != nil {
 		cancel()
 		release()
-		done()
 		return nil, nil, err
 	}
 	out := make(chan WatchEvent, 64)
@@ -235,7 +230,6 @@ func (m *locatorMirror) Watch(ctx context.Context, table string) (<-chan WatchEv
 			cancel()
 			stop()
 			release()
-			done()
 		})
 	}, nil
 }
