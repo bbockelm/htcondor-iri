@@ -434,3 +434,65 @@ func TestOverrideReplacesStatus(t *testing.T) {
 		t.Errorf("after clearing: %v", got)
 	}
 }
+
+// tableDown is a store one of whose tables cannot be read.
+type tableDown struct {
+	*store.Memory
+	mu    sync.Mutex
+	table string
+}
+
+func (d *tableDown) set(table string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.table = table
+}
+
+func (d *tableDown) Query(ctx context.Context, table, constraint string, limit int) ([]string, error) {
+	d.mu.Lock()
+	down := table == d.table
+	d.mu.Unlock()
+	if down {
+		return nil, errors.New("this table cannot be read")
+	}
+	return d.Memory.Query(ctx, table, constraint, limit)
+}
+
+// TestOverridesUnreadable: when the service table cannot be read,
+// incidents and events are still served, and the last overrides read
+// stay; after Invalidate, a failed read keeps the last records.
+func TestOverridesUnreadable(t *testing.T) {
+	ctx := context.Background()
+	db := &tableDown{Memory: store.NewMemory()}
+	st := store.New(db)
+	clk := &clock{t: t0}
+	svc, err := New(Options{Store: st, Resources: []Resource{{ID: dtn, Kind: Other}}, Now: clk.now,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutIncident(ctx, store.Incident{ID: "inc", Name: "x", Status: api.Down, Type: api.Unplanned,
+		Resolution: api.ResolutionUnresolved, Start: t0.Add(-time.Hour), ResourceIDs: []string{dtn}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutOverride(ctx, store.Override{ResourceID: dtn, Status: api.Degraded, Since: t0}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := svc.ResourceStatus(ctx, []string{dtn}); got[dtn] != api.Degraded {
+		t.Fatalf("override: %v", got)
+	}
+	db.set(store.ServiceTable)
+	clk.add(time.Minute)
+	if list, err := svc.Incidents(ctx, api.GetIncidentsParams{}); err != nil || len(list) != 1 {
+		t.Errorf("incidents with the service table unreadable: %v %v", list, err)
+	}
+	if got, _ := svc.ResourceStatus(ctx, []string{dtn}); got[dtn] != api.Degraded {
+		t.Errorf("the last override read is gone: %v", got)
+	}
+	// The incidents table down after an Invalidate: the last records.
+	db.set(store.IncidentsTable)
+	svc.Invalidate()
+	if list, err := svc.Incidents(ctx, api.GetIncidentsParams{}); err != nil || len(list) != 1 {
+		t.Errorf("incidents after Invalidate with the table down: %v %v", list, err)
+	}
+}

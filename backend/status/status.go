@@ -107,6 +107,8 @@ type Service struct {
 	incidents []store.Incident
 	events    []store.Event
 	overrides map[string]api.Status
+	have      bool // records were read once
+	stale     bool // Invalidate: read again
 }
 
 var _ iri.Status = (*Service)(nil)
@@ -202,12 +204,14 @@ func (s *Service) records(ctx context.Context) ([]store.Incident, []store.Event,
 	return ins, evs, err
 }
 
-// allRecords is records with the resource status overrides.
+// allRecords is records with the resource status overrides. The
+// overrides are read apart: when they cannot be read, the last ones read
+// stay, and incidents and events are still answered.
 func (s *Service) allRecords(ctx context.Context) ([]store.Incident, []store.Event, map[string]api.Status, error) {
 	s.recMu.Lock()
 	defer s.recMu.Unlock()
 	now := s.o.Now()
-	if !s.recAt.IsZero() && now.Sub(s.recAt) < s.o.RecordsTTL {
+	if s.have && !s.stale && now.Sub(s.recAt) < s.o.RecordsTTL {
 		return s.incidents, s.events, s.overrides, nil
 	}
 	ins, err := s.o.Store.Incidents(ctx)
@@ -215,31 +219,33 @@ func (s *Service) allRecords(ctx context.Context) ([]store.Incident, []store.Eve
 	if err == nil {
 		evs, err = s.o.Store.Events(ctx)
 	}
-	var st store.ServiceState
-	if err == nil {
-		st, err = s.o.Store.ServiceState(ctx)
-	}
 	if err != nil {
-		if !s.recAt.IsZero() {
+		if s.have {
 			s.o.Logger.Warn("incidents and events unavailable; serving the last ones read", "error", err, "age", now.Sub(s.recAt))
 			return s.incidents, s.events, s.overrides, nil
 		}
 		return nil, nil, nil, err
 	}
-	ovr := map[string]api.Status{}
-	for _, o := range st.Overrides {
-		ovr[o.ResourceID] = o.Status
+	ovr := s.overrides
+	if st, err := s.o.Store.ServiceState(ctx); err != nil {
+		s.o.Logger.Warn("resource status overrides unavailable; keeping the last ones read", "error", err)
+	} else {
+		ovr = map[string]api.Status{}
+		for _, o := range st.Overrides {
+			ovr[o.ResourceID] = o.Status
+		}
 	}
-	s.incidents, s.events, s.overrides, s.recAt = ins, evs, ovr, now
+	s.incidents, s.events, s.overrides, s.recAt, s.have, s.stale = ins, evs, ovr, now, true, false
 	return ins, evs, ovr, nil
 }
 
 // Invalidate makes the next read go to the store: a change this process
-// made shows at once.
+// made shows at once. If that read fails, the records read before are
+// still answered.
 func (s *Service) Invalidate() {
 	s.recMu.Lock()
 	defer s.recMu.Unlock()
-	s.recAt = time.Time{}
+	s.stale = true
 }
 
 // ResourceStatus implements iri.Status.
