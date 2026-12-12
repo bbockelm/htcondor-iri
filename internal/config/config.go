@@ -106,9 +106,9 @@ type Filesystem struct {
 type AuthProvider struct {
 	Name       string
 	Type       AuthType // IRI_AUTH_<name>_TYPE
-	Audience   string   // IRI_AUTH_<name>_AUDIENCE (amsc_keycard: required)
+	Audience   string   // IRI_AUTH_<name>_AUDIENCE (required)
 	ProjectMap string   // IRI_AUTH_<name>_PROJECT_MAP (amsc_keycard: required)
-	Issuer     string   // IRI_AUTH_<name>_ISSUER (oidc: required)
+	Issuer     string   // IRI_AUTH_<name>_ISSUER (required)
 	Mapfile    string   // IRI_AUTH_<name>_MAPFILE (oidc: required)
 }
 
@@ -303,15 +303,17 @@ func FromParams(p Params) (*Config, error) {
 		ap.ProjectMap = r.str(ap.Knob("PROJECT_MAP"), "")
 		ap.Issuer = r.str(ap.Knob("ISSUER"), "")
 		ap.Mapfile = r.str(ap.Knob("MAPFILE"), "")
-		switch ap.Type {
-		case AuthAmscKeycard:
-			r.required(ap.Knob("AUDIENCE"), ap.Audience)
-			r.required(ap.Knob("PROJECT_MAP"), ap.ProjectMap)
-		case AuthOIDC:
+		if ap.Type == AuthAmscKeycard || ap.Type == AuthOIDC {
 			r.required(ap.Knob("ISSUER"), ap.Issuer)
 			if ap.Issuer != "" {
 				r.httpURL(ap.Knob("ISSUER"), ap.Issuer)
 			}
+			r.required(ap.Knob("AUDIENCE"), ap.Audience)
+		}
+		switch ap.Type {
+		case AuthAmscKeycard:
+			r.required(ap.Knob("PROJECT_MAP"), ap.ProjectMap)
+		case AuthOIDC:
 			r.required(ap.Knob("MAPFILE"), ap.Mapfile)
 		case "":
 			r.errf(ap.Knob("TYPE"), "is required (amsc_keycard or oidc)")

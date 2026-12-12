@@ -153,6 +153,8 @@ func TestValidation(t *testing.T) {
 		{"amsc no map", with(minimal(), "IRI_AUTH_PROVIDERS", "x", "IRI_AUTH_x_TYPE", "amsc_keycard", "IRI_AUTH_x_AUDIENCE", "a"), "IRI_AUTH_x_PROJECT_MAP"},
 		{"oidc no issuer", with(minimal(), "IRI_AUTH_PROVIDERS", "x", "IRI_AUTH_x_TYPE", "oidc", "IRI_AUTH_x_MAPFILE", "/m"), "IRI_AUTH_x_ISSUER"},
 		{"oidc bad issuer", with(minimal(), "IRI_AUTH_PROVIDERS", "x", "IRI_AUTH_x_TYPE", "oidc", "IRI_AUTH_x_ISSUER", "cilogon", "IRI_AUTH_x_MAPFILE", "/m"), "IRI_AUTH_x_ISSUER"},
+		{"amsc no issuer", with(minimal(), "IRI_AUTH_PROVIDERS", "x", "IRI_AUTH_x_TYPE", "amsc_keycard", "IRI_AUTH_x_AUDIENCE", "a", "IRI_AUTH_x_PROJECT_MAP", "/m"), "IRI_AUTH_x_ISSUER"},
+		{"oidc no audience", with(minimal(), "IRI_AUTH_PROVIDERS", "x", "IRI_AUTH_x_TYPE", "oidc", "IRI_AUTH_x_ISSUER", "https://i", "IRI_AUTH_x_MAPFILE", "/m"), "IRI_AUTH_x_AUDIENCE"},
 		{"oidc no mapfile", with(minimal(), "IRI_AUTH_PROVIDERS", "x", "IRI_AUTH_x_TYPE", "oidc", "IRI_AUTH_x_ISSUER", "https://i"), "IRI_AUTH_x_MAPFILE"},
 		{"bad account", with(minimal(), "IRI_ACCOUNT_SOURCE", "ldap"), "IRI_ACCOUNT_SOURCE"},
 		{"bad window", with(minimal(), "IRI_IDEMPOTENCY_HISTORY_WINDOW", "1d"), "IRI_IDEMPOTENCY_HISTORY_WINDOW"},
@@ -190,7 +192,7 @@ func TestValidConfigurations(t *testing.T) {
 		"IRI_COMPUTE_RESOURCES", "cpu, gpu", "IRI_COMPUTE_cpu_QUEUE", "batch", "IRI_COMPUTE_GPU_QUEUE", "gpu",
 		"IRI_FILESYSTEMS", "scratch", "IRI_FILESYSTEM_scratch_ROOT", "/scratch/",
 		"IRI_PUBLIC_URL", "https://gw.example.org/rig/external/site/",
-		"IRI_AUTH_PROVIDERS", "ci", "IRI_AUTH_ci_TYPE", "OIDC", "IRI_AUTH_ci_ISSUER", "https://cilogon.org", "IRI_AUTH_ci_MAPFILE", "/m",
+		"IRI_AUTH_PROVIDERS", "ci", "IRI_AUTH_ci_TYPE", "OIDC", "IRI_AUTH_ci_ISSUER", "https://cilogon.org", "IRI_AUTH_ci_AUDIENCE", "https://iri.example.org", "IRI_AUTH_ci_MAPFILE", "/m",
 		"IRI_ACCOUNT_SOURCE", "Slurm",
 	)
 	c, err := FromParams(ce)

@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bbockelm/htcondor-iri/auth"
 	"github.com/bbockelm/htcondor-iri/backend/memstatus"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/iri"
@@ -111,13 +112,18 @@ func serve(ctx context.Context, cfg *config.Config, h http.Handler, log *slog.Lo
 	return nil
 }
 
-// buildAuthenticators turns IRI_AUTH_PROVIDERS into authenticators. No
-// provider type is built into this binary yet, so a configured provider is
-// reported and skipped: every secured operation then answers 401.
+// buildAuthenticators turns IRI_AUTH_PROVIDERS into one chained
+// authenticator. With no provider configured every secured operation
+// answers 401.
 func buildAuthenticators(cfg *config.Config, log *slog.Logger) ([]principal.Authenticator, error) {
-	var out []principal.Authenticator
-	for _, p := range cfg.AuthProviders {
-		log.Warn("authentication provider not built into this binary; its tokens are refused", "provider", p.Name, "type", p.Type)
+	chain, err := auth.FromConfig(cfg.Param, auth.WithLogger(log))
+	if errors.Is(err, auth.ErrNoProviders) {
+		log.Warn("no authentication provider configured; secured operations answer 401")
+		return nil, nil
 	}
-	return out, nil
+	if err != nil {
+		return nil, err
+	}
+	log.Info("authentication providers", "providers", chain.Providers())
+	return []principal.Authenticator{chain}, nil
 }
