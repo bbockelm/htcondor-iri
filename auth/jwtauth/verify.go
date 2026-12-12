@@ -15,9 +15,8 @@ import (
 )
 
 // AsymmetricAlgorithms are the only algorithms a Verifier can be configured
-// to accept. "none" and the HMAC family are never accepted: an HMAC key
-// would have to be shared with the issuer, and accepting HS256 against a
-// published RSA key lets anyone holding the public key forge tokens.
+// to accept. "none" and the HMAC family are never accepted, so a token
+// must be signed with a key whose public half the issuer publishes.
 var AsymmetricAlgorithms = []string{
 	"RS256", "RS384", "RS512",
 	"PS256", "PS384", "PS512",

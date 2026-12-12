@@ -435,24 +435,24 @@ func TestIssuerIgnoresRequestOrigin(t *testing.T) {
 	}))
 	get := func(path string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, path, nil) // from 192.0.2.1, trusted
-		req.Host = "evil.example.net"
-		req.Header.Set("X-Forwarded-Host", "evil.example.net")
+		req.Host = "elsewhere.example.net"
+		req.Header.Set("X-Forwarded-Host", "elsewhere.example.net")
 		req.Header.Set("X-Forwarded-Proto", "http")
-		req.Header.Set("X-Forwarded-Prefix", "/evil")
+		req.Header.Set("X-Forwarded-Prefix", "/elsewhere")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		return rec
 	}
 
 	// The API honors the trusted proxy's headers...
-	if rec := get("/api/v2/facility"); rec.Code != 200 || !strings.Contains(rec.Body.String(), "http://evil.example.net/evil/api/v2/") {
+	if rec := get("/api/v2/facility"); rec.Code != 200 || !strings.Contains(rec.Body.String(), "http://elsewhere.example.net/elsewhere/api/v2/") {
 		t.Fatalf("facility from a trusted proxy: %d %s", rec.Code, rec.Body)
 	}
 	// ...the issuer does not.
 	paths := iss.Paths()
 	for _, p := range paths {
 		rec := get(p)
-		if rec.Code != 200 || strings.Contains(rec.Body.String(), "evil") {
+		if rec.Code != 200 || strings.Contains(rec.Body.String(), "elsewhere") {
 			t.Errorf("%s: %d %s", p, rec.Code, rec.Body)
 		}
 		if strings.Contains(p, "jwks") {
@@ -491,7 +491,7 @@ func TestIssuerIgnoresRequestOrigin(t *testing.T) {
 	}
 	aud := fmt.Sprint(claims.Aud)
 	if claims.Iss != "https://iri.example.org/issuer" || (aud != "ap.example.org" && aud != "[ap.example.org]") ||
-		strings.Contains(string(payload), "evil") {
+		strings.Contains(string(payload), "elsewhere") {
 		t.Errorf("token iss %q aud %v", claims.Iss, claims.Aud)
 	}
 }

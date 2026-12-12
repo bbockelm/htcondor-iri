@@ -15,7 +15,8 @@ forwarded. The listening port is written to --port-file once the socket is
 bound, so callers wait on that file rather than sleeping.
 
 Responses that carry absolute links to the target are passed through
-unchanged, so a client that follows them bypasses the proxy.
+unchanged; a client that follows them talks to the target directly, not
+through the proxy.
 """
 import argparse
 import http.client

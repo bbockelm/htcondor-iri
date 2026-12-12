@@ -12,12 +12,12 @@ import (
 	"testing"
 )
 
-// spoofed are forwarding headers a client sends to make the server name a
-// host, scheme and path of its choosing.
+// spoofed are forwarding headers, sent by a client, that name another
+// host, scheme and path.
 var spoofed = []string{
-	"X-Forwarded-Host", "evil.example.net",
+	"X-Forwarded-Host", "elsewhere.example.net",
 	"X-Forwarded-Proto", "https",
-	"X-Forwarded-Prefix", "/evil",
+	"X-Forwarded-Prefix", "/elsewhere",
 }
 
 // forwardedCases are requests whose answers carry URLs: catalog links, a
@@ -97,18 +97,18 @@ func urlsIn(t *testing.T, body []byte) []string {
 }
 
 // checkOrigin sends every forwardedCases request and checks that every URL
-// in every answer starts with want+"/", that none mentions "evil", and
+// in every answer starts with want+"/", that none mentions "elsewhere", and
 // whether the answer says it varies on the forwarding headers.
 func checkOrigin(t *testing.T, h http.Handler, remote, host string, tlsConn bool, want string, vary bool, hdr ...string) {
 	t.Helper()
 	urls := 0
 	for _, c := range forwardedCases {
 		rec := forwardedDo(t, h, c.method, c.path, c.token, c.body, remote, host, tlsConn, hdr...)
-		if strings.Contains(rec.Body.String(), "evil") {
+		if strings.Contains(rec.Body.String(), "elsewhere") {
 			t.Errorf("%s %s from %s: the answer names the spoofed origin: %s", c.method, c.path, remote, rec.Body)
 		}
 		for k, vs := range rec.Header() {
-			if slices.ContainsFunc(vs, func(v string) bool { return strings.Contains(v, "evil") }) {
+			if slices.ContainsFunc(vs, func(v string) bool { return strings.Contains(v, "elsewhere") }) {
 				t.Errorf("%s %s from %s: header %s names the spoofed origin: %v", c.method, c.path, remote, k, vs)
 			}
 		}
@@ -170,10 +170,10 @@ func TestForwardedHeadersFromTrustedProxy(t *testing.T) {
 	// A proxy that appends to what the client sent: its own value, the
 	// last, wins.
 	appended := []string{
-		"X-Forwarded-Host", "evil.example.net, gw.example.org",
+		"X-Forwarded-Host", "elsewhere.example.net, gw.example.org",
 		"X-Forwarded-Proto", "http",
 		"X-Forwarded-Proto", "https",
-		"X-Forwarded-Prefix", "/evil,/rig/external/site",
+		"X-Forwarded-Prefix", "/elsewhere,/rig/external/site",
 	}
 	checkOrigin(t, h, "10.1.2.3:5555", "backend.internal:8443", false, want, true, appended...)
 

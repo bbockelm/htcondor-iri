@@ -363,7 +363,7 @@ func TestOverlay(t *testing.T) {
 	// The configured public URL wins over request headers, and both paths
 	// serve the same document.
 	pub := newEnv(t, func(d *Deps) { d.PublicURL = "https://pub.example.org/" })
-	r1 := pub.do("GET", "/openapi.json", "", nil, "X-Forwarded-Host", "evil.example.org")
+	r1 := pub.do("GET", "/openapi.json", "", nil, "X-Forwarded-Host", "elsewhere.example.org")
 	r2 := pub.get("/api/v2/openapi.json", "")
 	if !bytes.Equal(r1.body, r2.body) {
 		t.Error("the two OpenAPI paths differ")

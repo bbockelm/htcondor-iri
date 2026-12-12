@@ -114,7 +114,7 @@ func TestSwapDuringOperation(t *testing.T) {
 						})
 						res, err := f.runLimits(args, Limits{}, []byte("UPLOADED"))
 						f.assertOutsideUnchanged(before)
-						if err == nil && leaks(t, res) {
+						if err == nil && carriesOutside(t, res) {
 							t.Errorf("result carries data from outside: %s", mustJSON(t, res))
 						}
 						if !swapped {
@@ -201,7 +201,7 @@ func TestFlipDuringOperations(t *testing.T) {
 			continue
 		}
 		ok[name]++
-		if leaks(t, res) {
+		if carriesOutside(t, res) {
 			t.Fatalf("%s returned data from outside: %s", name, mustJSON(t, res))
 		}
 	}

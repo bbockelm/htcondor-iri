@@ -267,18 +267,19 @@ echo "PLAIN_STARTED=$(grep -c 'Job executing' /home/alice/ft/c-plain/job.log)"
 # The router's SYSTEM_PERIODIC_HOLD as shipped, evaluated as a ClassAd expression.
 expr=$(condor_ce_config_val SYSTEM_PERIODIC_HOLD)
 echo "SPH_PARSES=$(classad_eval "$expr" >/dev/null 2>&1 && echo yes || echo no)"
-# Age the plain job past HOLD_CLAUSE_2's 1800 s and see what holds it.
+# Age the plain job past HOLD_CLAUSE_2's 1800 s and record whether it is held,
+# with the shipped expression and with its first term in parentheses.
 condor_ce_qedit $no EnteredCurrentStatus $(( $(date +%s) - 2000 )) >/dev/null
 held() { [ "$(condor_ce_q $no -af JobStatus)" = 5 ]; }
 # PERIODIC_EXPR_INTERVAL is 5 s; three passes.
 wait_for 20 held && echo "SHIPPED_HOLDS=yes" || echo "SHIPPED_HOLDS=no"
-cat > /etc/condor-ce/config.d/99-ft-fixed-hold.conf <<'EOS'
+cat > /etc/condor-ce/config.d/99-ft-parenthesized-hold.conf <<'EOS'
 SYSTEM_PERIODIC_HOLD = (JobStatus != 3) && ($(HOLD_CLAUSE_1) || $(HOLD_CLAUSE_2))
 EOS
 condor_ce_reconfig >/dev/null
-wait_for 60 held && echo "FIXED_HOLDS=yes" || echo "FIXED_HOLDS=no"
-echo "FIXED_REASON=$(condor_ce_q $no -af HoldReason)"
-rm -f /etc/condor-ce/config.d/99-ft-fixed-hold.conf /etc/condor-ce/config.d/99-ft-local-universe.conf; condor_ce_reconfig >/dev/null
+wait_for 60 held && echo "PAREN_HOLDS=yes" || echo "PAREN_HOLDS=no"
+echo "PAREN_REASON=$(condor_ce_q $no -af HoldReason)"
+rm -f /etc/condor-ce/config.d/99-ft-parenthesized-hold.conf /etc/condor-ce/config.d/99-ft-local-universe.conf; condor_ce_reconfig >/dev/null
 condor_ce_rm $no >/dev/null
 EOF
 )
@@ -289,7 +290,7 @@ EOF
 	expect_match c plain_local_job_idle '^12 1 (undefined|0)$' "$(kv PLAIN_JOB "$out")"
 	expect_eq c plain_local_job_never_started 0 "$(kv PLAIN_STARTED "$out")"
 	emit c shipped_system_periodic_hold INFO "SYSTEM_PERIODIC_HOLD from 01-ce-router-defaults.conf parses as a ClassAd: $(kv SPH_PARSES "$out"); holds an idle unrouted local job aged 2000 s: $(kv SHIPPED_HOLDS "$out")"
-	emit c fixed_system_periodic_hold INFO "with '\$(JobStatus != 3)' written '(JobStatus != 3)': holds that job: $(kv FIXED_HOLDS "$out") ($(kv FIXED_REASON "$out"))"
+	emit c parenthesized_system_periodic_hold INFO "SYSTEM_PERIODIC_HOLD with '\$(JobStatus != 3)' written '(JobStatus != 3)': holds that job: $(kv PAREN_HOLDS "$out") ($(kv PAREN_REASON "$out"))"
 }
 
 # ---------------------------------------------------------------------------

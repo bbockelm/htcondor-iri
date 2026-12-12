@@ -74,7 +74,7 @@ func TestWriteFile(t *testing.T) {
 	}
 
 	// A symbolic link at path is replaced, and its target left alone.
-	target := filepath.Join(t.TempDir(), "victim")
+	target := filepath.Join(t.TempDir(), "link-target")
 	if err := os.WriteFile(target, []byte("keep"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestRemoveIf(t *testing.T) {
 		t.Error("own file not removed")
 	}
 	// A link is not followed.
-	target := filepath.Join(t.TempDir(), "victim")
+	target := filepath.Join(t.TempDir(), "link-target")
 	if err := os.WriteFile(target, []byte("<mine>\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestChownFiles(t *testing.T) {
 	if err := ChownFiles(dir, o, "web-sessions.json", "web-sessions.json.lock"); err != nil {
 		t.Errorf("own file (and a missing one): %v", err)
 	}
-	target := filepath.Join(t.TempDir(), "victim")
+	target := filepath.Join(t.TempDir(), "link-target")
 	if err := os.WriteFile(target, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}

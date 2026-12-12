@@ -1,0 +1,28 @@
+# htcondor-iri's HTCondor configuration in the ghcr.io/bbockelm/htcondor-iri
+# image: the off-host topology. CONDOR_CONFIG names this file.
+#
+# Mount the IRI_* settings as files in /etc/htcondor-iri/config.d/ and the
+# state volume at /var/lib/htcondor-iri. Check them with
+#   docker run --rm -v ...  ghcr.io/bbockelm/htcondor-iri config check
+
+LOCAL_DIR = /var/lib/htcondor-iri
+LOCAL_CONFIG_FILE =
+LOCAL_CONFIG_DIR = /etc/htcondor-iri/config.d
+use security:recommended
+
+# The issuer keystore's key-encryption keys, on the state volume beside the
+# keystore. The server's first start creates POOL here when the directory is
+# empty. To keep it in a secret instead, mount the secret at another path and
+# set SEC_PASSWORD_DIRECTORY to that path.
+SEC_PASSWORD_DIRECTORY = $(LOCAL_DIR)/passwords.d
+IRI_STATE_DIR = $(LOCAL_DIR)
+
+IRI_TOPOLOGY = REMOTE
+
+# A container runs as a user that cannot bind ports below 1024.
+IRI_LISTEN = :8443
+
+# The TLS key pair: a Kubernetes TLS secret mounted at /etc/htcondor-iri/tls.
+# Both set to nothing: plain HTTP, for a TLS proxy or ingress in front.
+IRI_TLS_CERTIFICATE_FILE = /etc/htcondor-iri/tls/tls.crt
+IRI_TLS_KEY_FILE = /etc/htcondor-iri/tls/tls.key
