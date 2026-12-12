@@ -568,6 +568,11 @@ func ParseID(id string) (cluster, proc int, nonce string, ok bool) {
 	if err1 != nil || err2 != nil || c <= 0 {
 		return 0, 0, "", false
 	}
+	// One spelling per task: "012.0-..." is not an id for 12.0, so a
+	// deletion remembered by id covers every request for the task.
+	if FormatID(c, p, m[3]) != id {
+		return 0, 0, "", false
+	}
 	return c, p, m[3], true
 }
 
