@@ -16,16 +16,15 @@ import (
 // buildCompute returns the deployment's iri.Compute over the shared
 // schedd connection, or nil when it serves none (no compute resource, or
 // a mode whose backend is not built yet). An AP with a compute resource
-// and no schedd connection does not start. A job's attributes.account
+// and no schedd connection does not start. On an AP, a job's attributes.account
 // must be one of the caller's projects in account (nil: the one their
 // token names).
 func buildCompute(cfg *config.Config, conn *conditionalConn, account iri.Account, log *slog.Logger) (iri.Compute, error) {
 	if len(cfg.Compute) == 0 {
 		return nil, nil
 	}
-	if cfg.Backend != config.BackendAP {
-		log.Warn("no compute backend for this mode yet; compute operations answer 501", "backend", cfg.Backend)
-		return nil, nil
+	if cfg.Backend == config.BackendCE {
+		return buildCECompute(cfg, conn, log)
 	}
 	if conn.err != nil {
 		return nil, conn.err

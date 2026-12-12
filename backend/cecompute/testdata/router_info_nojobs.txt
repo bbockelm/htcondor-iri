@@ -1,0 +1,7 @@
+Following source schedd (SCHEDD1): job_router_info
+Destination schedd (SCHEDD2) not configured, using source schedd as destination also
+
+Routes will be matched in this order: Slurm_debug, Slurm_short
+
+Matching jobs against routes to find candidate jobs.
+There are no jobs to match

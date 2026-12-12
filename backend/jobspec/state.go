@@ -56,7 +56,9 @@ func JobID(ad *classad.ClassAd) (string, bool) {
 //
 //	Idle                                  queued
 //	Held, spooling input (16)             queued
-//	Held, IriPending, within PendingGrace queued
+//	Held, IriPending (or IriPending false
+//	  and still on the submit hold, 15),
+//	  within PendingGrace                 queued
 //	Held, otherwise                       held, message = HoldReason
 //	Running, transferring output          active
 //	Suspended                             active, meta_data.suspended
@@ -101,15 +103,19 @@ func Status(ad *classad.ClassAd, now time.Time, schedd string) api.JobStatus {
 		if sub, ok := ad.EvaluateAttrInt("HoldReasonSubCode"); ok {
 			meta["hold_reason_subcode"] = sub
 		}
-		pending, _ := ad.EvaluateAttrBool(AttrIriPending)
+		pending, ours := ad.EvaluateAttrBool(AttrIriPending)
+		// The submitter clears IriPending before it releases the job, so
+		// a read between the two sees the submit hold with IriPending
+		// false: still being submitted.
+		releasing := ours && hasCode && hcode == HoldSubmittedOnHold
 		switch {
 		case hasCode && hcode == HoldSpoolingInput:
 			st.State = api.JobStateQueued
 			msg("Waiting for input files")
-		case pending && st.Time != nil && now.Sub(time.Unix(int64(*st.Time), 0)) < PendingGrace:
+		case (pending || releasing) && st.Time != nil && now.Sub(time.Unix(int64(*st.Time), 0)) < PendingGrace:
 			st.State = api.JobStateQueued
 			msg("Being submitted")
-		case pending:
+		case pending || releasing:
 			st.State = api.JobStateHeld
 			msg("The submission of this job did not finish; cancel it and submit again")
 		default:

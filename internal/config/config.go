@@ -200,6 +200,15 @@ type Config struct {
 
 	StateDir string // IRI_STATE_DIR, default /var/lib/htcondor-iri
 
+	// LogFile (IRI_LOG) is the file serve appends its log to, e.g.
+	// $(LOG)/IriLog. Empty: standard error. condor_master starts the
+	// server with standard error on /dev/null, so a co-located server
+	// needs it.
+	LogFile string
+
+	// CE holds the CE-mode knobs (IRI_CE_*).
+	CE CEConfig
+
 	// Jobs holds the compute knobs that are not per resource.
 	Jobs JobsConfig
 
@@ -446,7 +455,12 @@ func FromParams(p Params) (*Config, error) {
 	if !filepath.IsAbs(c.StateDir) {
 		r.errf("IRI_STATE_DIR", "%q is not an absolute path", c.StateDir)
 	}
+	c.LogFile = r.str("IRI_LOG", "")
+	if c.LogFile != "" && !filepath.IsAbs(c.LogFile) {
+		r.errf("IRI_LOG", "%q is not an absolute path", c.LogFile)
+	}
 
+	c.CE = r.ce()
 	c.Jobs = r.jobs()
 	c.Tasks = r.tasks()
 	c.Issuer = readIssuer(&r, c)

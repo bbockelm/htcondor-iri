@@ -91,6 +91,17 @@ func TestIDTokensMintAndCache(t *testing.T) {
 	}
 }
 
+func TestIDTokensOfferOnlyTOKEN(t *testing.T) {
+	var creds Credentials = &IDTokens{}
+	m, ok := creds.(MethodRestricter)
+	if !ok {
+		t.Fatal("IDTokens does not limit the methods it is offered with")
+	}
+	if got := m.AuthMethods(); !slices.Equal(got, []security.AuthMethod{security.AuthToken}) {
+		t.Fatalf("AuthMethods = %v, want [TOKEN]", got)
+	}
+}
+
 // restrictedCreds is a Credentials that presents its tokens over SCITOKENS
 // only, as the off-host issuer does.
 type restrictedCreds struct{ methods []security.AuthMethod }

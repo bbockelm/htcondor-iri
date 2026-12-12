@@ -219,8 +219,17 @@ type cachedToken struct {
 	exp time.Time
 }
 
+// AuthMethods implements MethodRestricter: an IDTOKEN authenticates only
+// through IDTOKENS. Offering more loses on a daemon that lists another
+// method first, as an HTCondor-CE's schedd lists SCITOKENS: the daemon
+// picks that method, the client has nothing for it, and the connection
+// falls through to an anonymous SSL mapping.
+func (t *IDTokens) AuthMethods() []security.AuthMethod {
+	return []security.AuthMethod{security.AuthToken}
+}
+
 // UserToken implements Credentials. It refuses the names the off-host
-// issuer refuses (issuer.CheckUser) and the server's own account.
+// issuer refuses (issuer.CheckUser) and the server\'s own account.
 func (t *IDTokens) UserToken(_ context.Context, localUser string) (string, error) {
 	if err := issuer.CheckUser(localUser); err != nil {
 		return "", err

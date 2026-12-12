@@ -587,6 +587,22 @@ func TestAccountRendering(t *testing.T) {
 	if len(caps) != 1 || caps[0].SelfUri == nil || *caps[0].SelfUri != "http://example.com/api/v2/account/capabilities/cpu" {
 		t.Errorf("capabilities %+v", caps)
 	}
+	for _, path := range []string{"/api/v2/account/capabilities", "/api/v2/account/capabilities/cpu"} {
+		var raw any
+		e.get(path, goodToken).json(t, &raw)
+		c, ok := raw.(map[string]any)
+		if l, isList := raw.([]any); isList && len(l) == 1 {
+			c, ok = l[0].(map[string]any)
+		}
+		if !ok {
+			t.Fatalf("%s: %v", path, raw)
+		}
+		links, _ := c["_links"].(map[string]any)
+		self, _ := links["self"].(map[string]any)
+		if self["href"] != "http://example.com/api/v2/account/capabilities/cpu" || self["profile"] != ProfileCapability {
+			t.Errorf("%s: _links %v", path, c["_links"])
+		}
+	}
 	var pa api.ProjectAllocation
 	e.get("/api/v2/account/projects/p1/project_allocations/pa1", goodToken).json(t, &pa)
 	if pa.ProjectUri == nil || *pa.ProjectUri != "http://example.com/api/v2/account/projects/p1" ||
@@ -646,5 +662,46 @@ func TestURLsUsePublicURL(t *testing.T) {
 	}
 	if urls < 20 {
 		t.Errorf("only %d URLs checked", urls)
+	}
+}
+
+// A body the server cannot decode (here an integer beyond int64, which
+// the schema allows) is 404 when the resource does not exist, as a
+// decodable body would be, and 400 when it does.
+func TestUndecodableBodyUnknownResource(t *testing.T) {
+	e := newEnv(t, allDeps)
+	huge := `{"executable": "/bin/true", "resources": {"memory": 9223372036854775808}}`
+	hugeLines := `{"path": "/home/alice/f", "lines": 9223372036854775808}`
+	cases := []struct {
+		method, target, body string
+		want                 int
+	}{
+		{http.MethodPost, "/api/v2/compute/job/0", huge, http.StatusNotFound},
+		{http.MethodPut, "/api/v2/compute/job/0/1", huge, http.StatusNotFound},
+		{http.MethodPost, "/api/v2/compute/job/" + fsID, huge, http.StatusNotFound},
+		{http.MethodPost, "/api/v2/compute/job/" + computeID, huge, http.StatusBadRequest},
+		{http.MethodPost, "/api/v2/filesystem/head/0", hugeLines, http.StatusNotFound},
+		{http.MethodPost, "/api/v2/filesystem/tail/" + computeID, hugeLines, http.StatusNotFound},
+		{http.MethodPost, "/api/v2/filesystem/head/" + fsID, hugeLines, http.StatusBadRequest},
+		// No operation at this path and method.
+		{http.MethodPost, "/api/v2/compute/job/" + computeID + "/x", huge, http.StatusMethodNotAllowed},
+	}
+	for _, c := range cases {
+		r := e.do(c.method, c.target, goodToken, strings.NewReader(c.body))
+		if r.code != c.want {
+			t.Errorf("%s %s: %d, want %d; %s", c.method, c.target, r.code, c.want, r.body)
+		}
+	}
+
+	// Upload: an unknown resource is 404 before the multipart body is read.
+	body := "--b\r\nContent-Disposition: form-data; name=\"\x1f\"\r\n\r\nx\r\n--b--\r\n"
+	for target, want := range map[string]int{
+		"/api/v2/filesystem/upload/0?path=/home/alice/f":            http.StatusNotFound,
+		"/api/v2/filesystem/upload/" + fsID + "?path=/home/alice/f": http.StatusBadRequest,
+	} {
+		r := e.do(http.MethodPost, target, goodToken, strings.NewReader(body), "Content-Type", "multipart/form-data; boundary=b")
+		if r.code != want {
+			t.Errorf("upload %s: %d, want %d; %s", target, r.code, want, r.body)
+		}
 	}
 }

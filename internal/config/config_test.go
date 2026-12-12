@@ -113,6 +113,9 @@ func TestDefaults(t *testing.T) {
 		c.IdempotencyHistoryWindow != 86400*time.Second || c.StateDir != "/var/lib/htcondor-iri" {
 		t.Errorf("defaults: %+v", c)
 	}
+	if c.LogFile != "" {
+		t.Errorf("log file defaults to standard error, got %q", c.LogFile)
+	}
 	if c.Site.Name != "Test Facility" {
 		t.Errorf("site name defaults to facility name, got %q", c.Site.Name)
 	}
@@ -122,6 +125,16 @@ func TestDefaults(t *testing.T) {
 	if c.ServiceUser != "htcondor-iri" || c.StatusStore != StatusStoreHTCondorDB || c.AccountCoresPerNode != 0 ||
 		c.AccountDefaultAllocation != 0 || c.AccountAllocations != nil || c.AccountHistoryLimit != 100000 || c.PelicanFederation != "" {
 		t.Errorf("status/account defaults: %+v", c)
+	}
+}
+
+func TestLogFile(t *testing.T) {
+	c, err := FromParams(with(minimal(), "IRI_LOG", "/var/log/condor/IriLog"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.LogFile != "/var/log/condor/IriLog" {
+		t.Errorf("log file = %q", c.LogFile)
 	}
 }
 
@@ -212,6 +225,7 @@ func TestValidation(t *testing.T) {
 		{"bad window", with(minimal(), "IRI_IDEMPOTENCY_HISTORY_WINDOW", "1d"), "IRI_IDEMPOTENCY_HISTORY_WINDOW"},
 		{"zero window", with(minimal(), "IRI_IDEMPOTENCY_HISTORY_WINDOW", "0"), "IRI_IDEMPOTENCY_HISTORY_WINDOW"},
 		{"relative state dir", with(minimal(), "IRI_STATE_DIR", "state"), "IRI_STATE_DIR"},
+		{"relative log file", with(minimal(), "IRI_LOG", "IriLog"), "IRI_LOG"},
 		{"bad account attribute", with(minimal(), "IRI_ACCOUNT_ATTRIBUTE", "Project Name"), "IRI_ACCOUNT_ATTRIBUTE"},
 		{"bad cores per node", with(minimal(), "IRI_ACCOUNT_CORES_PER_NODE", "-1"), "IRI_ACCOUNT_CORES_PER_NODE"},
 		{"bad default allocation", with(minimal(), "IRI_ACCOUNT_DEFAULT_ALLOCATION", "lots"), "IRI_ACCOUNT_DEFAULT_ALLOCATION"},

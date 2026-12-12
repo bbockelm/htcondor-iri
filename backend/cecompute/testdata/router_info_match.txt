@@ -1,0 +1,30 @@
+Following source schedd (SCHEDD1): job_router_info
+Destination schedd (SCHEDD2) not configured, using source schedd as destination also
+
+route Slurm_debug converted to :
+	NAME Slurm_debug
+	REQUIREMENTS (queue ?: "debug") == "debug"
+	TargetUniverse = 9
+	GridResource = "batch slurm"
+	default_queue = debug
+route Slurm_short converted to :
+	NAME Slurm_short
+	REQUIREMENTS queue =?= "short"
+	TargetUniverse = 9
+	GridResource = "batch slurm"
+Note: adding new route '[ Name = "Slurm_debug"; GridResource = "batch slurm"; TargetUniverse = 9 ]'
+Note: adding new route '[ Name = "Slurm_short"; GridResource = "batch slurm"; TargetUniverse = 9 ]'
+Routes will be matched in this order: Slurm_debug, Slurm_short
+
+Matching jobs against routes to find candidate jobs.
+
+Checking for candidate jobs. routing table is:
+Route Name               Source      Submitted/Max        Idle/Max     Throttle
+Slurm_debug              Slurm_debug       0/  10000       0/   2000     none
+Slurm_short              Slurm_short       0/  10000       0/   2000     none
+
+Umbrella constraint: (target.JobUniverse =?= 5 || target.JobUniverse =?= 1) && ( ((queue ?: "debug") == "debug") || (queue =?= "short") ) && (target.ProcId >= 0 && target.JobStatus == 1 && (target.StageInStart is undefined || target.StageInFinish isnt undefined) && target.Managed isnt "ScheddDone" && target.Managed isnt "External" && target.Owner isnt Undefined && target.RoutedBy isnt "htcondor-ce")
+Checking Job src=1.0 against all routes
+	Route Matches: Slurm_debug
+Found candidate job src=1.0,route=Slurm_debug
+1 candidate jobs found
