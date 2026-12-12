@@ -16,7 +16,7 @@ What the AP is configured with:
 - Authentication is the shipped `security:recommended` default (`FS,IDTOKENS,KERBEROS,SCITOKENS,SSL`, FS first). Nothing reorders it.
 - `SCHEDD_DEBUG = D_COMMAND`: every command the schedd handles is logged with the authenticated identity (`Calling HandleReq <...> for command N (NAME) from <user> <peer>`).
 - htcondordb is the release of the version `test/deps/go.mod` requires, installed from its RPM (checked against the release's `SHA256SUMS.txt`); with `HTCONDORDB_REF` set, it is built from that ref of `HTCONDORDB_REPO` (default `~/projects/htcondordb`) instead. It runs as `HTCONDORDB` in `DAEMON_LIST`/`DC_DAEMON_LIST` with `HTCONDORDB_SYNC_SCHEDD = true`, using the package's own `50-htcondordb.conf`.
-- The htcondordb tables `iri_incidents`, `iri_events`, `iri_allocations`, `iri_allocation_changes`, `iri_usage_ledger` and `iri_usage_running` are owned by `condor@iri-ap.test` (`HTCONDORDB_TABLE_<NAME>_OWNER`); every other identity, `condor` included, can only read them.
+- The htcondordb tables `iri_incidents`, `iri_events`, `iri_allocations`, `iri_allocation_changes`, `iri_usage_ledger` and `iri_usage_running` are owned by `condor@iri-ap.test`, the co-located server's identity (`HTCONDORDB_TABLE_<NAME>_OWNER`): the owner can write them, and every other identity can only read them.
 - `/usr/libexec/iri-firsttest/fsop-test.sh`: the stand-in for `htcondor-iri fsop` that the first tests' task jobs run.
 
 ## The htcondor-iri slot
@@ -58,7 +58,7 @@ It removes everything it installed on exit, prints a PASS/FAIL line per check an
 
 `test/env/ap/allocation-test.sh` does the same on ports 18444 and 18901 with `IRI_ALLOCATION_ENFORCEMENT = deny` and `IRI_ALLOCATION_HOLD_IDLE_JOBS = true`, and checks 42 things:
 
-- `htcondor-iri allocation create` as root; as `alice` or `condor` it is refused and stores nothing.
+- `htcondor-iri allocation create` as root; as `alice` or `htcondor-iri` it is refused and stores nothing.
 - Two finished `condor_submit` jobs are charged once by `reconcile-now`, and not again by a second pass; a running job is counted so far.
 - `/account` reports the allocation, usage and job counts from the tables.
 - An API submit to the exhausted project answers `403`; after `allocation adjust -credit 1`, a 600 s job is accepted and a 10 h one refused.
