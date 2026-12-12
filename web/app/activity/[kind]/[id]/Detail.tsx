@@ -79,10 +79,17 @@ export default function DetailPage() {
           to see this.
         </p>
       );
+    // A job just submitted reaches the activity a moment later: the
+    // stream says when.
     return (
       <section>
         <p className="error" id="detail-error">
           {d.error.message}
+        </p>
+        <p className="muted">
+          <span id="live" data-live={live ? 'on' : 'off'}>
+            {live ? 'Updates live.' : ''}
+          </span>
         </p>
         <Link href="/activity">Back to your activity</Link>
       </section>

@@ -30,6 +30,7 @@ export function useEvents(onEvent: (e: LiveEvent) => void, enabled: boolean, sco
   useEffect(() => {
     if (!enabled) return;
     let es: EventSource | null = null;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     const open = () => {
       if (es) return;
       es = new EventSource('/web/api/events' + (scopeAll ? '?scope=all' : ''));
@@ -40,7 +41,21 @@ export function useEvents(onEvent: (e: LiveEvent) => void, enabled: boolean, sco
         if (opened) cb.current({ type: 'reset' });
         opened = true;
       };
-      es.onerror = () => setConnected(es?.readyState === EventSource.OPEN);
+      es.onerror = () => {
+        setConnected(es?.readyState === EventSource.OPEN);
+        // The browser gives up on an answer that is not a stream (a
+        // server restarting answers 502 or 503): try again shortly.
+        if (es?.readyState === EventSource.CLOSED) {
+          es = null;
+          clearTimeout(retry);
+          retry = setTimeout(() => {
+            if (!document.hidden) {
+              open();
+              cb.current({ type: 'reset' });
+            }
+          }, 5_000);
+        }
+      };
       for (const t of ['row', 'gone', 'reset'] as const) {
         es.addEventListener(t, (m) => {
           try {
@@ -52,6 +67,7 @@ export function useEvents(onEvent: (e: LiveEvent) => void, enabled: boolean, sco
       }
     };
     const close = () => {
+      clearTimeout(retry);
       es?.close();
       es = null;
       setConnected(false);

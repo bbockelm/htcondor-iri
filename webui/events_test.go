@@ -225,6 +225,11 @@ func TestEventsAreTheUsersOwn(t *testing.T) {
 	if ev := as.next(); ev.typ != "gone" || ev.data["kind"] != "task" {
 		t.Fatalf("alice got %+v", ev)
 	}
+	// htcondordb sends ads in the new ClassAd syntax too.
+	fw.send(tableJobs, WatchEvent{Kind: watchUpsert, Key: "107.0", AdText: `[ClusterId = 107; ProcId = 0; Owner = "alice"; IriJob = true; JobStatus = 1; QDate = 1700000107; JobBatchName = "new-syntax"]`})
+	if ev := as.next(); ev.typ != "row" || ev.data["row"].(map[string]any)["name"] != "new-syntax" {
+		t.Fatalf("new syntax: %+v", ev)
+	}
 	// A reset goes to everyone.
 	fw.send(tableJobs, WatchEvent{Kind: watchReset})
 	for _, s := range []*sseStream{as, bs} {

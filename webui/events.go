@@ -35,6 +35,8 @@ const (
 	watchUpsert uint8 = 0
 	watchDelete uint8 = 1
 	watchReset  uint8 = 2
+	watchSynced uint8 = 3 // caught up: nothing to send
+	watchResync uint8 = 4 // the watch restarts its replay: re-query
 )
 
 // Watcher streams the changes to a mirror table from now on; the channel
@@ -174,7 +176,7 @@ func (h *hub) run(ctx context.Context, table string) {
 func (h *hub) handle(table string, ev WatchEvent) {
 	inQueue := table == tableJobs
 	switch ev.Kind {
-	case watchReset:
+	case watchReset, watchResync:
 		if inQueue {
 			h.mu.Lock()
 			clear(h.queue)
@@ -193,8 +195,9 @@ func (h *hub) handle(table string, ev WatchEvent) {
 			h.publish(event{Type: "gone", owner: q.owner, Kind: q.kind, ID: q.id})
 		}
 	case watchUpsert:
-		ad, err := classad.ParseOld(ev.AdText)
+		ad, err := parseAd(ev.AdText)
 		if err != nil {
+			h.log.Debug("web live updates: an unreadable ad", "table", table, "key", ev.Key, "error", err)
 			return
 		}
 		row, ok := h.act.row(ad, inQueue, h.now())
@@ -374,4 +377,13 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, sess *sess
 			}
 		}
 	}
+}
+
+// parseAd reads a watch event's ad, which htcondordb sends in either
+// ClassAd syntax.
+func parseAd(text string) (*classad.ClassAd, error) {
+	if t := strings.TrimSpace(text); strings.HasPrefix(t, "[") {
+		return classad.Parse(t)
+	}
+	return classad.ParseOld(text)
 }
