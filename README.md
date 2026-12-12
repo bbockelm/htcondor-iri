@@ -25,7 +25,14 @@ sudo install -m 0755 htcondor-iri_${VERSION}_linux_$ARCH/htcondor-iri /usr/sbin/
 sudo useradd --system --home-dir /var/lib/htcondor-iri --no-create-home --shell /sbin/nologin htcondor-iri
 ```
 
-See [Installing](docs/operating/install.md) for the Debian package and what each installs.
+Container images, for `linux/amd64` and `linux/arm64`: the server, `ghcr.io/bbockelm/htcondor-iri` ([Containers and Kubernetes](docs/operating/container.md)), and a self-contained demo with HTCondor, `ghcr.io/bbockelm/htcondor-iri-demo`:
+
+```sh
+docker run -d --name iri-demo -p 127.0.0.1:8743:8743 -v iri-demo:/var/lib/htcondor-iri-demo ghcr.io/bbockelm/htcondor-iri-demo
+docker logs -f iri-demo   # then open http://localhost:8743/
+```
+
+See [Installing](docs/operating/install.md) for the Debian package, the macOS tarballs, what each installs, and verifying a release's signatures, and [Demo mode](docs/using/demo.md#docker) for the demo image.
 
 ## Quickstart: co-located on an Access Point
 
