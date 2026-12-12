@@ -29,9 +29,43 @@ An error answers with `Content-Type: application/problem+json` (RFC 9457):
 | `422` | A value the deployment refuses: a path outside every filesystem root, an account that is not one of your projects, an unknown queue or custom attribute, a body over the size limit, or an `Idempotency-Key` reused with a different request |
 | `501` | Something the deployment does not do: an operation (such as `chown`), or a JobSpec field it cannot honor (such as `launcher` or `node_count` above 1 on an Access Point). The detail names it |
 | `429` | Too many requests from your account or address; `Retry-After` gives the seconds to wait |
-| `503` | The schedd or htcondordb cannot be reached right now, or the server or the schedd is too busy; retry later, after `Retry-After` seconds when it is present |
+| `503` | The schedd or htcondordb cannot be reached right now, or the server or the schedd is too busy; retry later, after `Retry-After` seconds when it is present. Also every change while the service is read-only or in maintenance (below) |
 
 The OpenAPI document at `/api/v2/openapi.json` leaves out the operations the deployment does not implement; calling one still answers `501`, not `404`.
+
+## Read-only and maintenance
+
+The facility can put the service in read-only mode, or in maintenance. Either way, reads are served, and these operations answer `503` with a `Retry-After` header and a problem whose detail gives the facility's message:
+
+- submitting, updating and cancelling jobs, test jobs from the web interface included;
+- deleting tasks;
+- the filesystem operations that change files: `chmod`, `chown`, `mkdir`, `symlink`, `rm`, `compress`, `extract`, `mv`, `cp` and `upload`.
+
+Listing, reading and downloading files (`ls`, `stat`, `file`, `head`, `view`, `tail`, `checksum`, `download`) work as usual. `Retry-After` is the seconds until the time the facility expects to be back, or 300 when it gave none. The mode ends when the facility resumes the service, not at that time.
+
+```
+$ curl -si -X POST https://iri.example.org/api/v2/compute/job/<resource_id> \
+    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"executable": "/bin/true"}'
+HTTP/1.1 503 Service Unavailable
+Retry-After: 3600
+Content-Type: application/problem+json
+
+{"status": 503, "title": "Service Unavailable",
+ "detail": "The service is read-only: Moving the spool. Reads are served; changes are refused until an administrator resumes the service. Expected back by 2026-12-01T13:00:00Z.", ...}
+```
+
+`GET /api/v2/x-htcondor/service` tells anyone, without a token, the mode, the message and the expected time:
+
+```sh
+curl -s https://iri.example.org/api/v2/x-htcondor/service
+```
+
+```json
+{"mode": "read-only", "message": "Moving the spool", "until": "2026-12-01T13:00:00Z",
+ "since": "2026-12-01T12:00:00Z", "resource_status_overrides": []}
+```
+
+In maintenance, an incident named "Maintenance" in `GET /status/incidents` covers the facility's resources, and their `current_status` is `degraded` until it is resolved. The web interface shows a banner on every page while the service is read-only or in maintenance.
 
 ## Request limits
 

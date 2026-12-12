@@ -180,6 +180,21 @@ func costly(o operation) bool {
 	return false
 }
 
+// Mutating reports whether the operation of the specification with this
+// operationId changes state: job submits, updates and cancels (test jobs
+// included), task deletes, and the filesystem operations that change
+// files. The service mode's read-only gate (Deps.WriteGate) applies to
+// these. Filesystem reads run as tasks too but change nothing.
+func Mutating(id string) bool {
+	switch id {
+	case "launchJob", "updateJob", "cancelJob", "deleteTask",
+		string(OpChmod), string(OpChown), string(OpMkdir), string(OpSymlink), string(OpRm),
+		string(OpCompress), string(OpExtract), string(OpMv), string(OpCp), string(OpUpload):
+		return true
+	}
+	return false
+}
+
 // clientAddr is the address requests are limited by: the request's TCP
 // peer or, when the peer is a trusted proxy, the address X-Forwarded-For
 // gives for the client, read from the nearest hop back past every

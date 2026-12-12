@@ -98,6 +98,8 @@ type Event struct {
 	Outcome string // audit.OutcomeSuccess, ...
 	Reason  string
 	Subject string // the incident, event or key id
+	// Error is what went wrong, for a failure.
+	Error string
 	// ClaimedUser is the local account the client ran as, as it says.
 	ClaimedUser string
 	// Details are small scalar values (strings, numbers, booleans).
@@ -139,6 +141,9 @@ func (e Event) ad() (*classad.ClassAd, error) {
 	ad.InsertAttrString("Outcome", e.Outcome)
 	ad.InsertAttrString("Reason", e.Reason)
 	ad.InsertAttrString("Subject", e.Subject)
+	if e.Error != "" {
+		ad.InsertAttrString("Error", e.Error)
+	}
 	ad.InsertAttrString("ClaimedUser", e.ClaimedUser)
 	b, err := json.Marshal(e.Details)
 	if err != nil {
@@ -152,7 +157,7 @@ func eventFromAd(ad *classad.ClassAd) (Event, error) {
 	str := func(k string) string { s, _ := ad.EvaluateAttrString(k); return clip(s) }
 	e := Event{
 		Type: str("Type"), Outcome: str("Outcome"), Reason: str("Reason"),
-		Subject: str("Subject"), ClaimedUser: str("ClaimedUser"),
+		Subject: str("Subject"), Error: str("Error"), ClaimedUser: str("ClaimedUser"),
 	}
 	if !reportable[e.Type] {
 		return Event{}, fmt.Errorf("event type %q may not be reported", e.Type)
@@ -251,7 +256,7 @@ func recordEventHandler(record func(context.Context, audit.AppEvent), peers *rat
 			}
 			d["Via"] = "cli"
 			record(ctx, audit.AppEvent{
-				Type: e.Type, Outcome: e.Outcome, Reason: e.Reason, Subject: e.Subject,
+				Type: e.Type, Outcome: e.Outcome, Reason: e.Reason, Subject: e.Subject, Error: e.Error,
 				Actor: c.AuthorizationUser(), OnBehalfOf: e.ClaimedUser, Peer: c.RemoteAddr, Details: d,
 			})
 			reply.InsertAttrString("Error", "")

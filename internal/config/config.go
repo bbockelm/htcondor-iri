@@ -267,6 +267,10 @@ type Config struct {
 	TestTokensLocalOnly bool
 	// Web configures the browser interface (IRI_WEB_*).
 	Web Web
+	// Admins (IRI_ADMINS) are the local accounts allowed the admin
+	// operations: the API's under /api/v2/x-htcondor/admin, with any
+	// accepted token, and the web interface's admin pages.
+	Admins []string
 
 	// Warnings are problems that do not stop the server.
 	Warnings []string
@@ -534,6 +538,7 @@ func FromParams(p Params) (*Config, error) {
 	c.Tasks = r.tasks()
 	c.Issuer = readIssuer(&r, c)
 	c.Web = r.web(c)
+	c.Admins = r.admins(c)
 
 	if len(r.errs) > 0 {
 		return nil, &Error{Problems: r.errs}

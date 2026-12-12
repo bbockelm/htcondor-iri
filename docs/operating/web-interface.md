@@ -5,8 +5,9 @@ With `IRI_WEB_ENABLE = true` the server also serves pages for browsers, at `http
 - **My activity**: the logged-in user's own IRI jobs and filesystem tasks, in the queue and finished, with their status, times, exit codes and task results, updated live.
 - **Submit a job**: a form for a JobSpec, with test-job presets (hello world, sleep, exit code, two nodes on an HTCondor-CE), input files uploaded into the job's directory, and a preview of the JSON sent.
 - **Files**: a browser over the filesystem resources: list, make directories, rename, delete, view small text files, download, and upload files and whole directories.
-- **Admin**: for the accounts in `IRI_WEB_ADMINS`, every user's activity, counts per user, recent failures, incidents and events, and the health of the schedd and htcondordb. Read-only.
+- **Admin**: for the accounts in `IRI_ADMINS`, every user's activity, counts per user, recent failures, incidents and events, and the health of the schedd and htcondordb; and a page that sets the service mode, opens, updates and resolves incidents, records events and overrides resource status ([Admin actions](admin-actions.md)).
 - **Documentation**: these pages, with this deployment's URL, schedd host and facility name in place of the examples.
+- A banner on every page while the service is read-only or in maintenance.
 - **API reference**: the OpenAPI document the server serves at `https://iri.example.org/api/v2/openapi.json`, with the user's own resources, jobs and files as examples, authorized as the user.
 
 The pages do everything through the API, as the logged-in user, with session tokens (below): the same checks, limits and allocation a client meets. Test jobs carry `IriTestJob = true`; an account may submit 5 at once, then one a minute.
@@ -36,7 +37,7 @@ IRI_WEB_PROVIDER = cilogon
 IRI_WEB_CLIENT_ID = cilogon:/client_id/1234
 IRI_WEB_CLIENT_SECRET_FILE = /etc/htcondor-iri/web-client-secret
 IRI_WEB_SCOPES = openid email profile org.cilogon.userinfo
-IRI_WEB_ADMINS = alice
+IRI_ADMINS = alice
 ```
 
 The provider must read the issuer's discovery document, which names the authorization and token endpoints: `IRI_AUTH_<name>_JWKS_URL` alone is refused. The ID token's audience is the client ID, so `IRI_AUTH_<name>_AUDIENCE` does not need to list it. `IRI_WEB_CLIENT_SECRET_FILE` is read once at start, as root; leave it empty for a public client.

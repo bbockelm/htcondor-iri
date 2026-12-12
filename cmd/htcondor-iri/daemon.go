@@ -25,7 +25,6 @@ import (
 	"github.com/bbockelm/htcondor-iri/api"
 	"github.com/bbockelm/htcondor-iri/auth"
 	"github.com/bbockelm/htcondor-iri/auth/testtoken"
-	"github.com/bbockelm/htcondor-iri/backend/memstatus"
 	"github.com/bbockelm/htcondor-iri/backend/status"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/daemoncmd"
@@ -189,7 +188,7 @@ func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 // reconfig carries over when it can.
 type backends struct {
 	cfg    *config.Config
-	status iri.Status
+	status statusParts
 	tasks  iri.Tasks
 	// chain is the authenticator chain (nil: no provider), and authKnobs
 	// the knobs it was built from, with their values.
@@ -271,19 +270,20 @@ func (s *server) build(cfg *config.Config, prev backends) (http.Handler, backend
 			return nil, prev, fmt.Errorf("filesystem task setup: %w", err)
 		}
 	}
-	// The Status backend is kept while its resources are unchanged; an
-	// in-memory one is kept always, with its incidents.
-	st := prev.status
-	_, mem := prev.status.(*memstatus.Store)
-	if prev.cfg == nil || (!mem && !reflect.DeepEqual(statusKeyOf(prev.cfg), statusKeyOf(cfg))) {
-		st = buildStatus(cfg, s.rp.conn, s.log)
+	// The Status backend and the admin operations are kept while their
+	// resources are unchanged; in-memory ones are kept always, with their
+	// incidents and mode.
+	sp := prev.status
+	if prev.cfg == nil || (!sp.memory && !reflect.DeepEqual(statusKeyOf(prev.cfg), statusKeyOf(cfg))) {
+		sp = buildStatus(cfg, s.rp.conn, s.rec.Record, s.log)
 	}
-	next.status = st
+	next.status = sp
+	st := iri.Status(sp.status)
 	// The web interface is kept while what it is built from is unchanged;
 	// rebuilt, it reads the sessions from IRI_STATE_DIR, so logins carry
 	// over.
 	next.webKey = webKeyOf(cfg)
-	if prev.web == nil || prev.chain != chain || prev.status != st || !reflect.DeepEqual(prev.webKey, next.webKey) {
+	if prev.web == nil || prev.chain != chain || prev.status.status != sp.status || !reflect.DeepEqual(prev.webKey, next.webKey) {
 		if next.web, err = buildWeb(cfg, chain, s.rp.conn, st, s.rp.webSecret, s.log); err != nil {
 			return nil, prev, fmt.Errorf("web interface setup: %w", err)
 		}
@@ -308,6 +308,9 @@ func (s *server) build(cfg *config.Config, prev backends) (http.Handler, backend
 		Storage:         buildStorage(cfg),
 		Compute:         s.rec.Compute(compute),
 		Tasks:           s.rec.Tasks(next.tasks),
+		Extensions:      sp.admin.Extensions(),
+		Admins:          func(p principal.Principal) bool { return slices.Contains(cfg.Admins, p.LocalUser) },
+		WriteGate:       sp.admin.WriteGate,
 		Logger:          s.httpLog,
 		AuthRefused: func(ctx context.Context, err error) {
 			s.authRefused.Add(1)
@@ -525,8 +528,9 @@ func (s *server) commandServer(cfg *config.Config) (net.Listener, *cedarserver.S
 }
 
 func init() {
-	// The changes the incident, event, issuer and allocation commands make.
-	daemoncmd.AllowReport(iriaudit.Incident, iriaudit.StatusEvent, iriaudit.IssuerKey, iriaudit.Allocation)
+	// The changes the admin (mode, incident, event, resource), issuer and
+	// allocation commands make.
+	daemoncmd.AllowReport(iriaudit.Incident, iriaudit.StatusEvent, iriaudit.Mode, iriaudit.ResourceStatus, iriaudit.IssuerKey, iriaudit.Allocation)
 	// The test-token key installation (IRI_TEST_TOKENS), on the current
 	// configuration and chain.
 	daemoncmd.Register(func(c *daemoncmd.Context) {

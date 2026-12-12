@@ -405,7 +405,7 @@ func printCEConfig(w io.Writer, cfg *config.Config, mapfileOnly bool) {
 }
 
 // ownedTables are htcondordb's tables only the server's identity writes.
-var ownedTables = []string{"iri_incidents", "iri_events", "iri_allocations", "iri_allocation_changes", "iri_usage_ledger", "iri_usage_running"}
+var ownedTables = []string{"iri_incidents", "iri_events", "iri_service", "iri_allocations", "iri_allocation_changes", "iri_usage_ledger", "iri_usage_running"}
 
 // packagedServiceUser is the account the package's 60-htcondor-iri.conf
 // gives htcondordb's iri_* tables to: the co-located server's. Off-host,

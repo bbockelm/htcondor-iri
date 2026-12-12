@@ -11,6 +11,9 @@
 //     to a finished incident (one that has ended, or was resolved as
 //     completed or cancelled).
 //
+// An administrator's override (store.Override) replaces both while it is
+// set.
+//
 // While the compute probe finds the schedd unreachable, one generated
 // incident reports it.
 //
@@ -103,6 +106,7 @@ type Service struct {
 	recAt     time.Time
 	incidents []store.Incident
 	events    []store.Event
+	overrides map[string]api.Status
 }
 
 var _ iri.Status = (*Service)(nil)
@@ -194,26 +198,48 @@ func (s *Service) liveProbes(ctx context.Context) (map[string]Probe, time.Time) 
 // returned with the error logged, so the public status page keeps
 // answering through a brief htcondordb outage.
 func (s *Service) records(ctx context.Context) ([]store.Incident, []store.Event, error) {
+	ins, evs, _, err := s.allRecords(ctx)
+	return ins, evs, err
+}
+
+// allRecords is records with the resource status overrides.
+func (s *Service) allRecords(ctx context.Context) ([]store.Incident, []store.Event, map[string]api.Status, error) {
 	s.recMu.Lock()
 	defer s.recMu.Unlock()
 	now := s.o.Now()
 	if !s.recAt.IsZero() && now.Sub(s.recAt) < s.o.RecordsTTL {
-		return s.incidents, s.events, nil
+		return s.incidents, s.events, s.overrides, nil
 	}
 	ins, err := s.o.Store.Incidents(ctx)
 	var evs []store.Event
 	if err == nil {
 		evs, err = s.o.Store.Events(ctx)
 	}
+	var st store.ServiceState
+	if err == nil {
+		st, err = s.o.Store.ServiceState(ctx)
+	}
 	if err != nil {
 		if !s.recAt.IsZero() {
 			s.o.Logger.Warn("incidents and events unavailable; serving the last ones read", "error", err, "age", now.Sub(s.recAt))
-			return s.incidents, s.events, nil
+			return s.incidents, s.events, s.overrides, nil
 		}
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	s.incidents, s.events, s.recAt = ins, evs, now
-	return ins, evs, nil
+	ovr := map[string]api.Status{}
+	for _, o := range st.Overrides {
+		ovr[o.ResourceID] = o.Status
+	}
+	s.incidents, s.events, s.overrides, s.recAt = ins, evs, ovr, now
+	return ins, evs, ovr, nil
+}
+
+// Invalidate makes the next read go to the store: a change this process
+// made shows at once.
+func (s *Service) Invalidate() {
+	s.recMu.Lock()
+	defer s.recMu.Unlock()
+	s.recAt = time.Time{}
 }
 
 // ResourceStatus implements iri.Status.
@@ -221,7 +247,7 @@ func (s *Service) ResourceStatus(ctx context.Context, ids []string) (map[string]
 	probes, _ := s.liveProbes(ctx)
 	now := s.o.Now()
 	reported := map[string]api.Status{}
-	ins, evs, err := s.records(ctx)
+	ins, evs, overrides, err := s.allRecords(ctx)
 	if err != nil {
 		// Live answers alone are still worth reporting.
 		s.o.Logger.Warn("resource status without incidents and events", "error", err)
@@ -248,6 +274,9 @@ func (s *Service) ResourceStatus(ctx context.Context, ids []string) (map[string]
 	out := map[string]api.Status{}
 	for _, id := range ids {
 		st := worse(probes[id].Status, reported[id])
+		if o, ok := overrides[id]; ok {
+			st = o
+		}
 		if severity(st) > 0 {
 			out[id] = st
 		}

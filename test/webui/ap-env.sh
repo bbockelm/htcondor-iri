@@ -94,7 +94,7 @@ IRI_WEB_ENABLE = true
 IRI_WEB_PROVIDER = stub
 IRI_WEB_CLIENT_ID = iri-web
 IRI_WEB_CLIENT_SECRET_FILE = /etc/htcondor-iri/web-client-secret
-IRI_WEB_ADMINS = ops
+IRI_ADMINS = ops
 EOF
 cat >"$IRI_SLOT_DIR/etc/users.map" <<EOF
 SCITOKENS "$iss,alice-sub" alice

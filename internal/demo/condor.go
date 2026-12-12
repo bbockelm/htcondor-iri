@@ -194,6 +194,7 @@ HTCONDORDB_SYNC_SCHEDD = true
 VALID_SPOOL_FILES = $(VALID_SPOOL_FILES) htcondordb sessions_*
 HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = condor@$(UID_DOMAIN)
 HTCONDORDB_TABLE_IRI_EVENTS_OWNER = condor@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_SERVICE_OWNER = condor@$(UID_DOMAIN)
 
 # --- htcondor-iri, co-located; the demo's front end serves
 # {{.PublicURL}} and passes everything but /idp to it ---
@@ -239,7 +240,7 @@ IRI_WEB_ENABLE = true
 IRI_WEB_PROVIDER = demo
 IRI_WEB_CLIENT_ID = {{.WebClientID}}
 IRI_WEB_SCOPES = openid profile email
-IRI_WEB_ADMINS = {{.Admin}}
+IRI_ADMINS = {{.Admin}}
 {{if .Extra}}
 # --- the caller's additions (Options.Config) ---
 {{.Extra}}

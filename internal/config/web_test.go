@@ -60,8 +60,8 @@ func TestWebEnabled(t *testing.T) {
 	if !slices.Equal(w.Scopes, []string{"openid", "email", "org.cilogon.userinfo"}) {
 		t.Errorf("scopes %q", w.Scopes)
 	}
-	if !slices.Equal(w.Admins, []string{"alice", "ops.admin"}) {
-		t.Errorf("admins %q", w.Admins)
+	if !slices.Equal(c.Admins, []string{"alice", "ops.admin"}) {
+		t.Errorf("admins %q", c.Admins)
 	}
 	if w.SessionLifetime != time.Hour || w.ActivityWindow != 24*time.Hour {
 		t.Errorf("durations %v %v", w.SessionLifetime, w.ActivityWindow)
@@ -130,5 +130,41 @@ func TestWebProviderWithDiscovery(t *testing.T) {
 		"IRI_AUTH_cilogon_DISCOVERY_URL", "https://cilogon.org/.well-known/openid-configuration"))
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAdmins(t *testing.T) {
+	cases := []struct {
+		name    string
+		kv      []string
+		want    []string
+		warning string
+	}{
+		{"none", nil, nil, ""},
+		{"IRI_ADMINS", []string{"IRI_ADMINS", "alice, ops"}, []string{"alice", "ops"}, ""},
+		{"former name", []string{"IRI_WEB_ADMINS", "ops"}, []string{"ops"}, "IRI_WEB_ADMINS is deprecated"},
+		{"both", []string{"IRI_ADMINS", "alice", "IRI_WEB_ADMINS", "ops"}, []string{"alice"}, "IRI_WEB_ADMINS is ignored"},
+	}
+	for _, c := range cases {
+		cfg, err := FromParams(with(minimal(), c.kv...))
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if !slices.Equal(cfg.Admins, c.want) {
+			t.Errorf("%s: admins %q, want %q", c.name, cfg.Admins, c.want)
+		}
+		warned := ""
+		for _, w := range cfg.Warnings {
+			if strings.Contains(w, "IRI_WEB_ADMINS") {
+				warned = w
+			}
+		}
+		if (c.warning == "") != (warned == "") || !strings.Contains(warned, c.warning) {
+			t.Errorf("%s: warning %q, want %q", c.name, warned, c.warning)
+		}
+	}
+	// Applies without the web interface.
+	if _, err := FromParams(with(minimal(), "IRI_ADMINS", "alice bob;rm")); err == nil || !strings.Contains(err.Error(), "IRI_ADMINS") {
+		t.Errorf("bad IRI_ADMINS: %v", err)
 	}
 }

@@ -6,14 +6,15 @@ An IRI Facility API v2 server in Go in front of one HTCondor schedd (an Access P
 
 | Path | What |
 |---|---|
-| `cmd/htcondor-iri` | The one binary: `serve`, `config check`, `incident`, `event`, `issuer`, `fsop`, `demo` |
+| `cmd/htcondor-iri` | The one binary: `serve`, `config check`, `incident`, `event`, `mode`, `resource`, `issuer`, `fsop`, `demo` |
 | `cmd/iri-test-issuer` | A local token issuer and revocation DNS zone for tests |
 | `iri` | The `http.Handler`: routing, auth, validation, errors, the served OpenAPI overlay. No mode logic; backends come in as interfaces |
 | `api` | Code generated from the pinned spec (`api.gen.go`, committed) |
 | `spec` | The pinned IRI v2 OpenAPI document, embedded |
 | `backend/apcompute`, `backend/cecompute`, `backend/jobspec` | Jobs on an AP and on a CE; JobSpec translation and job state |
 | `backend/tasks`, `fsop` | Filesystem tasks as local-universe jobs; the operations themselves, run inside a task job on `os.Root` |
-| `backend/status`, `backend/memstatus`, `store` | Status, incidents and events (htcondordb tables) |
+| `backend/status`, `store` | Status, incidents, events, the service mode and status overrides (htcondordb tables) |
+| `internal/admin` | The admin operations (mode, incidents, events, status overrides) the API, CLI and web interface share; `Operations` is the registry `TestAdminSymmetry` checks every surface against |
 | `account/*` | Account sources: `htcondor`, `slurm`, `none`, and the project map |
 | `auth/*`, `principal` | Bearer-token authenticators (`amsc_keycard`, `oidc`) and the caller's identity |
 | `condor` | The schedd and htcondordb connection, acting as a user (IDTOKENs or SciTokens) |

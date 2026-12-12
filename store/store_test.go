@@ -202,3 +202,59 @@ func TestNewSyntaxRows(t *testing.T) {
 		t.Errorf("new-syntax row: %+v %v", ev, err)
 	}
 }
+
+func TestServiceStateRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	db := NewMemory()
+	s := New(db)
+	st, err := s.ServiceState(ctx)
+	if err != nil || st.Mode.Mode != ModeNormal || len(st.Overrides) != 0 {
+		t.Fatalf("empty table: %+v %v", st, err)
+	}
+	until := t0.Add(time.Hour)
+	m := Mode{Mode: ModeMaintenance, Message: `"quoted" \ message`, Until: &until, Since: t0, SetBy: "root (sudo by ops)", IncidentID: "inc-1"}
+	if err := s.PutMode(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutMode(ctx, Mode{Mode: "off"}); err == nil {
+		t.Error("an unknown mode was stored")
+	}
+	for _, o := range []Override{
+		{ResourceID: "r2", Status: api.Down, Reason: "drained", Since: t0, SetBy: "ops"},
+		{ResourceID: "r1", Status: api.Up, Since: t0},
+	} {
+		if err := s.PutOverride(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.PutOverride(ctx, Override{ResourceID: "r3", Status: "sideways"}); err == nil {
+		t.Error("an override with an unknown status was stored")
+	}
+	st, err = s.ServiceState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode.Mode != m.Mode || st.Mode.Message != m.Message || st.Mode.Until == nil || !st.Mode.Until.Equal(until) ||
+		!st.Mode.Since.Equal(t0) || st.Mode.SetBy != m.SetBy || st.Mode.IncidentID != "inc-1" {
+		t.Errorf("mode round trip: %+v", st.Mode)
+	}
+	if len(st.Overrides) != 2 || st.Overrides[0].ResourceID != "r1" || st.Overrides[1].Reason != "drained" || st.Overrides[1].Status != api.Down {
+		t.Errorf("overrides %+v", st.Overrides)
+	}
+	if err := s.DeleteOverride(ctx, "r2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteOverride(ctx, "r2"); err != nil {
+		t.Errorf("deleting an absent override: %v", err)
+	}
+	if st, _ := s.ServiceState(ctx); len(st.Overrides) != 1 {
+		t.Errorf("after delete: %+v", st.Overrides)
+	}
+	// A mode this version does not know refuses changes.
+	if err := db.Put(ctx, ServiceTable, map[string]string{"mode": "MyType = \"IriServiceMode\"\nMode = \"frozen\"\nSince = 1\n"}); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := s.ServiceState(ctx); st.Mode.Mode != ModeReadOnly {
+		t.Errorf("an unknown stored mode reads as %q", st.Mode.Mode)
+	}
+}

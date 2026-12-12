@@ -55,7 +55,9 @@ curl -s https://iri.example.org/api/v2/status/resources | jq '.[] | {id, name, r
 
 A resource's `current_status` is `up`, `degraded`, `down` or `unknown`. The compute resource is `down` while the schedd does not answer. A server on the schedd's host also checks each filesystem root, which is `down` while it does not answer.
 
-Operators record outages and maintenance as incidents (`GET /status/incidents`), each with events (`GET /status/events`) that change resources' status. While the schedd cannot be reached the server reports an incident of its own. The status group never names users, projects or jobs.
+Operators record outages and maintenance as incidents (`GET /status/incidents`), each with events (`GET /status/events`) that change resources' status, and can fix a resource's `current_status` until they clear it. While the schedd cannot be reached the server reports an incident of its own. The status group never names users, projects or jobs.
+
+The facility can also make the whole service read-only, or put it in maintenance: reads go on, and changes answer `503` ([Read-only and maintenance](errors.md#read-only-and-maintenance)).
 
 ## Identity
 

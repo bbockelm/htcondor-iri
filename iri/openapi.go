@@ -25,7 +25,8 @@ type openAPIDoc struct {
 //   - securitySchemes: the bearer scheme, described;
 //   - every operation this deployment does not implement is removed;
 //   - every remaining operation with a registered operation relation
-//     carries exactly that relation in x-iri-relation.
+//     carries exactly that relation in x-iri-relation;
+//   - the extensions are added under ExtensionTag.
 func (h *handler) document(origin string) (map[string]any, error) {
 	h.openapi.once.Do(func() {
 		h.openapi.doc, h.openapi.err = h.overlay()
@@ -112,6 +113,7 @@ func (h *handler) overlay() (map[string]any, error) {
 			delete(paths, path)
 		}
 	}
+	extensionDocument(doc, h.deps.Extensions)
 	return doc, nil
 }
 

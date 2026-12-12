@@ -365,14 +365,14 @@ func TestBuildKeepsWeb(t *testing.T) {
 	if second.web != first.web {
 		t.Error("a reconfig that changed nothing of the web interface rebuilt it")
 	}
-	knobs["IRI_WEB_ADMINS"] = "alice"
+	knobs["IRI_ADMINS"] = "alice"
 	_, third, err := s.build(load(), second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer third.web.Close()
 	if third.web == second.web || third.web == nil {
-		t.Error("a changed IRI_WEB_ADMINS kept the old web interface")
+		t.Error("a changed IRI_ADMINS kept the old web interface")
 	}
 	started := load()
 	knobs["IRI_WEB_ENABLE"] = "false"

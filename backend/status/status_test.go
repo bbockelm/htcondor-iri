@@ -391,3 +391,46 @@ func TestNewNeedsStore(t *testing.T) {
 		t.Error("New without a store succeeded")
 	}
 }
+
+func TestOverrideReplacesStatus(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.fsState["/scratch"] = Probe{Status: api.Down}
+	if err := f.st.PutEvents(ctx, store.Event{ID: "e-dtn", Status: api.Degraded, OccurredAt: t0.Add(-time.Hour), ResourceID: dtn}); err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range []store.Override{
+		{ResourceID: pool, Status: api.Down, Reason: "drained", Since: t0},
+		// An override of up hides a failing probe.
+		{ResourceID: scratch, Status: api.Up, Since: t0},
+		{ResourceID: dtn, Status: api.Unknown, Since: t0},
+	} {
+		if err := f.st.PutOverride(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := f.statuses(t)
+	want := map[string]api.Status{pool: api.Down, home: api.Up, scratch: api.Up}
+	if len(got) != len(want) {
+		t.Errorf("statuses %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %q, want %q (all: %v)", k, got[k], v, got)
+		}
+	}
+	// Cleared, the probes and events decide again (after the cache, or at
+	// once after Invalidate).
+	for _, id := range []string{pool, scratch, dtn} {
+		if err := f.st.DeleteOverride(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := f.statuses(t); got[pool] != api.Down {
+		t.Errorf("the cached records changed before their TTL: %v", got)
+	}
+	f.svc.Invalidate()
+	if got := f.statuses(t); got[pool] != api.Up || got[scratch] != api.Down || got[dtn] != api.Degraded {
+		t.Errorf("after clearing: %v", got)
+	}
+}

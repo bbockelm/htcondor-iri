@@ -18,7 +18,7 @@ export const scheddHost = process.env.SCHEDD_HOST || 'ap.webtest.test';
 // The identities test/webui/run.sh and ap-env.sh map.
 export const alice = { sub: 'alice-sub', user: 'alice' };
 export const bob = { sub: 'bob-sub', user: 'bob' };
-export const ops = { sub: 'ops-sub', user: 'ops' }; // IRI_WEB_ADMINS
+export const ops = { sub: 'ops-sub', user: 'ops' }; // IRI_ADMINS
 
 /** Checks the environment; call from each spec's beforeAll. */
 export function setup() {

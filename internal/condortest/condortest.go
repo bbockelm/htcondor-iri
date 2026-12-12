@@ -278,6 +278,9 @@ type Env struct {
 	Filesystems map[string]string
 	// Users are the demo users.
 	Users []string
+	// Binary is the htcondor-iri binary the environment runs, for tests
+	// that run its commands or another server.
+	Binary string
 
 	in       *demo.Instance
 	setup    *Setup
@@ -330,6 +333,7 @@ func start(o Options, bins binaries) (*Env, error) {
 	env.ComputeID = env.in.Info.ComputeID
 	env.Filesystems = env.in.Info.Filesystems
 	env.Users = env.in.State.Users
+	env.Binary = bins.iri
 	return env, nil
 }
 
