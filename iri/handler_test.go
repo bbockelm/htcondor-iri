@@ -592,3 +592,56 @@ func TestAccountRendering(t *testing.T) {
 	}
 	checkProblem(t, e.get("/api/v2/account/projects/p2", goodToken), http.StatusNotFound)
 }
+
+// TestURLsUsePublicURL checks every URL the server writes in a body is
+// built from the configured public URL, whatever Host or forwarding headers
+// the request carried.
+func TestURLsUsePublicURL(t *testing.T) {
+	const pub = "https://gw.example.org/iri"
+	e := newEnv(t, func(d *Deps) { allDeps(d); d.PublicURL = pub + "/" })
+	proxy := []string{"X-Forwarded-Host", "inner.example.net", "X-Forwarded-Proto", "http", "X-Forwarded-Prefix", "/other"}
+	var walk func(path string, v any)
+	urls := 0
+	walk = func(path string, v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			for k, c := range v {
+				walk(path+"."+k, c)
+			}
+		case []any:
+			for _, c := range v {
+				walk(path, c)
+			}
+		case string:
+			// Profiles and curies name specification documents, not this server.
+			if !strings.Contains(v, "://") || strings.HasPrefix(v, "https://support.example.org") || strings.HasPrefix(v, "https://iri.science/") {
+				return
+			}
+			urls++
+			if !strings.HasPrefix(v, pub+"/") {
+				t.Errorf("%s = %q, not under %s", path, v, pub)
+			}
+		}
+	}
+	for _, c := range []struct{ method, path, body string }{
+		{"GET", "/api/v2/facility", ""},
+		{"GET", "/api/v2/facility/sites/" + siteID, ""},
+		{"GET", "/api/v2/status/resources", ""},
+		{"POST", "/api/v2/compute/job/" + computeID, `{"executable":"/bin/true"}`},
+		{"POST", "/api/v2/filesystem/ls/" + fsID, `{"path":"/home/alice"}`},
+		{"GET", "/api/v2/task/task-ls", ""},
+		{"GET", "/api/v2/nowhere", ""},
+	} {
+		var body io.Reader
+		if c.body != "" {
+			body = strings.NewReader(c.body)
+		}
+		r := e.do(c.method, c.path, goodToken, body, proxy...)
+		var v any
+		r.json(t, &v)
+		walk(c.path, v)
+	}
+	if urls < 20 {
+		t.Errorf("only %d URLs checked", urls)
+	}
+}

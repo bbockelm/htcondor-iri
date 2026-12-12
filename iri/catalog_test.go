@@ -144,6 +144,8 @@ func TestResourceFilters(t *testing.T) {
 		"?modified_since=2026-12-01T12:00:00Z":                   2,
 		"?limit=0":                                               0,
 		"?resource_type=urn:doe-iri:resource:compute":            1,
+		"?capability=":                                           0,
+		"?offset=149551536405547076519225723357013175089":        0,
 	} {
 		if got := count(q); got != want {
 			t.Errorf("%s: %d resources, want %d", q, got, want)

@@ -3,7 +3,9 @@ package iri
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/getkin/kin-openapi/openapi3"
@@ -29,6 +31,7 @@ func newValidator() (*validator, error) {
 	}
 	// Match on path alone, whatever host the client used.
 	doc.Servers = nil
+	allowEmptyStrings(doc)
 	router, err := gorillamux.NewRouter(doc)
 	if err != nil {
 		return nil, fmt.Errorf("build validation router: %w", err)
@@ -37,6 +40,7 @@ func newValidator() (*validator, error) {
 }
 
 func (v *validator) validate(r *http.Request, op operation) *Error {
+	clampUnboundedIntegers(r)
 	route, params, err := v.router.FindRoute(r)
 	if err != nil {
 		// The classifier found the operation, so this cannot happen;
@@ -63,6 +67,47 @@ func (v *validator) validate(r *http.Request, op operation) *Error {
 		return nil
 	}
 	return validationProblem(err)
+}
+
+// allowEmptyStrings marks query parameters that accept "" as allowing an
+// empty value. kin-openapi refuses "?name=" unless allowEmptyValue is set,
+// even when the schema is a plain string (or a list of them); the spec
+// never sets it.
+func allowEmptyStrings(doc *openapi3.T) {
+	for _, item := range doc.Paths.Map() {
+		for _, op := range item.Operations() {
+			for _, ref := range op.Parameters {
+				p := ref.Value
+				if p == nil || p.In != openapi3.ParameterInQuery || p.Schema == nil || p.Schema.Value == nil {
+					continue
+				}
+				s := p.Schema.Value
+				if s.VisitJSON("") == nil || s.VisitJSON([]any{""}) == nil {
+					p.AllowEmptyValue = true
+				}
+			}
+		}
+	}
+}
+
+// clampUnboundedIntegers rewrites an offset too large for an int to the
+// largest int. The spec gives offset no maximum, so any decimal is valid;
+// past the end of a list every value means the same empty page.
+func clampUnboundedIntegers(r *http.Request) {
+	q := r.URL.Query()
+	changed := false
+	for i, v := range q["offset"] {
+		if v == "" || strings.Trim(v, "0123456789") != "" {
+			continue
+		}
+		if _, err := strconv.Atoi(v); err != nil {
+			q["offset"][i] = strconv.Itoa(math.MaxInt)
+			changed = true
+		}
+	}
+	if changed {
+		r.URL.RawQuery = q.Encode()
+	}
 }
 
 // validationProblem turns kin-openapi's errors into a 400 naming each
