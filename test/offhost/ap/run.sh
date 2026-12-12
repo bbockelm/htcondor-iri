@@ -142,7 +142,7 @@ echo "$meta" > "$out/metadata.json"
 echo "$jwks" > "$out/jwks.json"
 if python3 -c 'import json,sys; m=json.loads(sys.argv[1]); k=json.loads(sys.argv[2])
 assert m["issuer"]==sys.argv[3] and m["jwks_uri"]==sys.argv[3]+"/jwks"
-assert len(k["keys"])==1 and k["keys"][0]["alg"]=="ES256" and "d" not in k["keys"][0]' "$meta" "$jwks" "$ISSUER"; then
+assert len(k["keys"])==1 and k["keys"][0]["alg"]=="RS256" and "d" not in k["keys"][0]' "$meta" "$jwks" "$ISSUER"; then
     result issuer-https PASS "the AP fetches the issuer metadata and JWKS over HTTPS"
 else
     result issuer-https FAIL "issuer metadata or JWKS wrong: $out/metadata.json $out/jwks.json"
@@ -203,8 +203,38 @@ else
 fi
 docker exec $REMOTE cat /tmp/iri-serve.log > "$out/serve.log" || true
 
+echo "== serve started as root gives up root and still sees a rotation"
+jwks_count() { docker exec $AP curl -sf "$ISSUER/jwks" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["keys"]))'; }
+docker exec -u 0 $REMOTE pkill -x htcondor-iri || true
+poll 30 "server stopped" docker exec $REMOTE bash -c '! pgrep -x htcondor-iri'
+# A rotation by root keeps the keystore the service account's.
+docker exec -u 0 $REMOTE /usr/sbin/htcondor-iri issuer rotate > "$out/rotate-root-1.txt"
+docker exec -d -u 0 $REMOTE bash -c 'exec /usr/sbin/htcondor-iri serve > /tmp/iri-serve-root.log 2>&1'
+rootstart=PASS why=""
+if ! poll 30 "root-started server answering" docker exec $AP curl -sf "$ISSUER/jwks"; then
+    rootstart=FAIL why="the root-started server never answered"
+else
+    pid=$(docker exec $REMOTE pgrep -x htcondor-iri)
+    uids=$(docker exec $REMOTE awk '/^Uid:/{print $2,$3,$4,$5}' /proc/$pid/status)
+    svc=$(docker exec $REMOTE id -u htcondor-iri)
+    before=$(jwks_count)
+    docker exec -u 0 $REMOTE /usr/sbin/htcondor-iri issuer rotate > "$out/rotate-root-2.txt"
+    owners=$(docker exec $REMOTE stat -c %U /var/lib/htcondor-iri/state /var/lib/htcondor-iri/state/issuer.json /var/lib/htcondor-iri/state/issuer.json.lock | sort -u | tr '\n' ' ')
+    if [[ "$uids" != "$svc $svc $svc $svc" ]]; then
+        rootstart=FAIL why="server uids are $uids, not $svc"
+    elif [[ "$owners" != "htcondor-iri " ]]; then
+        rootstart=FAIL why="keystore owned by $owners"
+    elif ! poll 150 "rotation visible in the JWKS" bash -c "[[ \$(docker exec $AP curl -sf '$ISSUER/jwks' | python3 -c 'import json,sys; print(len(json.load(sys.stdin)[\"keys\"]))') == $((before + 1)) ]]"; then
+        rootstart=FAIL why="the JWKS kept $before keys after a rotation"
+    else
+        why="uids $uids; keystore owned by htcondor-iri after two root rotations; JWKS went from $before to $((before + 1)) keys"
+    fi
+fi
+result root-start $rootstart "$why"
+docker exec $REMOTE cat /tmp/iri-serve-root.log > "$out/serve-root.log" || true
+
 # Verdict: every expected result present and PASS.
-expected=(issuer-https locate submit cross-user service-scope complete output-file schedd-log no-fallback refused refused-nothing-queued)
+expected=(issuer-https locate submit cross-user service-scope complete output-file schedd-log no-fallback refused refused-nothing-queued root-start)
 rc=0
 for t in "${expected[@]}"; do
     s=$(python3 -c 'import json,sys

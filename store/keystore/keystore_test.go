@@ -3,8 +3,13 @@ package keystore
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -73,10 +78,10 @@ func TestSealUnsealWithEachWrappingKey(t *testing.T) {
 	a, b := kek(t, "POOL"), kek(t, "SECOND")
 
 	s := open(t, path, nil, a, b)
-	if created, err := s.Ensure(ctx, ES256); err != nil || !created {
+	if created, err := s.Ensure(ctx); err != nil || !created {
 		t.Fatalf("Ensure = %v, %v", created, err)
 	}
-	if _, err := s.Add(ctx, RS256, time.Now()); err != nil {
+	if _, err := s.Add(ctx, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	want := keyIDs(t, s)
@@ -94,7 +99,7 @@ func TestSealUnsealWithEachWrappingKey(t *testing.T) {
 		if got := keyIDs(t, s); !slices.Equal(got, want) {
 			t.Errorf("with %s: keys = %v, want %v", k.ID, got, want)
 		}
-		if created, err := s.Ensure(ctx, ES256); err != nil || created {
+		if created, err := s.Ensure(ctx); err != nil || created {
 			t.Errorf("with %s: Ensure on a populated store = %v, %v", k.ID, created, err)
 		}
 		_ = s.Close()
@@ -116,13 +121,22 @@ func TestSealUnsealWithEachWrappingKey(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if bytes.Contains(raw, der) {
+		if bytes.Contains(raw, der) || bytes.Contains(raw, []byte(base64.StdEncoding.EncodeToString(der))) {
 			t.Errorf("key %s is stored in the clear", k.ID)
 		}
 	}
+	// Nothing but the keystore, its lock and no leftover temporary file.
+	ents, _ := os.ReadDir(filepath.Dir(path))
+	var names []string
+	for _, e := range ents {
+		names = append(names, e.Name())
+	}
+	if !slices.Equal(names, []string{FileName, FileName + ".lock"}) {
+		t.Errorf("state directory holds %v", names)
+	}
 }
 
-// readAll concatenates every file in dir (the database and its WAL).
+// readAll concatenates every file in dir.
 func readAll(t *testing.T, dir string) []byte {
 	t.Helper()
 	ents, err := os.ReadDir(dir)
@@ -138,7 +152,7 @@ func readAll(t *testing.T, dir string) []byte {
 		out = append(out, b...)
 	}
 	if len(out) == 0 {
-		t.Fatal("no database bytes read")
+		t.Fatal("no keystore bytes read")
 	}
 	return out
 }
@@ -150,7 +164,7 @@ func TestAddedSigningKeyGetsAWrapping(t *testing.T) {
 	path := filepath.Join(t.TempDir(), FileName)
 	a, c := kek(t, "POOL"), kek(t, "NEW")
 	s := open(t, path, nil, a)
-	if _, err := s.Ensure(ctx, ES256); err != nil {
+	if _, err := s.Ensure(ctx); err != nil {
 		t.Fatal(err)
 	}
 	want := keyIDs(t, s)
@@ -175,7 +189,7 @@ func TestUnopenableMasterIsNeverReplaced(t *testing.T) {
 	path := filepath.Join(t.TempDir(), FileName)
 	a := kek(t, "POOL")
 	s := open(t, path, nil, a)
-	if _, err := s.Ensure(ctx, ES256); err != nil {
+	if _, err := s.Ensure(ctx); err != nil {
 		t.Fatal(err)
 	}
 	want := keyIDs(t, s)
@@ -217,7 +231,7 @@ func TestConcurrentFirstOpen(t *testing.T) {
 		}
 		defer func() { _ = stores[i].Close() }()
 	}
-	if _, err := stores[0].Ensure(ctx, ES256); err != nil {
+	if _, err := stores[0].Ensure(ctx); err != nil {
 		t.Fatal(err)
 	}
 	want := keyIDs(t, stores[0])
@@ -234,7 +248,7 @@ func TestRotation(t *testing.T) {
 	clock := func() time.Time { return now }
 	s := open(t, filepath.Join(t.TempDir(), FileName), clock, kek(t, "POOL"))
 
-	if _, err := s.Ensure(ctx, ES256); err != nil {
+	if _, err := s.Ensure(ctx); err != nil {
 		t.Fatal(err)
 	}
 	keys, _ := s.Keys(ctx)
@@ -244,7 +258,7 @@ func TestRotation(t *testing.T) {
 	}
 
 	lead, retain := 15*time.Minute, 25*time.Minute
-	k2, err := s.Rotate(ctx, ES256, lead, retain)
+	k2, err := s.Rotate(ctx, lead, retain)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +294,7 @@ func TestRotation(t *testing.T) {
 	// A rotation after the old key's retirement deletes it, and leaves
 	// k2 retiring and k3 pending.
 	now = switchAt.Add(retain)
-	k3, err := s.Rotate(ctx, RS256, lead, retain)
+	k3, err := s.Rotate(ctx, lead, retain)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,37 +307,111 @@ func TestRotation(t *testing.T) {
 	}
 }
 
-// A row whose sealed key belongs to another row is refused, not published
-// under the wrong id.
-func TestSwappedRowRefused(t *testing.T) {
+// An entry whose sealed key belongs to another entry is refused, not
+// published under the wrong id.
+func TestSwappedEntryRefused(t *testing.T) {
 	ctx := context.Background()
-	s := open(t, filepath.Join(t.TempDir(), FileName), nil, kek(t, "POOL"))
-	a, err := s.Add(ctx, ES256, time.Now())
-	if err != nil {
+	path := filepath.Join(t.TempDir(), FileName)
+	s := open(t, path, nil, kek(t, "POOL"))
+	if _, err := s.Add(ctx, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	b, err := s.Add(ctx, ES256, time.Now())
-	if err != nil {
+	if _, err := s.Add(ctx, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.ExecContext(ctx, `
-		UPDATE issuer_keys SET
-			nonce  = (SELECT nonce  FROM issuer_keys WHERE kid = ?),
-			sealed = (SELECT sealed FROM issuer_keys WHERE kid = ?)
-		WHERE kid = ?`, b.ID, b.ID, a.ID); err != nil {
-		t.Fatal(err)
-	}
-	_, err = s.Keys(ctx)
+	edit(t, path, func(d *document) {
+		d.IssuerKeys[0].Nonce, d.IssuerKeys[0].Sealed = d.IssuerKeys[1].Nonce, d.IssuerKeys[1].Sealed
+	})
+	_, err := s.Keys(ctx)
 	if err == nil || !strings.Contains(err.Error(), "does not match its id") {
 		t.Fatalf("Keys err = %v", err)
 	}
 }
 
-func TestGenerateRefusesOtherAlgorithms(t *testing.T) {
-	for _, alg := range []string{"HS256", "none", "ES384", ""} {
-		if _, err := Generate(alg); err == nil {
-			t.Errorf("Generate(%q) succeeded", alg)
+// A stored key that is not RSA, such as a P-256 key sealed correctly under
+// its own thumbprint, is refused.
+func TestNonRSAKeyRefused(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), FileName)
+	s := open(t, path, nil, kek(t, "POOL"))
+	ec, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kid, err := thumbprint(ec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(ec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce, sealed, err := s.aead.Seal(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, alg := range []string{"ES256", RS256} {
+		edit(t, path, func(d *document) {
+			d.IssuerKeys = []issuerKey{{KID: kid, Alg: alg, Nonce: nonce, Sealed: sealed, Created: seconds(time.Now()), ActiveFrom: seconds(time.Now())}}
+		})
+		if _, err := s.Keys(ctx); err == nil || !strings.Contains(err.Error(), "is not an RS256 key") {
+			t.Errorf("alg %s: Keys err = %v", alg, err)
 		}
+	}
+}
+
+// New keys are RSABits-bit RSA.
+func TestGenerateIsRSA(t *testing.T) {
+	k, err := Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, ok := k.(*rsa.PrivateKey)
+	if !ok || r.N.BitLen() != RSABits {
+		t.Fatalf("Generate = %T", k)
+	}
+}
+
+// A file that does not parse, or has another format version, stops Open
+// and is left as it was.
+func TestUnreadableFileRefusedAndKept(t *testing.T) {
+	ctx := context.Background()
+	for name, content := range map[string]string{
+		"garbage":     "not json",
+		"truncated":   `{"version": 1, "master_keys": [`,
+		"new version": `{"version": 2, "master_keys": [], "issuer_keys": []}`,
+	} {
+		path := filepath.Join(t.TempDir(), FileName)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(ctx, path, Options{KEKs: []crypt.KEK{kek(t, "POOL")}}); err == nil {
+			t.Errorf("%s: Open succeeded", name)
+		}
+		if got, _ := os.ReadFile(path); string(got) != content {
+			t.Errorf("%s: file changed to %q", name, got)
+		}
+	}
+}
+
+// edit rewrites the keystore file through fn.
+func edit(t *testing.T, path string, fn func(*document)) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d document
+	if err := json.Unmarshal(raw, &d); err != nil {
+		t.Fatal(err)
+	}
+	fn(&d)
+	raw, err = json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

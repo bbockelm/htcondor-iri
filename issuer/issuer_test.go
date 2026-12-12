@@ -41,9 +41,9 @@ func (f *fakeKeys) set(keys ...keystore.Key) {
 	f.keys = keys
 }
 
-func newKey(t *testing.T, alg string, activeFrom time.Time) keystore.Key {
+func newKey(t *testing.T, activeFrom time.Time) keystore.Key {
 	t.Helper()
-	s, err := keystore.Generate(alg)
+	s, err := keystore.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func newKey(t *testing.T, alg string, activeFrom time.Time) keystore.Key {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return keystore.Key{ID: base64.RawURLEncoding.EncodeToString(tp), Algorithm: alg, Signer: s,
+	return keystore.Key{ID: base64.RawURLEncoding.EncodeToString(tp), Algorithm: keystore.RS256, Signer: s,
 		Created: activeFrom, ActiveFrom: activeFrom}
 }
 
@@ -120,11 +120,11 @@ func payload(t *testing.T, tok string) (header, claims map[string]any) {
 // cedar's verifier (which follows scitokens-cpp) accepts it after fetching
 // the issuer metadata and key set from the issuer's own routes.
 func TestUserTokenVerifiesLikeHTCondor(t *testing.T) {
-	for _, alg := range []string{keystore.ES256, keystore.RS256} {
+	for _, alg := range []string{keystore.RS256} {
 		t.Run(alg, func(t *testing.T) {
 			now := time.Now().Truncate(time.Second)
 			keys := &fakeKeys{}
-			k := newKey(t, alg, now.Add(-time.Hour))
+			k := newKey(t, now.Add(-time.Hour))
 			keys.set(k)
 			srv := newServer(t, keys, func() time.Time { return now }, nil)
 
@@ -182,7 +182,7 @@ func TestUserTokenVerifiesLikeHTCondor(t *testing.T) {
 func TestAnyAudience(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	keys := &fakeKeys{}
-	keys.set(newKey(t, keystore.ES256, now.Add(-time.Minute)))
+	keys.set(newKey(t, now.Add(-time.Minute)))
 	srv := newServer(t, keys, func() time.Time { return now }, func(o *Options) { o.Audience = AnyAudience })
 	tok, err := srv.iss.UserToken(context.Background(), "bob")
 	if err != nil {
@@ -196,7 +196,7 @@ func TestAnyAudience(t *testing.T) {
 func TestServiceToken(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	keys := &fakeKeys{}
-	keys.set(newKey(t, keystore.ES256, now.Add(-time.Minute)))
+	keys.set(newKey(t, now.Add(-time.Minute)))
 	srv := newServer(t, keys, func() time.Time { return now }, nil)
 	tok, err := srv.iss.ServiceToken(context.Background())
 	if err != nil {
@@ -221,7 +221,7 @@ func TestServiceToken(t *testing.T) {
 
 func TestRefusedUsers(t *testing.T) {
 	keys := &fakeKeys{}
-	keys.set(newKey(t, keystore.ES256, time.Now().Add(-time.Minute)))
+	keys.set(newKey(t, time.Now().Add(-time.Minute)))
 	srv := newServer(t, keys, nil, nil)
 	for _, u := range []string{"", "root", "condor", "alice@example.org", "a b", "../alice", "-x", "alice,bob",
 		strings.Repeat("a", 65), "alice\n"} {
@@ -246,7 +246,7 @@ func TestCacheAndRotation(t *testing.T) {
 	now := t0
 	clock := func() time.Time { return now }
 	keys := &fakeKeys{}
-	k1 := newKey(t, keystore.ES256, t0.Add(-time.Hour))
+	k1 := newKey(t, t0.Add(-time.Hour))
 	keys.set(k1)
 	srv := newServer(t, keys, clock, func(o *Options) { o.Reload = time.Minute })
 	ctx := context.Background()
@@ -270,7 +270,7 @@ func TestCacheAndRotation(t *testing.T) {
 	// Rotation: k2 is published at once, signs from t0+15m; k1 retires
 	// 25 minutes after that.
 	switchAt := t0.Add(15 * time.Minute)
-	k2 := newKey(t, keystore.ES256, switchAt)
+	k2 := newKey(t, switchAt)
 	k1r := k1
 	k1r.RetireAt = switchAt.Add(25 * time.Minute)
 	keys.set(k1r, k2)
@@ -325,12 +325,12 @@ func TestOldKeyVerifiesAfterSwitch(t *testing.T) {
 	t0 := time.Now().Truncate(time.Second)
 	now := t0
 	keys := &fakeKeys{}
-	k1 := newKey(t, keystore.ES256, t0.Add(-time.Hour))
+	k1 := newKey(t, t0.Add(-time.Hour))
 	keys.set(k1)
 	srv := newServer(t, keys, func() time.Time { return now }, func(o *Options) { o.Reload = time.Second })
 	old := mustToken(t, srv.iss, "alice")
 
-	k2 := newKey(t, keystore.ES256, t0)
+	k2 := newKey(t, t0)
 	k1.RetireAt = t0.Add(15 * time.Minute)
 	keys.set(k1, k2)
 	now = t0.Add(5 * time.Minute)
@@ -346,7 +346,7 @@ func TestNoActiveKey(t *testing.T) {
 	if _, err := srv.iss.UserToken(context.Background(), "alice"); err == nil {
 		t.Error("minted with no keys")
 	}
-	keys.set(newKey(t, keystore.ES256, now.Add(time.Hour))) // only a pending key
+	keys.set(newKey(t, now.Add(time.Hour))) // only a pending key
 	srv2 := newServer(t, keys, func() time.Time { return now }, nil)
 	if _, err := srv2.iss.UserToken(context.Background(), "alice"); err == nil {
 		t.Error("minted with a key whose signing period has not begun")
@@ -359,7 +359,7 @@ func TestNoActiveKey(t *testing.T) {
 
 func TestRoutes(t *testing.T) {
 	keys := &fakeKeys{}
-	k := newKey(t, keystore.ES256, time.Now().Add(-time.Minute))
+	k := newKey(t, time.Now().Add(-time.Minute))
 	keys.set(k)
 	srv := newServer(t, keys, nil, nil)
 	get := func(path string) (int, http.Header, []byte) {
@@ -386,7 +386,7 @@ func TestRoutes(t *testing.T) {
 	if code != 200 || json.Unmarshal(b, &set) != nil || len(set.Keys) != 1 || set.Keys[0].KeyID != k.ID {
 		t.Fatalf("jwks: %d %s", code, b)
 	}
-	if !set.Keys[0].IsPublic() || set.Keys[0].Algorithm != "ES256" || set.Keys[0].Use != "sig" {
+	if !set.Keys[0].IsPublic() || set.Keys[0].Algorithm != "RS256" || set.Keys[0].Use != "sig" {
 		t.Errorf("jwks key %+v", set.Keys[0])
 	}
 	if strings.Contains(string(b), `"d"`) {

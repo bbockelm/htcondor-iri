@@ -17,7 +17,7 @@ func TestIssuerDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	is := c.Issuer
-	if is.URL != "https://iri.example.org/issuer" || is.Audience != "ap.example.org" || is.Algorithm != "ES256" ||
+	if is.URL != "https://iri.example.org/issuer" || is.Audience != "ap.example.org" ||
 		is.TokenLifetime != 20*time.Minute || is.KeyLead != 15*time.Minute || is.ServiceUser != "htcondor-iri" {
 		t.Errorf("defaults = %+v", is)
 	}
@@ -38,7 +38,6 @@ func TestIssuerExplicit(t *testing.T) {
 	c, err := FromParams(with(remote(),
 		"IRI_ISSUER_URL", "https://other.example.org:8443/iss/",
 		"IRI_ISSUER_AUDIENCE", "ANY",
-		"IRI_ISSUER_ALGORITHM", "rs256",
 		"IRI_ISSUER_TOKEN_LIFETIME", "600",
 		"IRI_ISSUER_KEY_LEAD", "60",
 		"IRI_SERVICE_USER", "irisvc"))
@@ -46,7 +45,7 @@ func TestIssuerExplicit(t *testing.T) {
 		t.Fatal(err)
 	}
 	is := c.Issuer
-	if is.URL != "https://other.example.org:8443/iss" || is.Audience != "ANY" || is.Algorithm != "RS256" ||
+	if is.URL != "https://other.example.org:8443/iss" || is.Audience != "ANY" ||
 		is.TokenLifetime != 10*time.Minute || is.KeyLead != time.Minute || is.ServiceUser != "irisvc" {
 		t.Errorf("issuer = %+v", is)
 	}
@@ -64,7 +63,6 @@ func TestIssuerRefusals(t *testing.T) {
 		{"under api", with(remote(), "IRI_ISSUER_URL", "https://iri.example.org/api/v2/issuer"), "IRI_ISSUER_URL"},
 		{"public url is http", with(remote(), "IRI_PUBLIC_URL", "http://iri.example.org"), "IRI_ISSUER_URL"},
 		{"no audience", with(remote(), "IRI_SCHEDD_NAME", "", "IRI_SCHEDD_ADDRESS", "<10.0.0.1:9618>"), "IRI_ISSUER_AUDIENCE"},
-		{"algorithm", with(remote(), "IRI_ISSUER_ALGORITHM", "HS256"), "IRI_ISSUER_ALGORITHM"},
 		{"lifetime", with(remote(), "IRI_ISSUER_TOKEN_LIFETIME", "0"), "IRI_ISSUER_TOKEN_LIFETIME"},
 		{"lead", with(remote(), "IRI_ISSUER_KEY_LEAD", "soon"), "IRI_ISSUER_KEY_LEAD"},
 		{"service user", with(remote(), "IRI_SERVICE_USER", "svc@example.org"), "IRI_SERVICE_USER"},

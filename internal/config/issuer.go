@@ -17,8 +17,6 @@ type Issuer struct {
 	// must list it in SCITOKENS_SERVER_AUDIENCE unless it is ANY. Default:
 	// the host part of IRI_SCHEDD_NAME.
 	Audience string
-	// Algorithm (IRI_ISSUER_ALGORITHM) of new keys: ES256 (default) or RS256.
-	Algorithm string
 	// TokenLifetime (IRI_ISSUER_TOKEN_LIFETIME, seconds) of each token.
 	// Default 1200.
 	TokenLifetime time.Duration
@@ -43,7 +41,6 @@ func readIssuer(r *reader, c *Config) Issuer {
 	is := Issuer{
 		URL:         strings.TrimRight(r.str("IRI_ISSUER_URL", ""), "/"),
 		Audience:    r.str("IRI_ISSUER_AUDIENCE", scheddHost(c.ScheddName)),
-		Algorithm:   strings.ToUpper(r.str("IRI_ISSUER_ALGORITHM", "ES256")),
 		ServiceUser: r.str("IRI_SERVICE_USER", "htcondor-iri"),
 	}
 	is.TokenLifetime = r.seconds("IRI_ISSUER_TOKEN_LIFETIME", 1200)
@@ -64,9 +61,6 @@ func readIssuer(r *reader, c *Config) Issuer {
 	}
 	if is.Audience == "" {
 		r.errf("IRI_ISSUER_AUDIENCE", "is required when IRI_SCHEDD_NAME does not name the schedd's host (use ANY to accept any audience)")
-	}
-	if is.Algorithm != "ES256" && is.Algorithm != "RS256" {
-		r.errf("IRI_ISSUER_ALGORITHM", "must be ES256 or RS256, not %q", is.Algorithm)
 	}
 	if is.ServiceUser == "" || strings.ContainsAny(is.ServiceUser, "@ \t") {
 		r.errf("IRI_SERVICE_USER", "%q is not a local account name", is.ServiceUser)

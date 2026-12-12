@@ -56,7 +56,7 @@ func TestIssuerCLI(t *testing.T) {
 	}
 
 	code, out, errs = issuer("init")
-	if code != 0 || !strings.Contains(out, "generated the first ES256 key") {
+	if code != 0 || !strings.Contains(out, "generated the first RS256 key") {
 		t.Fatalf("init: %d %s %s", code, out, errs)
 	}
 	for _, want := range []string{wantMapfileLine, "SCITOKENS_SERVER_AUDIENCE = $(SCITOKENS_SERVER_AUDIENCE) ap.example.org",
@@ -70,12 +70,12 @@ func TestIssuerCLI(t *testing.T) {
 	}
 
 	code, out, _ = issuer("list")
-	if code != 0 || strings.Count(out, "ES256") != 1 || !strings.Contains(out, "active (signing)") ||
+	if code != 0 || strings.Count(out, "RS256") != 1 || !strings.Contains(out, "active (signing)") ||
 		!strings.Contains(out, "sealed by: POOL") {
 		t.Fatalf("list: %d\n%s", code, out)
 	}
 
-	if code, out, errs = issuer("rotate"); code != 0 || !strings.Contains(out, "added ES256 key") {
+	if code, out, errs = issuer("rotate"); code != 0 || !strings.Contains(out, "added RS256 key") {
 		t.Fatalf("rotate: %d %s %s", code, out, errs)
 	}
 	code, out, _ = issuer("list")
@@ -94,9 +94,11 @@ func TestIssuerCLI(t *testing.T) {
 		}
 	}
 
-	if code, out, errs = issuer("rotate", "-now", "-algorithm", "rs256"); code != 0 || !strings.Contains(out, "added RS256 key") {
+	if code, out, errs = issuer("rotate", "-now"); code != 0 || !strings.Contains(out, "added RS256 key") {
 		t.Fatalf("rotate -now: %d %s %s", code, out, errs)
 	}
+	newKID := strings.Fields(strings.TrimPrefix(out, "added RS256 key "))[0]
+	newKID = strings.TrimSuffix(newKID, ";")
 	code, out, _ = issuer("list")
 	var signing string
 	for _, l := range strings.Split(out, "\n") {
@@ -104,7 +106,7 @@ func TestIssuerCLI(t *testing.T) {
 			signing = l
 		}
 	}
-	if code != 0 || !strings.Contains(signing, "RS256") {
+	if code != 0 || !strings.Contains(signing, newKID) {
 		t.Errorf("after rotate -now the signing key is %q:\n%s", signing, out)
 	}
 
@@ -137,7 +139,7 @@ func TestIssuerCLIRefusals(t *testing.T) {
 	if code != 1 || !strings.Contains(errs, "SEC_PASSWORD_DIRECTORY") {
 		t.Errorf("no signing key: %d %q", code, errs)
 	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(conf), "state", "issuer.db")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(filepath.Dir(conf), "state", "issuer.json")); !os.IsNotExist(err) {
 		t.Errorf("keystore created without a signing key: %v", err)
 	}
 

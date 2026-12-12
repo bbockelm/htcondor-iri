@@ -16,6 +16,7 @@ import (
 	htcconfig "github.com/htcondor/golang-htcondor/config"
 
 	"github.com/bbockelm/htcondor-iri/internal/config"
+	"github.com/bbockelm/htcondor-iri/internal/privdrop"
 	"github.com/bbockelm/htcondor-iri/issuer"
 	"github.com/bbockelm/htcondor-iri/store/keystore"
 )
@@ -53,13 +54,25 @@ func remoteIssuer(ctx context.Context, cfg *config.Config, log *slog.Logger) (*i
 	if err != nil {
 		return nil, nil, err
 	}
-	created, err := ks.Ensure(ctx, cfg.Issuer.Algorithm)
+	created, err := ks.Ensure(ctx)
 	if err != nil {
 		_ = ks.Close()
 		return nil, nil, err
 	}
 	if created {
-		log.Info("generated the first SciTokens issuer key", "algorithm", cfg.Issuer.Algorithm)
+		log.Info("generated the first SciTokens issuer key", "algorithm", keystore.RS256, "bits", keystore.RSABits)
+	}
+	// The server re-reads the keystore to see rotations; once it has given
+	// up root, the keystore must be the service account's.
+	if privdrop.Applies(cfg.DropPrivileges) {
+		id, err := privdrop.Lookup(ctx, cfg.ServiceUser)
+		if err == nil {
+			err = ks.Chown(id.UID, id.GID)
+		}
+		if err != nil {
+			_ = ks.Close()
+			return nil, nil, err
+		}
 	}
 	iss, err := newIssuer(cfg, ks)
 	if err != nil {
@@ -108,7 +121,6 @@ func runIssuer(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	file := fs.String("config", "", "root HTCondor configuration file (default: $CONDOR_CONFIG)")
 	now := fs.Bool("now", false, "rotate: sign with the new key immediately")
-	alg := fs.String("algorithm", "", "rotate: ES256 or RS256 (default IRI_ISSUER_ALGORITHM)")
 	mapLine := fs.Bool("mapfile-line", false, "schedd-config: print only the CERTIFICATE_MAPFILE line")
 	switch sub {
 	case "init", "list", "rotate", "jwks", "schedd-config":
@@ -144,12 +156,12 @@ func runIssuer(args []string, stdout, stderr io.Writer) int {
 
 	switch sub {
 	case "init":
-		created, err := ks.Ensure(ctx, cfg.Issuer.Algorithm)
+		created, err := ks.Ensure(ctx)
 		if err != nil {
 			return fail(err)
 		}
 		if created {
-			fmt.Fprintf(stdout, "# generated the first %s key in %s\n", cfg.Issuer.Algorithm, filepath.Join(cfg.StateDir, keystore.FileName))
+			fmt.Fprintf(stdout, "# generated the first %s key in %s\n", keystore.RS256, filepath.Join(cfg.StateDir, keystore.FileName))
 		} else {
 			fmt.Fprintf(stdout, "# the keystore in %s already holds keys\n", filepath.Join(cfg.StateDir, keystore.FileName))
 		}
@@ -165,15 +177,11 @@ func runIssuer(args []string, stdout, stderr io.Writer) int {
 		}
 		printKeys(stdout, cfg, keys, wraps, time.Now())
 	case "rotate":
-		a := cfg.Issuer.Algorithm
-		if *alg != "" {
-			a = strings.ToUpper(*alg)
-		}
 		lead := cfg.Issuer.KeyLead
 		if *now {
 			lead = 0
 		}
-		k, err := ks.Rotate(ctx, a, lead, cfg.Issuer.KeyRetain())
+		k, err := ks.Rotate(ctx, lead, cfg.Issuer.KeyRetain())
 		if err != nil {
 			return fail(err)
 		}

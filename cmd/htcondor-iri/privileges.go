@@ -14,7 +14,8 @@ import (
 // IRI_DROP_PRIVILEGES is false. Otherwise it does nothing.
 //
 // What needed root has been read before: the signing key, the TLS key
-// pair, IRI_LOG, the listener. After the drop, files the server re-reads
+// pair, IRI_LOG, the listener; off-host, the issuer keystore has been
+// given to IRI_SERVICE_USER. After the drop, files the server re-reads
 // while running (the OIDC mapfile, the AmSC project map, both reloaded
 // when they change) must be readable by IRI_SERVICE_USER, and a replaced
 // signing key or TLS key takes effect only on restart; condor_reconfig

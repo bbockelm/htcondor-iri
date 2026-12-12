@@ -193,10 +193,14 @@ Static facts come from configuration. Facts that operators change while the serv
 - The `iri_*` tables are owned by the `htcondor-iri` identity with htcondordb's per-table owner knobs, `HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = htcondor-iri@<domain>` and `HTCONDORDB_TABLE_IRI_EVENTS_OWNER = htcondor-iri@<domain>`. Every other session, DAEMON included, is refused writes; reads are unchanged. Ownership only restricts: the `htcondor-iri` identity still needs `WRITE` through `ALLOW_WRITE`. Without the owner knobs, any peer at `WRITE` could create, write or drop these tables, including the incidents shown on the public status page.
 - Secrets never go in htcondordb. Its encryption at rest protects stored data, but a peer that can READ a table gets values back decrypted, and some APs allow READ without authentication.
 
-**Encryption.** The only secrets htcondor-iri keeps are the SciTokens issuer's private keys, which exist only off-host (section 3.7). They live in a small keystore (SQLite in `IRI_STATE_DIR`) on the IRI host, sealed with the envelope scheme golang-htcondor already uses:
+**Encryption.** The only secrets htcondor-iri keeps are the SciTokens issuer's private keys, which exist only off-host (section 3.7). They live in a small JSON file, `issuer.json` in `IRI_STATE_DIR`, on the IRI host, sealed with the envelope scheme golang-htcondor already uses:
 
-- a random master key, wrapped once with each signing key `LoadSigningKeys` finds in the server's HTCondor configuration, one `master_keys` row per signing key. Off-host, that is the IRI host's own `SEC_PASSWORD_DIRECTORY`, not a copy of the AP's or CE's;
+- a random master key, wrapped once with each signing key `LoadSigningKeys` finds in the server's HTCondor configuration, one `master_keys` entry per signing key. Off-host, that is the IRI host's own `SEC_PASSWORD_DIRECTORY`, not a copy of the AP's or CE's;
 - issuer keys sealed under `crypt.Subkey(master, "htcondor-iri scitokens issuer")`.
+
+A writer (the server creating its first key, `issuer init` or `issuer rotate`) holds an exclusive lock on `issuer.json.lock` and renames a complete new file into place, so readers never see a partial file.
+
+Issuer keys are RSA-3072, signing RS256. scitokens-cpp, which verifies the tokens on the schedd host, accepts only RS256 and ES256.
 
 Any one signing key recovers the master, and a newly added signing key gets its own wrapping without re-encrypting anything. A master that no available key can open is an error, and the server refuses to start; it never generates a replacement. With no signing keys the server refuses to start: co-located it needs them to mint IDTOKENs, and off-host to seal the issuer key.
 
