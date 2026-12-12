@@ -1,13 +1,16 @@
 package metrics
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -41,6 +44,7 @@ func (c *clock) add(d time.Duration) {
 func newAt(c *clock) *Metrics {
 	m := New(BuildInfo{Version: "test", Backend: "AP", Topology: "COLOCATED"})
 	m.now = c.now
+	m.SetResources([]string{"pool", "home"})
 	return m
 }
 
@@ -198,7 +202,7 @@ func TestLabelsBounded(t *testing.T) {
 		// Operations past the cap, times the status codes 200-599 plus
 		// "other".
 		"http_requests_total": maxOperations*401 + 1,
-		"jobs_total":          maxResources + 1,
+		"jobs_total":          1, // no configured resource among them
 		"auth_total":          maxProviders + 1,
 	} {
 		n, other := count(name)
@@ -267,10 +271,41 @@ func TestPersistRoundTrip(t *testing.T) {
 	if err := p3.Save(ctx, true); err != nil {
 		t.Fatal(err)
 	}
+	// /metrics goes on from what the last process served; the lifetime
+	// total goes on from all of them.
 	m4, _ := start()
-	if got := served(m4, "http_requests_total"); got != 7 {
-		t.Errorf("stored total %v, want 7", got)
+	if got := served(m4, "http_requests_total"); got != 1 {
+		t.Errorf("after a clean stop /metrics serves %v, want the 1 last served", got)
 	}
+	if got := storedTotal(t, db, "a", "Counters", "iri_http_requests_total"); got != 7 {
+		t.Errorf("stored lifetime total %v, want 7", got)
+	}
+}
+
+// storedTotal sums family name in attr (Counters or Served) of
+// instance's totals row.
+func storedTotal(t *testing.T, db *store.Memory, instance, attr, name string) float64 {
+	t.Helper()
+	rows, err := db.Query(context.Background(), Table, fmt.Sprintf("Kind == \"totals\" && Instance == %q", instance), 1)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("totals row of %s: %v %d", instance, err, len(rows))
+	}
+	ad, err := parseAd(rows[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, _ := ad.EvaluateAttrString(attr)
+	var list []series
+	if err := json.Unmarshal([]byte(js), &list); err != nil {
+		t.Fatal(err)
+	}
+	var total float64
+	for _, s := range list {
+		if s.Name == name {
+			total += s.Value
+		}
+	}
+	return total
 }
 
 // TestLateLoad: totals read after /metrics has answered are stored on,
@@ -299,8 +334,11 @@ func TestLateLoad(t *testing.T) {
 	m3 := newAt(c)
 	p3 := m3.NewPersister(PersistOptions{DB: db, Instance: "a", Logger: quiet})
 	_ = p3.Load(ctx)
-	if got := served(m3, "http_requests_total"); got != 2 {
-		t.Errorf("stored %v, want 2", got)
+	if got := served(m3, "http_requests_total"); got != 1 {
+		t.Errorf("after the late-loaded process /metrics serves %v, want the 1 it served", got)
+	}
+	if got := storedTotal(t, db, "a", "Counters", "iri_http_requests_total"); got != 2 {
+		t.Errorf("stored lifetime total %v, want 2", got)
 	}
 }
 
@@ -399,9 +437,12 @@ func TestHourBuckets(t *testing.T) {
 // fakeHistory serves history ads in EnteredHistoryTime order.
 type fakeHistory struct {
 	mu  sync.Mutex
-	ads []string
+	ads []*classad.ClassAd
 }
 
+// Ascending evaluates constraint against every ad and returns the matches
+// with the smallest EnteredHistoryTime, smallest first, as htcondordb's
+// TopK does.
 func (f *fakeHistory) Ascending(_ context.Context, _, constraint string, _ []string, _ string, limit int) ([]*classad.ClassAd, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -410,24 +451,45 @@ func (f *fakeHistory) Ascending(_ context.Context, _, constraint string, _ []str
 		return nil, err
 	}
 	var out []*classad.ClassAd
-	for _, text := range f.ads {
-		ad, err := classad.ParseOld(text)
-		if err != nil {
-			return nil, err
-		}
+	for _, ad := range f.ads {
 		if b, err := expr.Eval(ad).BoolValue(); err == nil && b {
 			out = append(out, ad)
 		}
 	}
+	slices.SortStableFunc(out, func(a, b *classad.ClassAd) int {
+		x, _ := a.EvaluateAttrInt(historyOrderAttr)
+		y, _ := b.EvaluateAttrInt(historyOrderAttr)
+		return cmp.Compare(x, y)
+	})
 	if len(out) > limit {
 		out = out[:limit]
 	}
 	return out, nil
 }
 
-func (f *fakeHistory) add(text string) { f.mu.Lock(); defer f.mu.Unlock(); f.ads = append(f.ads, text) }
+func (f *fakeHistory) add(text string) {
+	ad, err := classad.ParseOld(text)
+	if err != nil {
+		panic(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ads = append(f.ads, ad)
+}
 
+// historyAd is a history record; an IriJob or IriTask ad gets the other
+// attributes the server sets on its jobs and tasks.
 func historyAd(id string, t int64, status, exit int, extra string) string {
+	if strings.Contains(extra, "IriJob = true") {
+		extra += "\nIriJobSpec = \"e30=\"\nIriRequestHash = \"h\""
+	}
+	if strings.Contains(extra, "IriTask = true") {
+		extra += "\nIriTaskNonce = \"0123456789abcdef0123456789abcdef\""
+	}
+	return rawHistoryAd(id, t, status, exit, extra)
+}
+
+func rawHistoryAd(id string, t int64, status, exit int, extra string) string {
 	return fmt.Sprintf("GlobalJobId = %q\nClusterId = 1\nProcId = 0\nEnteredHistoryTime = %d\nJobStatus = %d\nExitCode = %d\n%s",
 		id, t, status, exit, extra)
 }
@@ -509,7 +571,8 @@ func TestProtected(t *testing.T) {
 		}
 		return principal.Principal{}, errors.New("no")
 	}))
-	h := m.Protected(Access{Token: "scrape-secret-0123456789", Authenticators: []principal.Authenticator{auth}, Admins: []string{"ops"}})
+	h := m.Protected(Access{Token: "scrape-secret-0123456789", Authenticators: []principal.Authenticator{auth},
+		IsAdmin: func(p principal.Principal) bool { return p.LocalUser == "ops" && p.TestKey == "" }})
 	cases := []struct {
 		hdr  string
 		code int

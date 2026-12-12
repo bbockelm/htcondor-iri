@@ -2,6 +2,7 @@ package webui
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -9,10 +10,27 @@ import (
 	"github.com/bbockelm/htcondor-iri/internal/metrics"
 )
 
-// fakeHours is an Hours with fixed buckets.
-type fakeHours struct{ buckets []metrics.Bucket }
+// fakeHours is an Hours with fixed buckets; fail makes Hours fail that
+// many times first.
+type fakeHours struct {
+	buckets []metrics.Bucket
+	users   map[string][]metrics.UserBucket
+	fail    *int
+	calls   *int
+}
+
+func (f fakeHours) UserHours(_ context.Context, user string, _ time.Time) ([]metrics.UserBucket, error) {
+	return f.users[user], nil
+}
 
 func (f fakeHours) Hours(_ context.Context, since time.Time) ([]metrics.Bucket, error) {
+	if f.calls != nil {
+		*f.calls++
+	}
+	if f.fail != nil && *f.fail > 0 {
+		*f.fail--
+		return nil, errors.New("htcondordb is away")
+	}
 	var out []metrics.Bucket
 	for _, b := range f.buckets {
 		if b.Hour >= since.Unix()/3600*3600 {
@@ -130,5 +148,56 @@ func TestAdminDashboard(t *testing.T) {
 	}
 	if len(d.Instances) != 2 || len(d.Errors) != 0 {
 		t.Errorf("instances %+v errors %+v", d.Instances, d.Errors)
+	}
+}
+
+// TestDashboardTransfers: the user's uploads and downloads through the
+// API, per window, and only theirs.
+func TestDashboardTransfers(t *testing.T) {
+	now := time.Unix(1700001000, 0)
+	cur := now.Unix() / 3600 * 3600
+	e := newEnv(t, func(o *Options) {
+		o.Hours = fakeHours{users: map[string][]metrics.UserBucket{
+			"alice": {
+				{Hour: cur, Uploads: 2, BytesUploaded: 3000, Downloads: 1, BytesDownloaded: 500},
+				{Hour: cur - 3*86400, Uploads: 1, BytesUploaded: 7000},
+			},
+			"bob": {{Hour: cur, Uploads: 9, BytesUploaded: 9}},
+		}}
+	})
+	alice := e.browser()
+	alice.login("alice-sub", "")
+	var d UserDashboard
+	alice.getJSON("/web/api/dashboard", &d)
+	want := []Transfers{
+		{Window: "24h", Uploads: 2, BytesUploaded: 3000, Downloads: 1, BytesDownloaded: 500},
+		{Window: "7d", Uploads: 3, BytesUploaded: 10000, Downloads: 1, BytesDownloaded: 500},
+	}
+	if len(d.Transfers) != 2 || d.Transfers[0] != want[0] || d.Transfers[1] != want[1] {
+		t.Errorf("transfers %+v, want %+v", d.Transfers, want)
+	}
+}
+
+// TestAdminDashboardNotCachedDegraded: a dashboard missing a part is not
+// reused; a whole one is.
+func TestAdminDashboardNotCachedDegraded(t *testing.T) {
+	fail, calls := 1, 0
+	e := newEnv(t, func(o *Options) { o.Hours = fakeHours{fail: &fail, calls: &calls} })
+	ops := e.browser()
+	ops.login("ops-sub", "")
+	var d AdminDashboard
+	ops.getJSON("/web/api/admin/dashboard", &d)
+	if d.Errors["counts"] == "" {
+		t.Fatalf("errors %+v", d.Errors)
+	}
+	for range 2 {
+		d = AdminDashboard{}
+		ops.getJSON("/web/api/admin/dashboard", &d)
+		if len(d.Errors) != 0 {
+			t.Errorf("errors %+v after htcondordb came back", d.Errors)
+		}
+	}
+	if calls != 2 {
+		t.Errorf("hour counts read %d times, want 2 (the degraded one not reused, the whole one reused)", calls)
 	}
 }

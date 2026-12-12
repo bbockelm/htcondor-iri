@@ -193,7 +193,14 @@ func fixtureHours(m *metrics.Metrics, log *slog.Logger) (*metrics.Persister, err
 		return nil, err
 	}
 	p := m.NewPersister(metrics.PersistOptions{DB: db, Instance: "fixture", Logger: log})
-	return p, p.Load(context.Background())
+	if err := p.Load(context.Background()); err != nil {
+		return nil, err
+	}
+	// alice moved a few files through the API.
+	m.Transfer("alice", true, 3<<20)
+	m.Transfer("alice", true, 640<<10)
+	m.Transfer("alice", false, 12<<20)
+	return p, nil
 }
 
 // watcher streams the fake compute backend's job ads as the mirror's

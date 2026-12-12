@@ -3,19 +3,24 @@ package metrics
 import (
 	"crypto/sha256"
 	"crypto/subtle"
+	"math"
 	"net/http"
-	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/bbockelm/htcondor-iri/internal/opname"
+	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 	"github.com/bbockelm/htcondor-iri/principal"
 )
 
 // Path is where the metrics are served.
 const Path = "/metrics"
+
+// maxScrapes bounds the scrapes answered at once; more are answered 503.
+const maxScrapes = 4
 
 // Handler serves the metrics in Prometheus's exposition formats, to
 // anyone who reaches it: it is what IRI_METRICS_LISTEN serves.
@@ -23,7 +28,7 @@ func (m *Metrics) Handler() http.Handler {
 	if m == nil {
 		return http.NotFoundHandler()
 	}
-	h := promhttp.HandlerFor(m.Gatherer(), promhttp.HandlerOpts{ErrorHandling: promhttp.ContinueOnError})
+	h := promhttp.HandlerFor(m.Gatherer(), promhttp.HandlerOpts{ErrorHandling: promhttp.ContinueOnError, MaxRequestsInFlight: maxScrapes})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		opname.Set(r.Context(), "metrics")
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -79,10 +84,11 @@ type Access struct {
 	// Token, when not empty, is a bearer token that reads them
 	// (IRI_METRICS_TOKEN_FILE's content).
 	Token string
-	// Authenticators check any other bearer token; it reads them when it
-	// maps to one of Admins (IRI_WEB_ADMINS).
+	// Authenticators check any other bearer token; it reads them when
+	// IsAdmin accepts the caller it maps to (admin.IsAdmin over
+	// IRI_ADMINS). A token signed by a temporary test key never does.
 	Authenticators []principal.Authenticator
-	Admins         []string
+	IsAdmin        func(principal.Principal) bool
 }
 
 // Protected serves the metrics on the API's listener: only to a request
@@ -116,8 +122,13 @@ func (m *Metrics) Protected(a Access) http.Handler {
 			if err != nil || p.LocalUser == "" {
 				continue
 			}
-			if !slices.Contains(a.Admins, p.LocalUser) {
+			if p.TestKey != "" || a.IsAdmin == nil || !a.IsAdmin(p) {
 				http.Error(w, "this account may not read the metrics", http.StatusForbidden)
+				return
+			}
+			if ref := ratelimit.Admit(r.Context(), p.LocalUser); ref != nil {
+				w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(ref.RetryAfter.Seconds())))))
+				http.Error(w, "too many requests from this account", http.StatusTooManyRequests)
 				return
 			}
 			h.ServeHTTP(w, r)

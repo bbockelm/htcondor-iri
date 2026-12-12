@@ -96,7 +96,7 @@ func (t *throttle) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // the request is charged to its address.
 func (t *throttle) credential(r *http.Request) ratelimit.Credential {
 	p := r.URL.Path
-	if r.Header.Get("Authorization") != "" && (p == "/openapi.json" || p == "/api" || strings.HasPrefix(p, "/api/")) {
+	if r.Header.Get("Authorization") != "" && (p == "/openapi.json" || p == "/api" || strings.HasPrefix(p, "/api/") || p == MetricsPath) {
 		return ratelimit.Bearer
 	}
 	if t.o.SessionCookie != "" && t.o.SessionPrefix != "" && strings.HasPrefix(p, t.o.SessionPrefix) {
@@ -106,6 +106,10 @@ func (t *throttle) credential(r *http.Request) ratelimit.Credential {
 	}
 	return ratelimit.NoCredential
 }
+
+// MetricsPath is the server's Prometheus metrics, read with a bearer
+// token on the API's listener.
+const MetricsPath = "/metrics"
 
 func newRefusalSampler() *ratelimit.Sampler { return ratelimit.NewSampler(10 * time.Second) }
 

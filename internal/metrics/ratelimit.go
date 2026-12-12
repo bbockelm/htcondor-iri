@@ -25,6 +25,7 @@ func newLimitsCollector(m *Metrics) *limitsCollector {
 		full := prometheus.BuildFQName(Namespace, "", name)
 		if counter {
 			m.help[full] = help
+			m.labels[full] = labels
 		}
 		return prometheus.NewDesc(full, help, labels, nil)
 	}

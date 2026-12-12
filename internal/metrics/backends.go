@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"io"
+	"strings"
 	"sync"
 
 	"github.com/htcondor/cedar/security"
@@ -56,7 +58,7 @@ func (m *Metrics) Job(resource, action string, err error, replay bool) {
 	if o == OutcomeOK && replay {
 		o = OutcomeReplay
 	}
-	m.jobs.WithLabelValues(m.resources.value(resource), action, o).Inc()
+	m.jobs.WithLabelValues(m.resource(resource), action, o).Inc()
 }
 
 // Task counts a filesystem task submission.
@@ -64,7 +66,7 @@ func (m *Metrics) Task(op iri.FilesystemOp, err error) {
 	if m == nil {
 		return
 	}
-	m.tasks.WithLabelValues(m.ops.value(string(op)), outcome(err)).Inc()
+	m.tasks.WithLabelValues(taskOp(string(op)), outcome(err)).Inc()
 }
 
 // Compute returns c with every submit, update and cancel counted. A nil c
@@ -110,12 +112,78 @@ func (m *Metrics) Tasks(t iri.Tasks) iri.Tasks {
 type tasks struct {
 	iri.Tasks
 	m *Metrics
+
+	mu         sync.Mutex
+	downloaded map[string]bool // download tasks whose result was counted
 }
 
+// countingReader counts the bytes read through it.
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(b []byte) (int, error) {
+	n, err := c.r.Read(b)
+	c.n += int64(n)
+	return n, err
+}
+
+// Submit counts the submission, and an upload's bytes for its user.
 func (t *tasks) Submit(ctx context.Context, p principal.Principal, resourceID string, op iri.FilesystemOp, request any) (string, error) {
+	var counted *countingReader
+	if up, ok := request.(iri.UploadRequest); ok && op == iri.OpUpload && up.Content != nil {
+		counted = &countingReader{r: up.Content}
+		up.Content = counted
+		request = up
+	}
 	id, err := t.Tasks.Submit(ctx, p, resourceID, op, request)
 	t.m.Task(op, err)
+	if err == nil && counted != nil {
+		t.m.Transfer(p.LocalUser, true, counted.n)
+	}
 	return id, err
+}
+
+// maxDownloadsRemembered bounds the download tasks remembered as counted.
+const maxDownloadsRemembered = 100000
+
+// Get counts a completed download's bytes for its user, the first time
+// this process returns its result.
+func (t *tasks) Get(ctx context.Context, p principal.Principal, taskID string) (api.Task, error) {
+	task, err := t.Tasks.Get(ctx, p, taskID)
+	if err != nil || task.Command == nil || task.Command.Command != string(iri.OpDownload) ||
+		task.Status == nil || *task.Status != api.TaskStatusCompleted || task.Result == nil {
+		return task, err
+	}
+	content, ok := (*task.Result)["output"].(string)
+	if !ok {
+		return task, err
+	}
+	t.mu.Lock()
+	seen := t.downloaded[taskID]
+	if !seen {
+		if t.downloaded == nil || len(t.downloaded) >= maxDownloadsRemembered {
+			t.downloaded = map[string]bool{}
+		}
+		t.downloaded[taskID] = true
+	}
+	t.mu.Unlock()
+	if !seen {
+		t.m.Transfer(p.LocalUser, false, base64Len(content))
+	}
+	return task, err
+}
+
+// base64Len is the length of the data s, standard base64, encodes.
+func base64Len(s string) int64 {
+	n := int64(len(s)) / 4 * 3
+	if strings.HasSuffix(s, "==") {
+		n -= 2
+	} else if strings.HasSuffix(s, "=") {
+		n--
+	}
+	return max(n, 0)
 }
 
 // Credentials returns c with the user tokens it mints counted as kind: a

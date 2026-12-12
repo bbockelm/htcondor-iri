@@ -12,8 +12,13 @@ import (
 type Metrics struct {
 	// Listen (IRI_METRICS_LISTEN, default none) is an address where
 	// /metrics is served over plain HTTP to anyone who reaches it, beside
-	// the API's listener. Empty: no such listener.
+	// the API's listener. Empty: no such listener. A loopback address,
+	// unless AllowRemote.
 	Listen string
+	// AllowRemote (IRI_METRICS_LISTEN_ALLOW_REMOTE, default false)
+	// accepts a Listen address that is not loopback: a private address,
+	// or all addresses.
+	AllowRemote bool
 	// TokenFile (IRI_METRICS_TOKEN_FILE, default none) holds a bearer
 	// token that reads /metrics on the API's listener. Administrators'
 	// API tokens read it there too.
@@ -30,6 +35,16 @@ type Metrics struct {
 	History time.Duration
 }
 
+// loopbackHost reports whether host is localhost or a loopback IP
+// address: not a name that may resolve elsewhere, not a wildcard.
+func loopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 // instanceRE matches an instance name.
 var instanceRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$`)
 
@@ -39,9 +54,14 @@ func (r *reader) metrics() Metrics {
 		TokenFile: r.str("IRI_METRICS_TOKEN_FILE", ""),
 		Instance:  r.str("IRI_METRICS_INSTANCE", ""),
 	}
+	m.AllowRemote = r.boolean("IRI_METRICS_LISTEN_ALLOW_REMOTE", false)
 	if m.Listen != "" {
-		if _, port, err := net.SplitHostPort(m.Listen); err != nil || port == "" {
+		host, port, err := net.SplitHostPort(m.Listen)
+		switch {
+		case err != nil || port == "":
 			r.errf("IRI_METRICS_LISTEN", "%q is not a host:port address", m.Listen)
+		case !m.AllowRemote && !loopbackHost(host):
+			r.errf("IRI_METRICS_LISTEN", "%q is not a loopback address: /metrics there needs no token; set IRI_METRICS_LISTEN_ALLOW_REMOTE = true to listen on another address", m.Listen)
 		}
 	}
 	if m.TokenFile != "" && !filepath.IsAbs(m.TokenFile) {

@@ -269,7 +269,7 @@ func StaticFile(r *http.Request) bool {
 	switch {
 	case p == SessionPrefix+"info", p == SessionPrefix+"docs", strings.HasPrefix(p, SessionPrefix+"docs/"):
 		return true
-	case p == "/openapi.json", p == "/api", strings.HasPrefix(p, "/api/"),
+	case p == "/openapi.json", p == "/api", strings.HasPrefix(p, "/api/"), p == iri.MetricsPath,
 		strings.HasPrefix(p, SessionPrefix), p == "/login", strings.HasPrefix(p, "/login/"), p == "/logout":
 		return false
 	case strings.HasPrefix(p, "/_next/static/"), strings.HasPrefix(p, "/swagger/"):

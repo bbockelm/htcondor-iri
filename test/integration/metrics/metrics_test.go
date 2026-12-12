@@ -9,11 +9,16 @@
 package metrics_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -64,12 +69,56 @@ func value(text, series string) float64 {
 }
 
 type dashboard struct {
-	User   string `json:"user"`
+	User      string `json:"user"`
+	Transfers []struct {
+		Window          string  `json:"window"`
+		Uploads         float64 `json:"uploads"`
+		BytesUploaded   float64 `json:"bytes_uploaded"`
+		Downloads       float64 `json:"downloads"`
+		BytesDownloaded float64 `json:"bytes_downloaded"`
+	} `json:"transfers"`
 	Recent []struct {
 		Window        string  `json:"window"`
 		JobsCompleted int     `json:"jobs_completed"`
 		CoreHours     float64 `json:"core_hours"`
 	} `json:"recent"`
+}
+
+// upload posts content as the token's user's file at path in the home
+// filesystem and returns the task's id.
+func upload(ctx context.Context, t *testing.T, env *condortest.Env, tok, path string, content []byte) string {
+	t.Helper()
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	part, err := w.CreateFormFile("file", "upload.txt")
+	if err == nil {
+		_, err = part.Write(content)
+	}
+	if err == nil {
+		err = w.Close()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := env.URL + "/api/v2/filesystem/upload/" + env.Filesystems["home"] + "?path=" + url.QueryEscape(path)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, &body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var out struct {
+		TaskID string `json:"task_id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || resp.StatusCode != http.StatusOK || out.TaskID == "" {
+		t.Fatalf("upload: %d %v", resp.StatusCode, err)
+	}
+	return out.TaskID
 }
 
 func TestJobShowsOnMetricsAndDashboard(t *testing.T) {
@@ -122,7 +171,23 @@ func TestJobShowsOnMetricsAndDashboard(t *testing.T) {
 	checks.Check("token accepted", strings.Contains(text, `iri_auth_total{outcome="accepted",provider="demo",reason="ok"}`), "accepted demo tokens: %v", strings.Contains(text, `provider="demo"`))
 	checks.Check("schedd probed", value(text, `iri_backend_up{backend="schedd"}`) == 1, "schedd probe %v", value(text, `iri_backend_up{backend="schedd"}`))
 
-	// Alice's dashboard has the job; bob's does not.
+	// A file alice uploads through the API, then downloads.
+	content := []byte(strings.Repeat("metrics upload ", 100)) // 1500 bytes
+	file := filepath.Join(env.Home(alice), "metrics-upload.txt")
+	uploadID := upload(ctx, t, env, aliceTok, file, content)
+	if tk, err := c.WaitTask(ctx, uploadID, deadline); err != nil || condortest.Str(tk, "status") != "completed" {
+		t.Fatalf("upload task: %v %v", tk, err)
+	}
+	r, err = c.Do(ctx, http.MethodPost, "/filesystem/download/"+env.Filesystems["home"], map[string]any{"path": file}, nil)
+	if err != nil || r.Status != http.StatusOK {
+		t.Fatalf("download: %v %v", r, err)
+	}
+	downloadID := condortest.Str(r.JSON(), "task_id")
+	if tk, err := c.WaitTask(ctx, downloadID, deadline); err != nil || condortest.Str(tk, "status") != "completed" {
+		t.Fatalf("download task: %v %v", tk, err)
+	}
+
+	// Alice's dashboard has the job and the files; bob's does not.
 	web := env.WebLogin(t, alice)
 	var d dashboard
 	err = condortest.Poll(ctx, deadline, time.Second, func(ctx context.Context) (bool, error) {
@@ -137,13 +202,16 @@ func TestJobShowsOnMetricsAndDashboard(t *testing.T) {
 		return len(d.Recent) == 2 && d.Recent[0].JobsCompleted >= 1, nil
 	})
 	checks.Check("alice's dashboard", err == nil && d.User == alice, "%v %+v", err, d)
+	checks.Check("alice's transfers", len(d.Transfers) == 2 && d.Transfers[0].Uploads == 1 && d.Transfers[0].BytesUploaded == 1500 &&
+		d.Transfers[0].Downloads == 1 && d.Transfers[0].BytesDownloaded == 1500, "%+v", d.Transfers)
 	bobWeb := env.WebLogin(t, bob)
 	br, err := bobWeb.Get(ctx, "/web/api/dashboard")
 	var bd dashboard
 	if err == nil {
 		err = br.Decode(&bd)
 	}
-	checks.Check("bob's dashboard", err == nil && bd.User == bob && len(bd.Recent) == 2 && bd.Recent[1].JobsCompleted == 0, "%v %+v", err, bd)
+	checks.Check("bob's dashboard", err == nil && bd.User == bob && len(bd.Recent) == 2 && bd.Recent[1].JobsCompleted == 0 &&
+		len(bd.Transfers) == 2 && bd.Transfers[1].Uploads == 0 && bd.Transfers[1].Downloads == 0, "%v %+v", err, bd)
 	ar, err := bobWeb.Get(ctx, "/web/api/admin/dashboard")
 	adminStatus := 0
 	if ar != nil {
@@ -165,5 +233,5 @@ func TestJobShowsOnMetricsAndDashboard(t *testing.T) {
 		return false, nil
 	})
 	checks.Check("counters stored", err == nil, "%v", err)
-	checks.Done(12)
+	checks.Done(13)
 }

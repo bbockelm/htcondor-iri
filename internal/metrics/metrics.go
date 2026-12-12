@@ -3,8 +3,9 @@
 // numbers the web interface's dashboards show.
 //
 // No label carries a user name, a job id or any other value a client
-// chooses freely: operations, resources, providers and reasons come from
-// the configuration or from fixed sets, and each label is capped at a
+// chooses freely. Resources come from the configuration (SetResources)
+// and filesystem operations from the API's fixed set; any other value is
+// "other". Request operations, providers and reasons are capped at a
 // number of distinct values, past which new ones count as "other".
 package metrics
 
@@ -16,6 +17,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
+
+	"github.com/bbockelm/htcondor-iri/iri"
 )
 
 // Namespace prefixes every metric the server defines.
@@ -28,7 +31,6 @@ const Other = "other"
 // Label caps: the most distinct values one label takes.
 const (
 	maxOperations = 200
-	maxResources  = 64
 	maxProviders  = 32
 	maxReasons    = 32
 )
@@ -43,8 +45,9 @@ type BuildInfo struct {
 // Metrics holds the server's metrics. Its methods are safe for concurrent
 // use, and a nil *Metrics counts nothing.
 type Metrics struct {
-	reg  *prometheus.Registry
-	help map[string]string // counter family name -> help, for persisted series
+	reg    *prometheus.Registry
+	help   map[string]string   // counter family name -> help, for persisted series
+	labels map[string][]string // counter family name -> its label names
 
 	requests *prometheus.CounterVec
 	duration *prometheus.HistogramVec
@@ -71,12 +74,14 @@ type Metrics struct {
 	persists    *prometheus.CounterVec
 	persistLast prometheus.Gauge
 
-	ops, resources, providers, reasons *guard
+	ops, providers, reasons *guard
 
-	mu       sync.Mutex
-	sessions func() int
-	streams  func() int64
-	limits   *limitsCollector
+	mu        sync.Mutex
+	resources map[string]bool // the configured resources' ids
+	persister *Persister      // where per-user counts go; nil: nowhere
+	sessions  func() int
+	streams   func() int64
+	limits    *limitsCollector
 
 	base   baseState
 	recent *minutes
@@ -89,8 +94,8 @@ func New(b BuildInfo) *Metrics {
 	m := &Metrics{
 		reg:       prometheus.NewRegistry(),
 		help:      map[string]string{},
+		labels:    map[string][]string{},
 		ops:       newGuard(maxOperations),
-		resources: newGuard(maxResources),
 		providers: newGuard(maxProviders),
 		reasons:   newGuard(maxReasons),
 		recent:    newMinutes(),
@@ -98,6 +103,7 @@ func New(b BuildInfo) *Metrics {
 	}
 	counter := func(name, help string, labels ...string) *prometheus.CounterVec {
 		m.help[Namespace+"_"+name] = help
+		m.labels[Namespace+"_"+name] = labels
 		c := prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: Namespace, Name: name, Help: help}, labels)
 		m.reg.MustRegister(c)
 		return c
@@ -151,6 +157,51 @@ func New(b BuildInfo) *Metrics {
 	m.limits = newLimitsCollector(m)
 	m.reg.MustRegister(m.limits)
 	return m
+}
+
+// SetResources names the configured resources: the only values the
+// resource label takes besides "other". Call it before Load.
+func (m *Metrics) SetResources(ids []string) {
+	if m == nil {
+		return
+	}
+	set := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		set[id] = true
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.resources = set
+}
+
+// resource is id as a label: id when it is a configured resource, else
+// "other".
+func (m *Metrics) resource(id string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.resources[id] {
+		return id
+	}
+	return Other
+}
+
+// taskOps are the filesystem operations, the only values a task's
+// operation label takes besides "other".
+var taskOps = func() map[string]bool {
+	out := map[string]bool{}
+	for _, op := range iri.FilesystemOps {
+		out[string(op)] = true
+	}
+	return out
+}()
+
+// taskOp is op as a label: op when it is a filesystem operation, else
+// "other".
+func taskOp(op string) string {
+	if taskOps[op] {
+		return op
+	}
+	return Other
 }
 
 // Registry is the registry the metrics are in, without the persisted
@@ -213,6 +264,21 @@ func statusLabel(code int) string {
 		return Other
 	}
 	return strconv.Itoa(code)
+}
+
+// Transfer counts a file of n bytes that user uploaded (upload) or
+// downloaded through the API. Per-user counts are kept in the persister's
+// table, never in a label.
+func (m *Metrics) Transfer(user string, upload bool, n int64) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	p := m.persister
+	m.mu.Unlock()
+	if p != nil {
+		p.addTransfer(user, upload, n)
+	}
 }
 
 // Auth outcomes.

@@ -94,6 +94,7 @@ func runServe(args []string, _, stderr io.Writer) int {
 	rec := iriaudit.New()
 	ctx := context.Background()
 	m := metrics.New(metrics.BuildInfo{Version: version, Backend: string(cfg.Backend), Topology: string(cfg.Topology)})
+	m.SetResources(resourceIDs(cfg))
 
 	// As root: everything that needs it, then give it up for good.
 	rp, err := rootPhase(ctx, cfg, hc, rec, m, log)

@@ -53,6 +53,10 @@ test('the home page shows the user their own numbers', async ({ page }) => {
   // the other specs submit finish too, with no usage.)
   await expect(tile(page, d, 'core_hours')).toHaveText('6.2');
   await expect(tile(page, d, 'input_bytes')).toHaveText('51.0 MB');
+  // Files alice moved through the API (the fixture server counts some).
+  await expect(tile(page, d, 'bytes_uploaded')).toHaveText('3.6 MB');
+  await expect(page.locator(`${d} [data-tile="bytes_uploaded"]`)).toContainText('2 files');
+  await expect(tile(page, d, 'bytes_downloaded')).toHaveText('12.0 MB');
   await expect(tile(page, d, 'jobs_completed')).toHaveText(/^[1-9]\d*$/);
   await expect(tile(page, d, 'jobs_failed')).toHaveText(/^[1-9]\d*$/);
   await expect(page.locator(`${d} #chart-jobs rect[fill="#1f5fae"]`).first()).toBeVisible();

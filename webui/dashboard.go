@@ -25,6 +25,9 @@ type Hours interface {
 	Hours(ctx context.Context, since time.Time) ([]metrics.Bucket, error)
 	// Instances lists the server instances that keep counts.
 	Instances(ctx context.Context) ([]metrics.InstanceInfo, error)
+	// UserHours returns user's files moved through the API, hour by
+	// hour from since on.
+	UserHours(ctx context.Context, user string, since time.Time) ([]metrics.UserBucket, error)
 }
 
 // Dashboard windows and limits.
@@ -77,6 +80,16 @@ type Recent struct {
 	OutputBytes float64 `json:"output_bytes"`
 }
 
+// Transfers are the files a user moved through the API's upload and
+// download operations in one window.
+type Transfers struct {
+	Window          string  `json:"window"`
+	Uploads         float64 `json:"uploads"`
+	BytesUploaded   float64 `json:"bytes_uploaded"`
+	Downloads       float64 `json:"downloads"`
+	BytesDownloaded float64 `json:"bytes_downloaded"`
+}
+
 // Slot is one bar of a chart: what finished in [T, T+span).
 type Slot struct {
 	T         int64   `json:"t"`
@@ -95,6 +108,9 @@ type UserDashboard struct {
 	Hourly    []Slot `json:"hourly"`
 	Daily     []Slot `json:"daily"`
 	Truncated bool   `json:"truncated"`
+	// Transfers are per window, as Recent; absent when they cannot be
+	// read.
+	Transfers []Transfers `json:"transfers,omitempty"`
 }
 
 // handleDashboard answers the logged-in user's own numbers.
@@ -132,7 +148,38 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request, sess *s
 	}
 	d.Hourly = slots(hist, now, time.Hour, 24)
 	d.Daily = slots(hist, now, day, 7)
+	if s.o.Hours != nil {
+		if ub, err := s.o.Hours.UserHours(r.Context(), user, now.Add(-week)); err == nil {
+			d.Transfers = transfers(ub, now)
+		} else {
+			s.log.WarnContext(r.Context(), "web dashboard: transfer counts unavailable", "error", err)
+		}
+	}
 	writeJSON(w, http.StatusOK, d)
+}
+
+// transfers sums the user's hour buckets over the last day and week; an
+// hour counts in a window when it ends inside it.
+func transfers(ub []metrics.UserBucket, now time.Time) []Transfers {
+	var out []Transfers
+	for _, win := range []struct {
+		name string
+		span time.Duration
+	}{{"24h", day}, {"7d", week}} {
+		t := Transfers{Window: win.name}
+		floor := now.Add(-win.span).Unix()
+		for _, b := range ub {
+			if b.Hour+3600 <= floor {
+				continue
+			}
+			t.Uploads += b.Uploads
+			t.BytesUploaded += b.BytesUploaded
+			t.Downloads += b.Downloads
+			t.BytesDownloaded += b.BytesDownloaded
+		}
+		out = append(out, t)
+	}
+	return out
 }
 
 // dashboardReads reads the queue and the last week of history matching
@@ -339,6 +386,10 @@ type adminCache struct {
 	data *AdminDashboard
 }
 
+// handleAdminDashboard answers the site's numbers, read again at most
+// every adminDashboardTTL. They are read apart from the request, so a
+// browser that goes away does not cut the read short; one that could not
+// read every part is not reused.
 func (s *Server) handleAdminDashboard(w http.ResponseWriter, r *http.Request, _ *session) {
 	now := s.now()
 	s.adminDash.mu.Lock()
@@ -347,10 +398,14 @@ func (s *Server) handleAdminDashboard(w http.ResponseWriter, r *http.Request, _ 
 		writeJSON(w, http.StatusOK, s.adminDash.data)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), adminTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), adminTimeout)
 	defer cancel()
 	d := s.adminDashboard(ctx, now)
-	s.adminDash.at, s.adminDash.data = now, d
+	if len(d.Errors) == 0 {
+		s.adminDash.at, s.adminDash.data = now, d
+	} else {
+		s.adminDash.data = nil
+	}
 	writeJSON(w, http.StatusOK, d)
 }
 

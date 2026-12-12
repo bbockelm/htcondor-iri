@@ -10,6 +10,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
+
+	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 )
 
 // series is one counter series and its value.
@@ -44,13 +46,14 @@ func seriesKey(name string, labels map[string]string) string {
 //
 // lifetime is the stored totals, whatever the last process's end: the
 // totals the next write stores are lifetime plus this process's counts.
-// exposed is what /metrics adds to this process's counts: the stored
-// totals when the last process ended cleanly (they are then exactly what
-// it last served, and the series go on without a drop), nothing
-// otherwise. After a crash the stored totals can be behind what was last
-// served, and a counter that goes down reads to Prometheus as a reset
-// whose increase is the whole value; starting again from zero is an
-// ordinary reset.
+// exposed is what /metrics adds to this process's counts: the values the
+// last process served at its last write, when it ended cleanly (that
+// write was its last answer's values, and the series go on without a
+// drop); nothing otherwise. After a crash the last write can be behind
+// what was last served, and a counter that goes down reads to Prometheus
+// as a reset whose increase is the whole value; starting again from zero
+// is an ordinary reset. Each write stores what is served (exposed plus
+// this process's counts) beside the lifetime totals.
 type baseState struct {
 	mu       sync.Mutex
 	loaded   bool
@@ -59,16 +62,17 @@ type baseState struct {
 	exposed  map[string]series
 }
 
-// setBase installs the totals read for this instance. clean says the
-// process that wrote them ended cleanly. Once /metrics or the daemon ad
-// has read a value, the exposed base stays as it is.
-func (m *Metrics) setBase(stored map[string]series, clean bool) {
+// setBase installs the totals read for this instance: lifetime, and
+// lastServed, what the last process served at its last write. clean
+// says that process ended cleanly. Once /metrics or the daemon ad has
+// read a value, the exposed base stays as it is.
+func (m *Metrics) setBase(lifetime, lastServed map[string]series, clean bool) {
 	m.base.mu.Lock()
 	defer m.base.mu.Unlock()
 	m.base.loaded = true
-	m.base.lifetime = stored
+	m.base.lifetime = lifetime
 	if clean && !m.base.served {
-		m.base.exposed = stored
+		m.base.exposed = lastServed
 	}
 }
 
@@ -113,6 +117,16 @@ func (m *Metrics) lifetimeCounters(raw map[string]series) map[string]series {
 	m.base.mu.Lock()
 	base := m.base.lifetime
 	m.base.mu.Unlock()
+	return addSeries(base, raw)
+}
+
+// servedCounters are the counters as /metrics serves them now: the
+// exposed base plus this process's counts.
+func (m *Metrics) servedCounters(raw map[string]series) map[string]series {
+	return addSeries(m.exposedBase(), raw)
+}
+
+func addSeries(base, raw map[string]series) map[string]series {
 	out := make(map[string]series, len(raw)+len(base))
 	for k, s := range base {
 		out[k] = s
@@ -269,4 +283,70 @@ func (v Values) SumIf(name string, match func(labels map[string]string) bool) fl
 		}
 	}
 	return total
+}
+
+// fixedValues are the values of the labels that take a fixed set:
+// action, outcome (but a login's), kind and target.
+var fixedValues = map[string]bool{
+	ActionSubmit: true, ActionUpdate: true, ActionCancel: true,
+	OutcomeOK: true, OutcomeReplay: true, OutcomeRefused: true, OutcomeBusy: true, OutcomeError: true,
+	AuthAccepted: true, FinishedCompleted: true, FinishedFailed: true, FinishedCanceled: true,
+	TokenWebSession: true, TokenIDToken: true, TokenSciToken: true,
+	"schedd": true, "htcondordb": true,
+}
+
+// rateLimitReasons are the reasons a rate limit refuses a request.
+var rateLimitReasons = map[string]bool{
+	string(ratelimit.ReasonInFlight): true, string(ratelimit.ReasonGlobal): true, string(ratelimit.ReasonClient): true,
+	string(ratelimit.ReasonWrite): true, string(ratelimit.ReasonLogin): true, string(ratelimit.ReasonAuthFailure): true,
+}
+
+// sanitize checks a stored series against the counter family it names:
+// the same label names, and each value as the live counters would label
+// it ("other" for a value they would not). ok is false for a family this
+// server does not count or a series with other label names.
+func (m *Metrics) sanitize(name string, labels map[string]string) (map[string]string, bool) {
+	want, known := m.labels[name]
+	if !known || len(labels) != len(want) {
+		return nil, false
+	}
+	out := make(map[string]string, len(want))
+	for _, l := range want {
+		v, ok := labels[l]
+		if !ok {
+			return nil, false
+		}
+		out[l] = m.labelValue(name, l, v)
+	}
+	return out, true
+}
+
+// labelValue is v as the live counters label it.
+func (m *Metrics) labelValue(name, label, v string) string {
+	switch {
+	case label == "operation" && strings.HasPrefix(name, Namespace+"_tasks_"):
+		return taskOp(v)
+	case label == "operation":
+		return m.ops.value(v)
+	case label == "resource":
+		return m.resource(v)
+	case label == "provider":
+		return m.providers.value(v)
+	case label == "reason" && name == Namespace+"_ratelimit_refused_total":
+		if rateLimitReasons[v] {
+			return v
+		}
+		return Other
+	case label == "reason", label == "outcome" && name == Namespace+"_web_logins_total":
+		return m.reasons.value(v)
+	case label == "code":
+		code, err := strconv.Atoi(v)
+		if err != nil {
+			return Other
+		}
+		return statusLabel(code)
+	case fixedValues[v]:
+		return v
+	}
+	return Other
 }

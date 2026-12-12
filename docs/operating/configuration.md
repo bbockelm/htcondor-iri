@@ -249,11 +249,12 @@ Read only with `IRI_WEB_ENABLE = true` ([Web interface](web-interface.md)).
 
 | Knob | Default | Meaning |
 |---|---|---|
-| `IRI_METRICS_LISTEN` | | An address (`host:port`) where `/metrics` is served over plain HTTP, without authentication. Empty: no such listener; `/metrics` on `IRI_LISTEN` then needs a bearer token. *Restart.* |
-| `IRI_METRICS_TOKEN_FILE` | | Absolute path of a file holding a bearer token (at least 16 characters) that reads `/metrics` on `IRI_LISTEN`. Read as root at start. API tokens of the accounts in `IRI_WEB_ADMINS` read it too. *Restart.* |
+| `IRI_METRICS_LISTEN` | | An address (`host:port`) where `/metrics` is served over plain HTTP, without authentication: a loopback address (`127.0.0.1`, `[::1]`, `localhost`) unless `IRI_METRICS_LISTEN_ALLOW_REMOTE` is `true`. Empty: no such listener. `/metrics` on `IRI_LISTEN` always needs a bearer token. *Restart.* |
+| `IRI_METRICS_LISTEN_ALLOW_REMOTE` | `false` | `true` accepts an `IRI_METRICS_LISTEN` address that is not loopback: a private address, or all addresses. *Restart.* |
+| `IRI_METRICS_TOKEN_FILE` | | Absolute path of a file holding a bearer token (at least 16 characters) that reads `/metrics` on `IRI_LISTEN`. Read as root at start. API tokens of the accounts in `IRI_ADMINS` read it too. *Restart.* |
 | `IRI_METRICS_INSTANCE` | `<host>:<IRI_LISTEN port>` | The name this server keeps its counters under in the `iri_metrics` table. Each server sharing one htcondordb needs its own. *Restart.* |
-| `IRI_METRICS_PERSIST_INTERVAL` | `60` | Seconds between writes of the counters to htcondordb (at least 10); they are also written at a clean stop. `0` keeps them in memory: they start from zero at each start. *Restart.* |
-| `IRI_METRICS_HISTORY_DAYS` | `14` | Days of hour-by-hour counts kept for the admin page, 1 to 90. *Restart.* |
+| `IRI_METRICS_PERSIST_INTERVAL` | `60` | Seconds between writes of the counters to htcondordb (at least 10), and between reads of the history; they are also written at a clean stop. `0` keeps them in memory: they start from zero at each start, and the history is read every minute. *Restart.* |
+| `IRI_METRICS_HISTORY_DAYS` | `14` | Days of hour-by-hour counts kept (in the table and in memory), 1 to 90. Totals rows of instances that have written nothing for as long are removed. *Restart.* |
 
 ## condor_master
 

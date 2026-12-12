@@ -6,10 +6,10 @@ The server serves its metrics at `/metrics` in the Prometheus exposition format,
 
 There are two ways to read `/metrics`; use either or both.
 
-- **A listener of its own.** `IRI_METRICS_LISTEN` names an address where `/metrics` is served over plain HTTP, with no authentication, to anyone who reaches it. Bind it to loopback, for a Prometheus or agent on the same host, or to an address only the monitoring network reaches.
-- **The API's listener.** `/metrics` on `IRI_LISTEN` answers only a request with a bearer token: the token in `IRI_METRICS_TOKEN_FILE`, or an API token of an account in `IRI_WEB_ADMINS`. Anything else is answered `401`, and an API token of another account `403`.
+- **A listener of its own.** `IRI_METRICS_LISTEN` names an address where `/metrics` is served over plain HTTP, with no authentication, to anyone who reaches it. It must be a loopback address (`127.0.0.1`, `[::1]`, `localhost`), for a Prometheus or agent on the same host. Another address, a private one only the monitoring network reaches or all addresses, needs `IRI_METRICS_LISTEN_ALLOW_REMOTE = true`. It answers at most 4 scrapes at once, and `503` beyond.
+- **The API's listener.** `/metrics` on `IRI_LISTEN` answers only a request with a bearer token: the token in `IRI_METRICS_TOKEN_FILE`, or an API token of an account in `IRI_ADMINS` ([Admin actions](admin-actions.md)). Anything else is answered `401`; an API token of another account, or one signed by a temporary test key, `403`. These requests count toward the [rate limits](configuration.md#rate-limits) as the API's do: a refused token spends its address's allowance of refused credentials.
 
-Use the separate listener when Prometheus runs on the server's host or network. Use the token file when Prometheus scrapes across a network the server does not control: the request then goes over the API's TLS.
+Use the separate listener when Prometheus runs on the server's host, or on a private network with `IRI_METRICS_LISTEN_ALLOW_REMOTE`. Use the token file when Prometheus scrapes across a network the server does not control: the request then goes over the API's TLS.
 
 A Prometheus on the same host, with `IRI_METRICS_LISTEN = 127.0.0.1:9464`:
 
@@ -73,9 +73,11 @@ Every metric the server defines starts with `iri_`. The Go runtime's (`go_*`) an
 | `iri_web_sessions`, `iri_web_event_streams` | gauges | | Web logins in effect, and live-update streams being served. |
 | `iri_metrics_persist_total`, `iri_metrics_persist_last_success_timestamp_seconds` | counter, gauge | `outcome` | Writes of the counters to htcondordb. |
 
-No label holds a user name, a job id or any other value a client chooses. Operations, resources, providers and reasons come from the configuration or from fixed sets, and each label takes at most a fixed number of distinct values (200 operations, 64 resources, 32 providers, 32 reasons), beyond which the value is `other`.
+No label holds a user name, a job id or any other value a client chooses. A `resource` is one of the configured compute and filesystem resources, and a task's `operation` one of the filesystem operations; any other value is `other`. A request's `operation`, `provider` and `reason` take at most 200, 32 and 32 distinct values, beyond which the value is `other`.
 
 `iri_jobs_finished_total`, `iri_jobs_core_seconds_total` and `iri_tasks_finished_total` are read from htcondordb's history: every server instance in front of the same schedd counts the same jobs. Aggregate them across instances with `max`, not `sum`. The other counters count each instance's own requests; `sum` them.
+
+The history counts the jobs that carry the attributes the server sets on every job it submits (`IriJob`, `IriJobSpec`, `IriRequestHash`) and the tasks that carry `IriTask` and `IriTaskNonce`. These are job attributes like any other: a job a user submits with them, outside the API, is counted too.
 
 The daemon ad's counters (`IriRequests`, `IriServerErrors`, `IriAuthRefused`, `IriRequestsThrottled`, `IriSchedd*`, `IriHTCondorDB*`) are the same values `/metrics` serves.
 
@@ -87,15 +89,24 @@ Each server instance keeps its own rows, under `IRI_METRICS_INSTANCE`: by defaul
 
 How a counter continues after a restart:
 
-- **After a clean stop** (`condor_off`, `SIGTERM`) the last write holds exactly what `/metrics` last served. `/metrics` continues from those totals: Prometheus sees no reset.
-- **After a crash** the stored totals can be up to one interval behind what was served. A counter that goes down reads to Prometheus as a reset whose increase is the whole value, so `/metrics` starts from zero instead, an ordinary reset. The stored totals still continue: the next write adds this process's counts to them.
+Each write holds two sets of totals: the lifetime totals, every process's counts added up, and the values `/metrics` serves at that moment.
+
+- **After a clean stop** (`condor_off`, `SIGTERM`) the last write holds exactly what `/metrics` last served. `/metrics` continues from those values: Prometheus sees no reset.
+- **After a crash** the last write can be up to one interval behind what was served. A counter that goes down reads to Prometheus as a reset whose increase is the whole value, so `/metrics` starts from zero instead, an ordinary reset. The lifetime totals still continue: the next write adds this process's counts to them.
 - **When htcondordb cannot be read at start** (within 5 seconds), `/metrics` starts from zero and the server reads the stored totals later; it writes nothing until it has read them.
+
+The stored values are read back as the server labels its own: a series whose labels differ from its metric's is dropped, and a value the server would not use becomes `other`.
 
 Histograms and gauges are not stored: they describe the running process.
 
-The table also holds each instance's counts hour by hour, for `IRI_METRICS_HISTORY_DAYS` days: requests, client and server errors, refused tokens, rate-limit refusals, jobs submitted and canceled, tasks submitted, logins, tokens minted, and calls that waited for the schedd or htcondordb. The admin page adds the instances' hours together.
+The table also holds, for `IRI_METRICS_HISTORY_DAYS` days:
 
-Without htcondordb, or with `IRI_METRICS_PERSIST_INTERVAL = 0`, the counters start from zero at each start and the hours are kept in memory.
+- each instance's counts hour by hour: requests, client and server errors, refused tokens, rate-limit refusals, jobs submitted and canceled, tasks submitted, logins, tokens minted, and calls that waited for the schedd or htcondordb. The admin page adds the instances' hours together.
+- each user's files moved through the API's upload and download operations, hour by hour: the number of files and their bytes. An upload counts when its task is submitted; a download when the server first returns its result. These rows hold user names; whoever may read htcondordb's tables may read them.
+
+Once an hour the server removes the rows older than that, and the totals rows of instances that have written nothing for as long.
+
+Without htcondordb, or with `IRI_METRICS_PERSIST_INTERVAL = 0`, the counters start from zero at each start; the history is still read every minute, and the hours are kept in memory for `IRI_METRICS_HISTORY_DAYS` days.
 
 ## Dashboards
 
@@ -103,16 +114,17 @@ With the [web interface](web-interface.md) on, the home page shows a logged-in u
 
 | Page | Now | Recently |
 |---|---|---|
-| Home (`/web/api/dashboard`) | The user's jobs queued, running and held; their filesystem tasks in progress. | Over the last 24 hours and 7 days: jobs completed, failed and canceled; tasks completed and failed; core-hours and node-hours; bytes transferred into and out of the jobs. Bars of jobs finished per hour and per day. |
+| Home (`/web/api/dashboard`) | The user's jobs queued, running and held; their filesystem tasks in progress. | Over the last 24 hours and 7 days: jobs completed, failed and canceled; tasks completed and failed; core-hours and node-hours; bytes transferred into and out of the jobs; files and bytes uploaded and downloaded through the API. Bars of jobs finished per hour and per day. |
 | Admin (`/web/api/admin/dashboard`) | Requests per minute and the share that failed (this instance, the last 5 minutes); requests in progress, web logins, live-update streams; every user's jobs queued, running and held, tasks in progress, users with work in the queue; the last schedd and htcondordb probes. | Over the last 24 hours and 7 days: requests, errors, refused tokens, rate-limit refusals, jobs and tasks submitted, logins, tokens minted (every instance, from the hour counts); jobs finished, core-hours, active users (from htcondordb). Charts of requests and jobs per hour over the week. |
 
-Finished jobs, core-hours and transfers come from htcondordb's history of the API's jobs (`IriJob`), read when the page asks. Node-hours divide core-hours by `IRI_ACCOUNT_CORES_PER_NODE`, or count each job as one node when it is 0. The admin numbers are read at most every 30 seconds.
+Finished jobs, core-hours and transfers come from htcondordb's history of the API's jobs (`IriJob`), read when the page asks. Node-hours divide core-hours by `IRI_ACCOUNT_CORES_PER_NODE`, or count each job as one node when it is 0. The admin numbers are read at most every 30 seconds; when a part could not be read, the next request reads them again.
 
 ## Configuration
 
 | Knob | Default | Meaning |
 |---|---|---|
-| `IRI_METRICS_LISTEN` | | Address of the plain-HTTP `/metrics` listener. Empty: none. |
+| `IRI_METRICS_LISTEN` | | Address of the plain-HTTP `/metrics` listener, loopback unless `IRI_METRICS_LISTEN_ALLOW_REMOTE`. Empty: none. |
+| `IRI_METRICS_LISTEN_ALLOW_REMOTE` | `false` | Accept an `IRI_METRICS_LISTEN` address that is not loopback. |
 | `IRI_METRICS_TOKEN_FILE` | | File holding the bearer token that reads `/metrics` on the API's listener. |
 | `IRI_METRICS_INSTANCE` | `<host>:<IRI_LISTEN port>` | The name this server keeps its counters under. |
 | `IRI_METRICS_PERSIST_INTERVAL` | `60` | Seconds between writes to htcondordb; 0 keeps the counters in memory. |

@@ -44,6 +44,14 @@ export interface Slot {
   core_hours: number;
 }
 
+export interface Transfers {
+  window: Window;
+  uploads: number;
+  bytes_uploaded: number;
+  downloads: number;
+  bytes_downloaded: number;
+}
+
 export interface UserDashboard {
   user: string;
   as_of: number;
@@ -52,6 +60,8 @@ export interface UserDashboard {
   hourly: Slot[];
   daily: Slot[];
   truncated: boolean;
+  /** Files moved through the API's upload and download operations. */
+  transfers?: Transfers[];
 }
 
 /** The home page's dashboard section; version reloads it. */
@@ -67,8 +77,10 @@ export function Dashboard({ version = 0 }: { version?: number }) {
       </section>
     );
   }
-  const { now, recent, hourly, daily, truncated } = d.data;
+  const { now, recent, hourly, daily, truncated, transfers } = d.data;
   const r = recent.find((x) => x.window === win) ?? recent[0];
+  const tr = transfers?.find((x) => x.window === win);
+  const files = (n: number) => `${fmtCount(n)} ${n === 1 ? 'file' : 'files'}`;
   const slots = win === '24h' ? hourly : daily;
   return (
     <section className={styles.section} id="dashboard" aria-label="Your dashboard">
@@ -94,6 +106,17 @@ export function Dashboard({ version = 0 }: { version?: number }) {
         <Tile id="core_hours" label="Core-hours used" value={fmtHours(r.core_hours)} sub={`${fmtHours(r.node_hours)} node-hours`} />
         <Tile id="input_bytes" label="Data sent to jobs" value={fmtBytes(r.input_bytes)} />
         <Tile id="output_bytes" label="Data returned by jobs" value={fmtBytes(r.output_bytes)} />
+        {tr && (
+          <>
+            <Tile id="bytes_uploaded" label="Uploaded through the API" value={fmtBytes(tr.bytes_uploaded)} sub={files(tr.uploads)} />
+            <Tile
+              id="bytes_downloaded"
+              label="Downloaded through the API"
+              value={fmtBytes(tr.bytes_downloaded)}
+              sub={files(tr.downloads)}
+            />
+          </>
+        )}
         <Tile
           id="tasks_completed"
           label="File operations done"

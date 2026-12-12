@@ -14,6 +14,7 @@ import (
 	htcacct "github.com/bbockelm/htcondor-iri/account/htcondor"
 	"github.com/bbockelm/htcondor-iri/api"
 	"github.com/bbockelm/htcondor-iri/backend/status"
+	"github.com/bbockelm/htcondor-iri/internal/admin"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/metrics"
 	"github.com/bbockelm/htcondor-iri/principal"
@@ -35,6 +36,19 @@ func metricsToken(cfg *config.Config) (string, error) {
 		return "", errors.New("IRI_METRICS_TOKEN_FILE must hold a token of at least 16 characters")
 	}
 	return tok, nil
+}
+
+// resourceIDs are the configured resources' ids, the values the
+// metrics' resource label takes.
+func resourceIDs(cfg *config.Config) []string {
+	var ids []string
+	for _, c := range cfg.Compute {
+		ids = append(ids, c.ID)
+	}
+	for _, f := range cfg.Filesystems {
+		ids = append(ids, f.ID)
+	}
+	return ids
 }
 
 // metricsInstance is IRI_METRICS_INSTANCE, by default the host's name and
@@ -129,7 +143,9 @@ func metricsRoute(next, protected http.Handler) http.Handler {
 
 // metricsAccess is who reads /metrics on the API's listener.
 func (s *server) metricsAccess(cfg *config.Config, auths []principal.Authenticator) metrics.Access {
-	return metrics.Access{Token: s.rp.metricsToken, Authenticators: auths, Admins: cfg.Admins}
+	admins := cfg.Admins
+	return metrics.Access{Token: s.rp.metricsToken, Authenticators: auths,
+		IsAdmin: func(p principal.Principal) bool { return admin.IsAdmin(admins, p) }}
 }
 
 // probeAll probes the schedd and htcondordb, for the daemon ad and the

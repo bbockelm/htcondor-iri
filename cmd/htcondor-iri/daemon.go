@@ -298,6 +298,7 @@ func (s *server) build(cfg *config.Config, prev backends) (http.Handler, backend
 		// The pages call the API with session tokens.
 		apiAuths = append([]principal.Authenticator{next.web.SessionTokens()}, auths...)
 	}
+	s.rp.m.SetResources(resourceIDs(cfg))
 	h := iri.New(iri.Deps{
 		Catalog:        cfg.Catalog(time.Now()),
 		PublicURL:      cfg.PublicURL,

@@ -22,11 +22,13 @@ import (
 // server's identity writes it (HTCONDORDB_TABLE_IRI_METRICS_OWNER).
 const Table = "iri_metrics"
 
-// Row kinds of the table: one totals row per server instance, and one
-// row per instance and hour.
+// Row kinds of the table: one totals row per server instance, one row
+// per instance and hour, and one per instance, hour and user who moved
+// files through the API.
 const (
-	kindTotals = "totals"
-	kindHour   = "hour"
+	kindTotals   = "totals"
+	kindHour     = "hour"
+	kindUserHour = "userhour"
 )
 
 // DB is the part of htcondordb the counters are kept in: store.Mirror,
@@ -35,6 +37,8 @@ type DB interface {
 	// Query returns the ads (ClassAd text) of table matching constraint,
 	// at most limit of them; a table that does not exist has none.
 	Query(ctx context.Context, table, constraint string, limit int) ([]string, error)
+	// QueryKeys returns the keys of table's ads matching constraint.
+	QueryKeys(ctx context.Context, table, constraint string) ([]string, error)
 	// Write stores puts and removes deletes in one transaction, creating
 	// the table when needed.
 	Write(ctx context.Context, table string, puts map[string]string, deletes []string) error
@@ -49,7 +53,8 @@ type PersistOptions struct {
 	Instance string
 	// Interval is how often the counters are written. Default 60 s.
 	Interval time.Duration
-	// Retention is how long hour rows are kept. Default 14 days.
+	// Retention is how long hour rows are kept, and how long the totals
+	// row of an instance that writes nothing more is. Default 14 days.
 	Retention time.Duration
 	// History, when set, is read every Interval to count the API's jobs
 	// and tasks as they leave the queue.
@@ -67,11 +72,13 @@ type Persister struct {
 	process string
 	follow  *follower
 
-	mu      sync.Mutex
-	lastRaw map[string]series
-	hours   map[int64]*Bucket // this instance's hour buckets, by hour
-	dirty   map[int64]bool    // buckets changed since the last write
-	pruned  int64             // the hour retention last ran in
+	mu         sync.Mutex
+	lastRaw    map[string]series
+	hours      map[int64]*Bucket                // this instance's hour buckets, by hour
+	dirty      map[int64]bool                   // buckets changed since the last write
+	users      map[int64]map[string]*UserBucket // this instance's user buckets, by hour and user
+	dirtyUsers map[int64]map[string]bool
+	pruned     int64 // the hour retention last ran in
 }
 
 // NewPersister returns a Persister for m. It reads and writes nothing
@@ -89,13 +96,19 @@ func (m *Metrics) NewPersister(o PersistOptions) *Persister {
 	}
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
-	return &Persister{
+	p := &Persister{
 		m: m, o: o, log: log, process: hex.EncodeToString(b),
-		follow:  newFollower(m, o.History),
-		lastRaw: map[string]series{},
-		hours:   map[int64]*Bucket{},
-		dirty:   map[int64]bool{},
+		follow:     newFollower(m, o.History),
+		lastRaw:    map[string]series{},
+		hours:      map[int64]*Bucket{},
+		dirty:      map[int64]bool{},
+		users:      map[int64]map[string]*UserBucket{},
+		dirtyUsers: map[int64]map[string]bool{},
 	}
+	m.mu.Lock()
+	m.persister = p
+	m.mu.Unlock()
+	return p
 }
 
 // Instance is the name the persister keeps its rows under.
@@ -113,16 +126,23 @@ func hourKey(instance string, hour int64) string {
 	return fmt.Sprintf("%s/%s/%d", kindHour, instance, hour)
 }
 
+func userHourKey(instance, user string, hour int64) string {
+	return fmt.Sprintf("%s/%s/%d/%s", kindUserHour, instance, hour, user)
+}
+
 // Load reads this instance's stored totals, its current hour and the
 // history watermark. Call it before /metrics is first served: the
 // counters continue from the stored totals only when they are installed
 // before any value is served.
+//
+// Each stored series must have its family's label names; its values are
+// labelled as the live counters label them.
 func (p *Persister) Load(ctx context.Context) error {
 	if p.m.baseLoaded() {
 		return nil
 	}
 	if p.o.DB == nil {
-		p.m.setBase(nil, false)
+		p.m.setBase(nil, nil, false)
 		return nil
 	}
 	inst := classad.Quote(p.o.Instance)
@@ -130,7 +150,7 @@ func (p *Persister) Load(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", Table, err)
 	}
-	stored := map[string]series{}
+	lifetime, served := map[string]series{}, map[string]series{}
 	clean := false
 	var mark int64
 	for _, text := range rows {
@@ -148,39 +168,67 @@ func (p *Persister) Load(ctx context.Context) error {
 			p.log.Warn("metrics: this instance's stored totals were written moments ago by a process that has not stopped; if another server runs with the same IRI_METRICS_INSTANCE, give each its own",
 				"instance", p.o.Instance)
 		}
-		js, _ := ad.EvaluateAttrString("Counters")
-		var list []series
-		if js != "" {
-			if err := json.Unmarshal([]byte(js), &list); err != nil {
-				return fmt.Errorf("reading %s: the stored counters: %w", Table, err)
-			}
+		if lifetime, err = p.storedSeries(ad, "Counters"); err != nil {
+			return err
 		}
-		for _, s := range list {
-			if _, known := p.m.help[s.Name]; known && s.Value > 0 {
-				stored[seriesKey(s.Name, s.Labels)] = s
-			}
+		if served, err = p.storedSeries(ad, "Served"); err != nil {
+			return err
 		}
 	}
 	hour := hourOf(p.m.now())
-	hrows, err := p.o.DB.Query(ctx, Table, fmt.Sprintf("Kind == %q && Instance == %s && Hour == %d", kindHour, inst, hour), 2)
+	hrows, err := p.o.DB.Query(ctx, Table, fmt.Sprintf("(Kind == %q || Kind == %q) && Instance == %s && Hour == %d",
+		kindHour, kindUserHour, inst, hour), maxHourRows)
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", Table, err)
 	}
 	p.mu.Lock()
 	for _, text := range hrows {
-		if ad, err := parseAd(text); err == nil {
-			b := decodeBucket(ad)
-			if cur := p.hours[hour]; cur != nil {
-				b.add(cur)
-			}
-			p.hours[hour] = &b
+		ad, err := parseAd(text)
+		if err != nil {
+			continue
 		}
+		if k, _ := ad.EvaluateAttrString("Kind"); k == kindUserHour {
+			u := decodeUserBucket(ad)
+			if u.User != "" {
+				p.userBucket(hour, u.User).add(&u)
+			}
+			continue
+		}
+		b := decodeBucket(ad)
+		if cur := p.hours[hour]; cur != nil {
+			b.add(cur)
+		}
+		p.hours[hour] = &b
 	}
 	p.mu.Unlock()
 	p.follow.mark = max(p.follow.mark, mark)
-	p.m.setBase(stored, clean)
-	p.log.Info("metrics: counters loaded from htcondordb", "instance", p.o.Instance, "series", len(stored), "continued", clean)
+	p.m.setBase(lifetime, served, clean)
+	p.log.Info("metrics: counters loaded from htcondordb", "instance", p.o.Instance, "series", len(lifetime), "continued", clean)
 	return nil
+}
+
+// storedSeries reads the series list in attr of a totals row, keeping
+// the series of families this server counts, labelled as it labels them.
+func (p *Persister) storedSeries(ad *classad.ClassAd, attr string) (map[string]series, error) {
+	out := map[string]series{}
+	js, _ := ad.EvaluateAttrString(attr)
+	if js == "" {
+		return out, nil
+	}
+	var list []series
+	if err := json.Unmarshal([]byte(js), &list); err != nil {
+		return nil, fmt.Errorf("reading %s: the stored %s: %w", Table, attr, err)
+	}
+	for _, s := range list {
+		labels, ok := p.m.sanitize(s.Name, s.Labels)
+		if !ok || !(s.Value > 0) {
+			continue
+		}
+		k := seriesKey(s.Name, labels)
+		cur := out[k]
+		out[k] = series{Name: s.Name, Labels: labels, Value: cur.Value + s.Value}
+	}
+	return out, nil
 }
 
 // Run writes the counters every Interval until ctx ends, then once more,
@@ -207,12 +255,17 @@ func (p *Persister) Run(ctx context.Context) {
 }
 
 // Tick is one Interval's work: Load if it has not succeeded, the history
-// read, and a write.
+// read, and a write. Without a DB, the history read and the hours in
+// memory.
 func (p *Persister) Tick(ctx context.Context) {
 	if p.o.DB == nil {
-		// Nothing to keep the counters in: the hours stay in memory.
+		if err := p.follow.poll(ctx, p.m.now().Unix()); err != nil {
+			p.log.Warn("metrics: history read failed", "error", err)
+		}
+		now := p.m.now()
 		p.mu.Lock()
-		p.accrue(p.m.rawCounters(), p.m.now())
+		p.accrue(p.m.rawCounters(), now)
+		p.pruneMemory(now)
 		p.mu.Unlock()
 		return
 	}
@@ -231,25 +284,46 @@ func (p *Persister) Tick(ctx context.Context) {
 	}
 }
 
-// Save writes this instance's totals and changed hour rows, and removes
-// hour rows past Retention (once an hour). clean marks the totals as
-// written at a clean stop.
+// pruneMemory drops the hours past Retention. p.mu is held.
+func (p *Persister) pruneMemory(now time.Time) {
+	cutoff := hourOf(now.Add(-p.o.Retention))
+	for h := range p.hours {
+		if h < cutoff {
+			delete(p.hours, h)
+			delete(p.dirty, h)
+		}
+	}
+	for h := range p.users {
+		if h < cutoff {
+			delete(p.users, h)
+			delete(p.dirtyUsers, h)
+		}
+	}
+}
+
+// Save writes this instance's totals and changed hour rows. Once an hour
+// it also removes the hour rows past Retention, and the totals rows of
+// instances that have written nothing for as long. clean marks the
+// totals as written at a clean stop.
 func (p *Persister) Save(ctx context.Context, clean bool) error {
 	now := p.m.now()
 	raw := p.m.rawCounters()
 	p.mu.Lock()
 	p.accrue(raw, now)
+	p.pruneMemory(now)
 	life := p.m.lifetimeCounters(raw)
-	puts := map[string]string{totalsKey(p.o.Instance): p.encodeTotals(life, now, clean)}
+	served := p.m.servedCounters(raw)
+	puts := map[string]string{totalsKey(p.o.Instance): p.encodeTotals(life, served, now, clean)}
 	for h := range p.dirty {
 		if b := p.hours[h]; b != nil {
 			puts[hourKey(p.o.Instance, h)] = encodeBucket(p.o.Instance, *b, now)
 		}
 	}
-	cutoff := hourOf(now.Add(-p.o.Retention))
-	for h := range p.hours {
-		if h < cutoff {
-			delete(p.hours, h)
+	for h, us := range p.dirtyUsers {
+		for u := range us {
+			if b := p.users[h][u]; b != nil {
+				puts[userHourKey(p.o.Instance, u, h)] = encodeUserBucket(p.o.Instance, *b, now)
+			}
 		}
 	}
 	prune := hourOf(now) != p.pruned
@@ -257,13 +331,14 @@ func (p *Persister) Save(ctx context.Context, clean bool) error {
 
 	var deletes []string
 	if prune {
-		old, err := p.o.DB.Query(ctx, Table, fmt.Sprintf("Kind == %q && Hour < %d", kindHour, cutoff), 10000)
+		cutoff := hourOf(now.Add(-p.o.Retention))
+		stale := now.Add(-p.o.Retention).Unix()
+		keys, err := p.o.DB.QueryKeys(ctx, Table, fmt.Sprintf("((Kind == %q || Kind == %q) && Hour < %d) || (Kind == %q && Updated < %d)",
+			kindHour, kindUserHour, cutoff, kindTotals, stale))
 		if err == nil {
-			for _, text := range old {
-				if ad, err := parseAd(text); err == nil {
-					if k, ok := ad.EvaluateAttrString("Key"); ok && strings.HasPrefix(k, kindHour+"/") {
-						deletes = append(deletes, k)
-					}
+			for _, k := range keys {
+				if _, writing := puts[k]; !writing {
+					deletes = append(deletes, k)
 				}
 			}
 		}
@@ -277,6 +352,7 @@ func (p *Persister) Save(ctx context.Context, clean bool) error {
 	p.m.persistLast.Set(float64(now.Unix()))
 	p.mu.Lock()
 	clear(p.dirty)
+	clear(p.dirtyUsers)
 	if prune {
 		p.pruned = hourOf(now)
 	}
@@ -303,24 +379,30 @@ func (p *Persister) accrue(raw map[string]series, now time.Time) {
 	p.dirty[h] = true
 }
 
-func (p *Persister) encodeTotals(life map[string]series, now time.Time, clean bool) string {
-	list := make([]series, 0, len(life))
-	for _, k := range slices.Sorted(maps.Keys(life)) {
-		if s := life[k]; s.Value > 0 {
+func encodeSeries(m map[string]series) string {
+	list := make([]series, 0, len(m))
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		if s := m[k]; s.Value > 0 {
 			list = append(list, s)
 		}
 	}
 	js, _ := json.Marshal(list)
+	return string(js)
+}
+
+// encodeTotals is the totals row: Counters, the lifetime totals; Served,
+// what /metrics serves now.
+func (p *Persister) encodeTotals(life, served map[string]series, now time.Time, clean bool) string {
 	ad := classad.New()
 	ad.InsertAttrString("MyType", "IriMetricsTotals")
 	ad.InsertAttrString("Kind", kindTotals)
-	ad.InsertAttrString("Key", totalsKey(p.o.Instance))
 	ad.InsertAttrString("Instance", p.o.Instance)
 	ad.InsertAttrString("Process", p.process)
 	ad.InsertAttr("Updated", now.Unix())
 	ad.InsertAttrBool("Clean", clean)
 	ad.InsertAttr("HistoryWatermark", p.follow.mark)
-	ad.InsertAttrString("Counters", string(js))
+	ad.InsertAttrString("Counters", encodeSeries(life))
+	ad.InsertAttrString("Served", encodeSeries(served))
 	return ad.MarshalOld()
 }
 
@@ -430,7 +512,6 @@ func encodeBucket(instance string, b Bucket, now time.Time) string {
 	ad := classad.New()
 	ad.InsertAttrString("MyType", "IriMetricsHour")
 	ad.InsertAttrString("Kind", kindHour)
-	ad.InsertAttrString("Key", hourKey(instance, b.Hour))
 	ad.InsertAttrString("Instance", instance)
 	ad.InsertAttr("Hour", b.Hour)
 	ad.InsertAttr("Updated", now.Unix())
@@ -461,51 +542,188 @@ func decodeBucket(ad *classad.ClassAd) Bucket {
 const maxHourRows = 100000
 
 // Hours returns the hour buckets from since on, every instance's added
-// together, oldest first; the hours with nothing are left out. Without a
-// DB (or when it cannot be read: err is then set too) they are this
-// instance's alone, from memory.
+// together, oldest first; the hours with nothing are left out. This
+// instance's hours come from memory, up to this moment, and from the DB
+// for the hours memory does not hold. Without a DB, or when it cannot be
+// read (err is then set too), they are this instance's alone.
 func (p *Persister) Hours(ctx context.Context, since time.Time) ([]Bucket, error) {
 	floor := hourOf(since)
 	sum := map[int64]*Bucket{}
+	add := func(b Bucket) {
+		if s := sum[b.Hour]; s != nil {
+			s.add(&b)
+		} else {
+			sum[b.Hour] = &b
+		}
+	}
+	p.mu.Lock()
+	p.accrue(p.m.rawCounters(), p.m.now())
+	mine := map[int64]bool{}
+	for h, b := range p.hours {
+		if h >= floor {
+			mine[h] = true
+			add(*b)
+		}
+	}
+	p.mu.Unlock()
 	var err error
 	if p.o.DB != nil {
 		var rows []string
 		rows, err = p.o.DB.Query(ctx, Table, fmt.Sprintf("Kind == %q && Hour >= %d", kindHour, floor), maxHourRows)
-		if err == nil {
-			for _, text := range rows {
-				ad, perr := parseAd(text)
-				if perr != nil {
-					continue
-				}
-				b := decodeBucket(ad)
-				if b.Hour < floor {
-					continue
-				}
-				if s := sum[b.Hour]; s != nil {
-					s.add(&b)
-				} else {
-					sum[b.Hour] = &b
-				}
+		for _, text := range rows {
+			ad, perr := parseAd(text)
+			if perr != nil {
+				continue
 			}
-		}
-	}
-	if p.o.DB == nil || err != nil {
-		p.mu.Lock()
-		// Brought up to this moment: nothing writes them out.
-		p.accrue(p.m.rawCounters(), p.m.now())
-		for h, b := range p.hours {
-			if h >= floor {
-				c := *b
-				sum[h] = &c
+			b := decodeBucket(ad)
+			if inst, _ := ad.EvaluateAttrString("Instance"); b.Hour < floor || (inst == p.o.Instance && mine[b.Hour]) {
+				continue
 			}
+			add(b)
 		}
-		p.mu.Unlock()
 	}
 	out := make([]Bucket, 0, len(sum))
 	for _, b := range sum {
 		out = append(out, *b)
 	}
 	slices.SortFunc(out, func(a, b Bucket) int { return cmp.Compare(a.Hour, b.Hour) })
+	return out, err
+}
+
+// UserBucket is one user's files moved through the API in one hour.
+type UserBucket struct {
+	Hour            int64   `json:"t"`
+	User            string  `json:"-"`
+	Uploads         float64 `json:"uploads"`
+	BytesUploaded   float64 `json:"bytes_uploaded"`
+	Downloads       float64 `json:"downloads"`
+	BytesDownloaded float64 `json:"bytes_downloaded"`
+}
+
+func (b *UserBucket) add(o *UserBucket) {
+	b.Uploads += o.Uploads
+	b.BytesUploaded += o.BytesUploaded
+	b.Downloads += o.Downloads
+	b.BytesDownloaded += o.BytesDownloaded
+}
+
+// maxUsersPerHour bounds the users one instance counts in an hour.
+const maxUsersPerHour = 100000
+
+// userBucket is user's bucket for hour, made when missing. p.mu is held.
+func (p *Persister) userBucket(hour int64, user string) *UserBucket {
+	us := p.users[hour]
+	if us == nil {
+		us = map[string]*UserBucket{}
+		p.users[hour] = us
+	}
+	b := us[user]
+	if b == nil {
+		if len(us) >= maxUsersPerHour {
+			return &UserBucket{}
+		}
+		b = &UserBucket{Hour: hour, User: user}
+		us[user] = b
+	}
+	return b
+}
+
+// addTransfer counts a file of n bytes that user moved through the API.
+func (p *Persister) addTransfer(user string, upload bool, n int64) {
+	if user == "" || n < 0 {
+		return
+	}
+	h := hourOf(p.m.now())
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	b := p.userBucket(h, user)
+	if upload {
+		b.Uploads++
+		b.BytesUploaded += float64(n)
+	} else {
+		b.Downloads++
+		b.BytesDownloaded += float64(n)
+	}
+	if p.dirtyUsers[h] == nil {
+		p.dirtyUsers[h] = map[string]bool{}
+	}
+	p.dirtyUsers[h][user] = true
+}
+
+func encodeUserBucket(instance string, b UserBucket, now time.Time) string {
+	ad := classad.New()
+	ad.InsertAttrString("MyType", "IriMetricsUserHour")
+	ad.InsertAttrString("Kind", kindUserHour)
+	ad.InsertAttrString("Instance", instance)
+	ad.InsertAttrString("User", b.User)
+	ad.InsertAttr("Hour", b.Hour)
+	ad.InsertAttr("Updated", now.Unix())
+	ad.InsertAttrFloat("Uploads", b.Uploads)
+	ad.InsertAttrFloat("BytesUploaded", b.BytesUploaded)
+	ad.InsertAttrFloat("Downloads", b.Downloads)
+	ad.InsertAttrFloat("BytesDownloaded", b.BytesDownloaded)
+	return ad.MarshalOld()
+}
+
+func decodeUserBucket(ad *classad.ClassAd) UserBucket {
+	var b UserBucket
+	b.Hour, _ = ad.EvaluateAttrInt("Hour")
+	b.User, _ = ad.EvaluateAttrString("User")
+	num := func(a string) float64 {
+		if v, ok := ad.EvaluateAttrNumber(a); ok && v > 0 {
+			return v
+		}
+		return 0
+	}
+	b.Uploads, b.BytesUploaded, b.Downloads, b.BytesDownloaded = num("Uploads"), num("BytesUploaded"), num("Downloads"), num("BytesDownloaded")
+	return b
+}
+
+// UserHours returns user's buckets from since on, every instance's added
+// together, oldest first; this instance's come from memory where it has
+// them, as in Hours.
+func (p *Persister) UserHours(ctx context.Context, user string, since time.Time) ([]UserBucket, error) {
+	floor := hourOf(since)
+	sum := map[int64]*UserBucket{}
+	add := func(b UserBucket) {
+		if s := sum[b.Hour]; s != nil {
+			s.add(&b)
+		} else {
+			b.User = user
+			sum[b.Hour] = &b
+		}
+	}
+	p.mu.Lock()
+	mine := map[int64]bool{}
+	for h, us := range p.users {
+		if b := us[user]; b != nil && h >= floor {
+			mine[h] = true
+			add(*b)
+		}
+	}
+	p.mu.Unlock()
+	var err error
+	if p.o.DB != nil {
+		var rows []string
+		rows, err = p.o.DB.Query(ctx, Table, fmt.Sprintf("Kind == %q && User == %s && Hour >= %d", kindUserHour, classad.Quote(user), floor), maxHourRows)
+		for _, text := range rows {
+			ad, perr := parseAd(text)
+			if perr != nil {
+				continue
+			}
+			b := decodeUserBucket(ad)
+			// User == compares without case; the user is checked here.
+			if inst, _ := ad.EvaluateAttrString("Instance"); b.User != user || b.Hour < floor || (inst == p.o.Instance && mine[b.Hour]) {
+				continue
+			}
+			add(b)
+		}
+	}
+	out := make([]UserBucket, 0, len(sum))
+	for _, b := range sum {
+		out = append(out, *b)
+	}
+	slices.SortFunc(out, func(a, b UserBucket) int { return cmp.Compare(a.Hour, b.Hour) })
 	return out, err
 }
 

@@ -201,6 +201,7 @@ func TestStaticFile(t *testing.T) {
 		{"GET", "/api/v2/facility", false},
 		{"GET", "/api/x.js", false},
 		{"GET", "/openapi.json", false},
+		{"GET", "/metrics", false},
 		{"GET", "/login", false},
 		{"GET", "/login/callback", false},
 		{"POST", "/_next/static/chunks/app.js", false},
