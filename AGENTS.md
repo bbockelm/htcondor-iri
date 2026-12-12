@@ -21,6 +21,7 @@ An IRI Facility API v2 server in Go in front of one HTCondor schedd (an Access P
 | `internal/config` | Every `IRI_*` knob, read from HTCondor configuration |
 | `internal/demo`, `internal/demo/idp` | `htcondor-iri demo`: a personal AP under `condor_master`, the server, and the demo's own OIDC provider ([Demo mode](docs/using/demo.md)) |
 | `internal/condortest` | The tier-1 test harness: the demo's environment once per test package |
+| `internal/metrics`, `internal/opname` | Prometheus metrics (`/metrics`), their counters kept in htcondordb (`iri_metrics`), the dashboards' hour counts; the operation name each handler gives a request |
 | `internal/privdrop`, `internal/reload` | Giving up root; files reread when they change |
 | `docs` | Markdown documentation and the `docs` package that embeds it |
 | `test` | Docker environments, integration tests, client and contract runners |
