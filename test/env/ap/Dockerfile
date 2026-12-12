@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 #
-# The `ap` test environment (DESIGN.md section 6.2): an HTCondor Access Point
+# The `ap` test environment for backend integration tests: an HTCondor Access Point
 # with central manager, schedd and startd in one container, htcondordb in
 # ScheddSync mode under the same condor_master, and a slot for htcondor-iri.
 # The same image, run with CONDOR_CONFIG=/etc/condor-remote/condor_config and

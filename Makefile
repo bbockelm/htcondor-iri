@@ -9,7 +9,7 @@ BIN     := bin/htcondor-iri
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X main.version=$(VERSION)
 
-# Pinned IRI contract (DESIGN.md, "Target contract").
+# Pinned IRI contract: the v2 OpenAPI document at this docs commit.
 IRI_DOCS_REPO   := https://github.com/doe-iri/iri-facility-api-docs
 IRI_DOCS_COMMIT := dd6be3096c3125c06ea7b41bd81bebc16859a0ed
 SPEC_DIR        := spec

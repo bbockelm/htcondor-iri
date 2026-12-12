@@ -9,8 +9,8 @@ import (
 	"github.com/bbockelm/htcondor-iri/principal"
 )
 
-// TestReview_AccountMustBeTheCallers: DESIGN.md 4.3 requires
-// attributes.account to be one of the caller's projects. Nothing enforces
+// TestReview_AccountMustBeTheCallers: attributes.account must be one of
+// the caller's projects. Nothing enforces
 // it: jobspec.Options.CheckAccount was never set by cmd/htcondor-iri
 // (newAPCompute), and its signature carried no caller to check against,
 // so the Backend accepted any well-formed account name and wrote it into

@@ -68,7 +68,7 @@ profile; the toolkit's own facility profiles name their directories explicitly.
 | gates counted the declared-unimplemented `chown`'s 501s as failures | harness | fixed: excused when every response was 501 |
 | schemathesis: 2930 × 502 after ~3600 requests: a new TCP connection per request exhausted Docker Desktop's port forwarding | env / harness | fixed: record proxy keeps upstream connections alive |
 | generated `getIncident`, `getEventByIncident` 404: no incident existed | env | seeded one resolved incident |
-| schemathesis 501 for `launcher` and for updating `arguments` | gate vs DESIGN | open: DESIGN prescribes 501 for unsupported fields, the gate allows no 5xx. Decide which yields |
+| schemathesis 501 for `launcher` and for updating `arguments` | gate vs design | open: the [design](../docs/design_notes/DESIGN.md) prescribes 501 for unsupported fields, the gate allows no 5xx. Decide which yields |
 | `chown` 501 | intentional | a task runs as the user, who cannot chown |
 | resources lack `iri:has-capability` (differential `ours`) | ours | fixed: the compute resource links the compute capability (`capability_uris`, `iri:has-capability`); filesystem resources have no storage capability to link |
 | notebooks skipped | client | BASE_URL is a literal and they call `input()` |
@@ -76,8 +76,8 @@ profile; the toolkit's own facility profiles name their directories explicitly.
 
 ### Not verified here / gaps
 
-- The server runs as root under the master; DESIGN says it drops to `htcondor-iri` after
+- The server runs as root under the master; the design says it drops to `htcondor-iri` after
   reading the signing keys. Not implemented.
-- `attributes.account` is not checked against the caller's projects (DESIGN says it must be);
+- `attributes.account` is not checked against the caller's projects (the design says it must be);
   the runs used `interactive`, alice's own project.
 - Real AmSC tokens, CE mode, off-host topology, latest (unpinned) clients.

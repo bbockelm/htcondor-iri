@@ -1,6 +1,6 @@
 # `ap` test environment
 
-An HTCondor Access Point for htcondor-iri's Layer 1 tests (DESIGN.md section 6.2), plus `ap-remote`, an off-host client on the same network.
+An HTCondor Access Point for htcondor-iri's backend integration tests (Layer 1 in the [design notes](../../../docs/design_notes/DESIGN.md)), plus `ap-remote`, an off-host client on the same network.
 
 | Container | Hostname | What runs |
 |---|---|---|
