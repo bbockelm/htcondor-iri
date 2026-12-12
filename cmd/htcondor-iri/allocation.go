@@ -15,6 +15,8 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/htcondor/golang-htcondor"
+
 	"github.com/bbockelm/htcondor-iri/account/allocation"
 	htcacct "github.com/bbockelm/htcondor-iri/account/htcondor"
 	"github.com/bbockelm/htcondor-iri/condor"
@@ -125,18 +127,36 @@ func (h condorHolder) act(ctx context.Context, owner, cons, reason string, relea
 	if err != nil {
 		return 0, err
 	}
+	// The enforcer decides from the htcondordb mirror, which can lag the
+	// schedd: the schedd acts only on jobs still in the state the action
+	// applies to, and a job that has already moved on is not an error.
+	var res *htcondor.JobActionResults
 	if release {
-		res, err := s.ReleaseJobs(uctx, cons, reason)
-		if err != nil {
-			return 0, err
-		}
-		return res.Success, nil
+		res, err = s.ReleaseJobs(uctx, "("+cons+") && JobStatus == 5", reason)
+	} else {
+		res, err = s.HoldJobs(uctx, "("+cons+") && JobStatus == 1", reason)
 	}
-	res, err := s.HoldJobs(uctx, cons, reason)
 	if err != nil {
+		if nothingToDo(err) {
+			return 0, nil
+		}
 		return 0, err
 	}
 	return res.Success, nil
+}
+
+// nothingToDo reports a job action the schedd refused only because there
+// was nothing to do: no job matched, or the jobs were already in that state
+// or gone. Schedds affected by HTCONDOR-2926 also report a meaningless
+// "over a limit" count, which hold and release do not have, so it is not
+// read either.
+func nothingToDo(err error) bool {
+	var refused *htcondor.JobActionRefusedError
+	if !errors.As(err, &refused) {
+		return false
+	}
+	r := refused.Results
+	return r.Error == 0 && r.PermissionDenied == 0 && r.BadStatus == 0
 }
 
 func (h condorHolder) Hold(ctx context.Context, owner, cons, reason string) (int, error) {
