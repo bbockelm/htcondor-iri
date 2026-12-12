@@ -10,6 +10,7 @@ import (
 
 	htcacct "github.com/bbockelm/htcondor-iri/account/htcondor"
 	"github.com/bbockelm/htcondor-iri/account/none"
+	slurmacct "github.com/bbockelm/htcondor-iri/account/slurm"
 	"github.com/bbockelm/htcondor-iri/backend/memstatus"
 	"github.com/bbockelm/htcondor-iri/backend/status"
 	"github.com/bbockelm/htcondor-iri/condor"
@@ -120,26 +121,37 @@ func buildAccount(cfg *config.Config, conn *conditionalConn, log *slog.Logger) (
 		if conn.c.Mirror() == nil {
 			return nil, errors.New("IRI_ACCOUNT_SOURCE = htcondor needs htcondordb: set COLLECTOR_HOST or IRI_HTCONDORDB_ADDRESS")
 		}
-		desc := ""
-		if len(cfg.Compute) == 1 {
-			desc = cfg.Compute[0].Name
-			if cfg.Compute[0].Description != "" {
-				desc = cfg.Compute[0].Description
-			}
-		}
 		return htcacct.New(htcacct.Options{
 			Mirror:             htcacct.LocatorMirror{Locator: conn.c.Mirror()},
 			Attribute:          cfg.AccountAttribute,
 			IDNamespace:        cfg.Facility.ID,
-			ComputeDescription: desc,
+			ComputeDescription: computeDescription(cfg),
 			CoresPerNode:       cfg.AccountCoresPerNode,
 			Allocations:        cfg.AccountAllocations,
 			DefaultAllocation:  cfg.AccountDefaultAllocation,
 			HistoryLimit:       cfg.AccountHistoryLimit,
 		})
+	case config.AccountSlurm:
+		src := slurmacct.New(slurmacct.Options{IDNamespace: cfg.Facility.ID, ComputeDescription: computeDescription(cfg)})
+		if err := src.Check(); err != nil {
+			return nil, fmt.Errorf("IRI_ACCOUNT_SOURCE = slurm: %w", err)
+		}
+		return src, nil
 	}
-	log.Warn("account source not built yet; the account group answers 501", "source", cfg.AccountSource)
+	log.Warn("unknown account source; the account group answers 501", "source", cfg.AccountSource)
 	return nil, nil
+}
+
+// computeDescription names what the compute capability is time on: the
+// one compute resource, when there is one.
+func computeDescription(cfg *config.Config) string {
+	if len(cfg.Compute) != 1 {
+		return ""
+	}
+	if cfg.Compute[0].Description != "" {
+		return cfg.Compute[0].Description
+	}
+	return cfg.Compute[0].Name
 }
 
 // buildStorage returns the Storage backend over the filesystem resources.

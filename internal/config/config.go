@@ -191,6 +191,9 @@ type Config struct {
 
 	StateDir string // IRI_STATE_DIR, default /var/lib/htcondor-iri
 
+	// CE holds the CE-mode knobs (IRI_CE_*).
+	CE CEConfig
+
 	// Jobs holds the compute knobs that are not per resource.
 	Jobs JobsConfig
 
@@ -428,6 +431,7 @@ func FromParams(p Params) (*Config, error) {
 		r.errf("IRI_STATE_DIR", "%q is not an absolute path", c.StateDir)
 	}
 
+	c.CE = r.ce()
 	c.Jobs = r.jobs()
 	c.Tasks = r.tasks()
 	c.Issuer = readIssuer(&r, c)
