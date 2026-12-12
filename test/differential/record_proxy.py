@@ -116,7 +116,11 @@ class Proxy(BaseHTTPRequestHandler):
             out.write(json.dumps(rec, sort_keys=True) + "\n")
             out.flush()
 
-    do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _forward
+    def __getattr__(self, name):
+        # Forward every method (fuzzers send TRACE and friends), not just the common ones.
+        if name.startswith("do_"):
+            return self._forward
+        raise AttributeError(name)
 
     def log_message(self, fmt, *a):
         pass

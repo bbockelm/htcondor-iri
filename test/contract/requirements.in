@@ -1,0 +1,4 @@
+# iri-facility-api-docs verification/requirements.txt (unpinned upstream), locked here.
+schemathesis
+pytest
+pytest-html
