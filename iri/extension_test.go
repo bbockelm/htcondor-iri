@@ -244,3 +244,47 @@ func TestWriteGate(t *testing.T) {
 		t.Errorf("admin extension under the gate: %d %s", r.code, r.body)
 	}
 }
+
+// TestOperationsClassified: every operation of the pinned specification
+// is classified as a read or a change, the table names no other, and an
+// unclassified operation is gated unless it is a GET or HEAD.
+func TestOperationsClassified(t *testing.T) {
+	official, err := spec.Document()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops := docOps(official)
+	seen := map[string]bool{}
+	for _, o := range ops {
+		seen[o.id] = true
+		if _, ok := operationWrites[o.id]; !ok {
+			t.Errorf("%s (%s %s) is not classified in operationWrites", o.id, o.method, o.path)
+		}
+	}
+	for id := range operationWrites {
+		if !seen[id] {
+			t.Errorf("operationWrites names %s, which the specification does not have", id)
+		}
+	}
+	if len(ops) != 48 || len(operationWrites) != 48 {
+		t.Errorf("%d operations, %d classified", len(ops), len(operationWrites))
+	}
+	for _, c := range []struct {
+		o    operation
+		want bool
+	}{
+		{operation{ID: "newThing", Method: "POST"}, true},
+		{operation{ID: "newThing", Method: "DELETE"}, true},
+		{operation{ID: "newThing", Method: "GET"}, false},
+		{operation{ID: "launchJob", Method: "POST"}, true},
+		{operation{ID: "ls", Method: "POST"}, false},
+		{operation{ID: "x-htcondor-a", Method: "PUT", ext: &Extension{}}, false},
+	} {
+		if got := gated(c.o); got != c.want {
+			t.Errorf("gated(%s %s) = %v", c.o.Method, c.o.ID, got)
+		}
+	}
+	if !Mutating("newThing") {
+		t.Error("an unclassified operation is not a change")
+	}
+}

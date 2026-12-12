@@ -341,7 +341,7 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, slot *principalS
 		h.writeProblem(w, r, tooLarge)
 		return
 	}
-	if Mutating(op.ID) && h.deps.WriteGate != nil {
+	if gated(op) && h.deps.WriteGate != nil {
 		if e := h.deps.WriteGate(r.Context()); e != nil {
 			h.writeProblem(w, r, e)
 			return
