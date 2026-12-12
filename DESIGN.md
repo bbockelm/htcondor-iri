@@ -224,7 +224,7 @@ IRI = /usr/sbin/htcondor-iri
 IRI_ARGS = serve
 ```
 
-- It is not a DaemonCore daemon and is not in `DC_DAEMON_LIST`. The master starts it, restarts it when it exits, and `condor_restart -daemon IRI` restarts it. htcondor-api's `HTTP_API` daemon runs on ap2001 the same way.
+- It is not a DaemonCore daemon and is not in `DC_DAEMON_LIST`. The master starts it and restarts it when it exits; `condor_off -daemon IRI` and `condor_on -daemon IRI` stop and start it. (`condor_restart -daemon IRI` does not work: it sends the shutdown command to the daemon itself, which has no command socket.) With `condor_master` its standard error is `/dev/null`, so it logs to `IRI_LOG`. htcondor-api's `HTTP_API` daemon runs on ap2001 the same way.
 - It reads the schedd's own configuration. On a CE the CE's `condor_master` starts it and the knobs go in `/etc/condor-ce/config.d/`.
 - Acting as the user: IDTOKENs signed with the host's own signing key (section 4.2). The server already runs with the host's privileges, so this adds no trust.
 - CE route checks run `condor_ce_job_router_info` directly, and `account/slurm` runs `sacctmgr` and `sshare` directly.
@@ -482,7 +482,7 @@ First tests, before anything is built on them:
 - **CE output delivery (`ce-slurm`):** a locally submitted source job with `output` on the shared `/home` puts its output there. If it doesn't, switch to the fallback in section 4.3.
 - **ScheddSync on a CE (`ce-condor`):** htcondordb mirrors the CE schedd's queue and history, including routed jobs, and an IRI job's source and routed ads both appear with the attributes section 4.6 reads.
 - **Remote non-spooled submit (`ap-remote`):** the AP's schedd accepts a job submitted from the IRI container without spooling, runs it, and its shadow writes `output` to the AP path.
-- **Supervision (`ap`):** `condor_master` starts `htcondor-iri`, restarts it after `kill -9`, and `condor_restart -daemon IRI` restarts it.
+- **Supervision (`ap`):** `condor_master` starts `htcondor-iri`, restarts it after `kill -9`, `condor_off`/`condor_on -daemon IRI` stop and start it, and it survives `condor_reconfig`'s SIGHUP.
 
 Scenarios, each asserting at every hop:
 

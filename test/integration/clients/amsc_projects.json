@@ -1,0 +1,4 @@
+{"project_mapping": {
+  "interactive": {"local_user": "alice"},
+  "amsc-bob": {"local_user": "bob"}
+}}
