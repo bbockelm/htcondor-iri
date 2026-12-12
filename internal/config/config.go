@@ -191,6 +191,9 @@ type Config struct {
 
 	StateDir string // IRI_STATE_DIR, default /var/lib/htcondor-iri
 
+	// Jobs holds the compute knobs that are not per resource.
+	Jobs JobsConfig
+
 	// Tasks configures filesystem task jobs (IRI_TASK_*).
 	Tasks Tasks
 
@@ -425,6 +428,7 @@ func FromParams(p Params) (*Config, error) {
 		r.errf("IRI_STATE_DIR", "%q is not an absolute path", c.StateDir)
 	}
 
+	c.Jobs = r.jobs()
 	c.Tasks = r.tasks()
 	c.Issuer = readIssuer(&r, c)
 
