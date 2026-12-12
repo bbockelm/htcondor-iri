@@ -125,7 +125,7 @@ The server keeps an audit journal, `IRI_AUDIT_LOG`: one hash-chained record per 
 | `app.iri.testkey` | A test-token key installed, removed or refused ([Self-test](self-test.md#test-tokens)). |
 | `app.iri.privileges.dropped` | The server switched to its service account, root saved. |
 
-A request's records carry the caller's local account (`Actor`), the authentication provider, the token's issuer and subject, the client's address and the request id the server returned in `X-Request-Id`; never a token. The `incident`, `event`, `allocation` and `issuer` commands send their records to the running server, which records them with the identity they authenticated as (`Actor`) and the account they ran as (`OnBehalfOf`); run them as root, or as an account in `ALLOW_ADMINISTRATOR`. When the server is not running they say so and make the change anyway.
+A request's records carry the caller's local account (`Actor`), the authentication provider, the token's issuer and subject, the client's address and the request id the server returned in `X-Request-Id`; never a token. The `incident`, `event`, `allocation` and `issuer` commands send their records to the running server, which records them with the identity they authenticated as (`Actor`) and the account they say they ran as, unverified (`OnBehalfOf`); run them as root, or as an account in `ALLOW_ADMINISTRATOR`. The server takes these records only over an authenticated session with integrity, at most a burst of 20 and then one a second from each host. When the server is not running they say so and make the change anyway.
 
 Read the journal with golang-htcondor's `htcondor-audit`, from the file or from the running server (`AUDIT_READ`, at `DAEMON` level):
 
