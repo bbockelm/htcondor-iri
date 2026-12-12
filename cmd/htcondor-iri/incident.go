@@ -8,35 +8,40 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/htcondor/golang-htcondor/audit"
 
-	"github.com/bbockelm/htcondor-iri/api"
 	"github.com/bbockelm/htcondor-iri/condor"
+	"github.com/bbockelm/htcondor-iri/internal/admin"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/daemoncmd"
-	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
+	"github.com/bbockelm/htcondor-iri/iri"
 	"github.com/bbockelm/htcondor-iri/store"
 )
 
-// The incident and event subcommands write the iri_incidents and
-// iri_events tables in htcondordb, as the server's own identity
+// The admin subcommands (incident, event, mode, resource) run the admin
+// operations (internal/admin) against htcondordb's iri_incidents,
+// iri_events and iri_service tables, as the server's own identity
 // (IRI_SERVICE_USER), which the tables' owner knobs name. Co-located, that
 // identity's IDTOKEN is minted with the host's signing key, so they run as
-// root (or whoever can read the key).
+// root (or whoever can read the key). Each operation's audit event goes to
+// the running server (IRI_RECORD_EVENT).
 
 const cliTimeout = 30 * time.Second
 
-// cliEnv is what an incident or event subcommand works with.
+// cliEnv is what an admin subcommand works with.
 type cliEnv struct {
+	// ctx bounds the command's htcondordb calls (cliTimeout).
+	ctx    context.Context
 	cfg    *config.Config
 	store  *store.Store
+	admin  *admin.Service
 	now    time.Time
 	out    io.Writer
 	errOut io.Writer
@@ -44,6 +49,10 @@ type cliEnv struct {
 
 // openStore is replaced in tests.
 var openStore = func(cfg *config.Config) (*store.Store, error) {
+	if cfg.StatusStore == config.StatusStoreMemory {
+		return nil, errors.New("IRI_STATUS_STORE = memory: the server keeps incidents, events and the service mode in its own memory, " +
+			"which this command cannot reach; use the API or the web interface")
+	}
 	var remote condor.Credentials
 	if cfg.Topology == config.TopologyRemote {
 		// The keystore stays open for the life of the command.
@@ -67,7 +76,7 @@ var openStore = func(cfg *config.Config) (*store.Store, error) {
 
 func cliSetup(file string, stdout, stderr io.Writer) (*cliEnv, error) {
 	quietLibraries()
-	cfg, err := loadConfig(file)
+	cfg, err := loadConfigIDs(file)
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +84,45 @@ func cliSetup(file string, stdout, stderr io.Writer) (*cliEnv, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &cliEnv{cfg: cfg, store: st, now: time.Now().UTC().Truncate(time.Second), out: stdout, errOut: stderr}, nil
+	ctx, cancel := context.WithTimeout(context.Background(), cliTimeout)
+	_ = cancel // the command ends with the process
+	e := &cliEnv{ctx: ctx, cfg: cfg, store: st, now: time.Now().UTC().Truncate(time.Second), out: stdout, errOut: stderr}
+	e.admin, err = admin.New(admin.Options{
+		Store:     st,
+		Resources: adminResources(cfg),
+		Record:    func(_ context.Context, ev audit.AppEvent) { report(stderr, cfg, reportOf(ev)) },
+		Now:       func() time.Time { return e.now },
+	})
+	if err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+// caller is the CLI as the admin operations' caller.
+func (e *cliEnv) caller() admin.Caller {
+	return admin.Caller{Surface: admin.SurfaceCLI, User: actor()}
+}
+
+// reportOf is an admin operation's audit event as the CLI reports it to
+// the server, which sets Actor, Peer and Details.Via itself.
+func reportOf(ev audit.AppEvent) daemoncmd.Event {
+	d := maps.Clone(ev.Details)
+	delete(d, "Via")
+	return daemoncmd.Event{Type: ev.Type, Outcome: ev.Outcome, Reason: ev.Reason, Subject: ev.Subject, Error: ev.Error, Details: d}
+}
+
+// cliError is err as the CLI prints it: an API error's detail, and the
+// cause of a failure to reach htcondordb.
+func cliError(err error) error {
+	var ie *iri.Error
+	if !errors.As(err, &ie) {
+		return err
+	}
+	if ie.Err != nil {
+		return fmt.Errorf("%s (%w)", strings.TrimSuffix(ie.Detail, "."), ie.Err)
+	}
+	return errors.New(ie.Detail)
 }
 
 // quietLibraries keeps the HTCondor client libraries' per-connection
@@ -137,13 +184,6 @@ func parseTime(v string, now time.Time) (time.Time, error) {
 	return t.UTC(), nil
 }
 
-func oneOf[T ~string](what, v string, allowed []T) (T, error) {
-	if slices.Contains(allowed, T(v)) {
-		return T(v), nil
-	}
-	return "", fmt.Errorf("%s %q is not one of %v", what, v, allowed)
-}
-
 func runIncident(args []string, stdout, stderr io.Writer) int {
 	usage := func() int {
 		fmt.Fprintln(stderr, "usage: htcondor-iri incident open|update|resolve|list [flags]   (-h for each)")
@@ -177,24 +217,6 @@ func runIncident(args []string, stdout, stderr io.Writer) int {
 
 var errUsage = errors.New("usage")
 
-// statusEvents is one event per resource recording status at t.
-func statusEvents(in store.Incident, t time.Time, what string) []store.Event {
-	evs := make([]store.Event, 0, len(in.ResourceIDs))
-	for _, r := range in.ResourceIDs {
-		evs = append(evs, store.Event{
-			ID:           uuid.NewString(),
-			Name:         in.Name,
-			Description:  what,
-			Status:       in.Status,
-			OccurredAt:   t,
-			LastModified: t,
-			ResourceID:   r,
-			IncidentID:   in.ID,
-		})
-	}
-	return evs
-}
-
 func incidentOpen(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("incident open", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -219,73 +241,39 @@ func incidentOpen(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	in := store.Incident{ID: uuid.NewString(), Name: *name, Description: *desc, LastModified: e.now}
-	if in.Type, err = oneOf("type", *typ, store.Types); err != nil {
+	in := admin.IncidentInput{Name: *name, Description: *desc, Type: *typ, Status: *st, Resolution: *res, Resources: resources}
+	if in.Start, err = e.optTime(*start); err != nil {
 		return err
 	}
-	if in.Status, err = oneOf("status", *st, store.Statuses); err != nil {
+	if in.End, err = e.optTime(*end); err != nil {
 		return err
 	}
-	if in.Start, err = parseTime(*start, e.now); err != nil {
-		return err
+	inc, err := e.admin.OpenIncident(e.ctx, e.caller(), in)
+	if err != nil {
+		return cliError(err)
 	}
-	if *end != "" {
-		t, err := parseTime(*end, e.now)
-		if err != nil {
-			return err
-		}
-		in.End = &t
-	}
-	switch {
-	case *res != "":
-		if in.Resolution, err = oneOf("resolution", *res, []api.Resolution{api.ResolutionPending, api.ResolutionUnresolved}); err != nil {
-			return err
-		}
-	case in.Type == api.Planned && in.Start.After(e.now):
-		in.Resolution = api.ResolutionPending
-	default:
-		in.Resolution = api.ResolutionUnresolved
-	}
-	for _, r := range resources {
-		id, err := e.resourceID(r)
-		if err != nil {
-			return err
-		}
-		if !slices.Contains(in.ResourceIDs, id) {
-			in.ResourceIDs = append(in.ResourceIDs, id)
-		}
-	}
-	return e.write("open", in, statusEvents(in, in.Start, "Incident opened: "+string(in.Status)))
-}
-
-// write stores the incident, then its events, and reports the change
-// (action open, update or resolve) to the running server.
-func (e *cliEnv) write(action string, in store.Incident, evs []store.Event) error {
-	ctx, cancel := context.WithTimeout(context.Background(), cliTimeout)
-	defer cancel()
-	ev := daemoncmd.Event{Type: iriaudit.Incident, Subject: in.ID, Details: map[string]any{
-		"Action": action, "Status": string(in.Status), "Resolution": string(in.Resolution),
-		"Resources": strings.Join(in.ResourceIDs, ","), "Events": int64(len(evs)),
-	}}
-	if err := e.store.PutIncident(ctx, in); err != nil {
-		ev.Outcome, ev.Reason = audit.OutcomeFailure, "store_failed"
-		report(e.errOut, e.cfg, ev)
-		return err
-	}
-	if err := e.store.PutEvents(ctx, evs...); err != nil {
-		ev.Outcome, ev.Reason = audit.OutcomeFailure, "events_not_stored"
-		report(e.errOut, e.cfg, ev)
-		return fmt.Errorf("incident %s stored, but its events were not: %w", in.ID, err)
-	}
-	report(e.errOut, e.cfg, ev)
-	fmt.Fprintln(e.out, in.ID)
+	fmt.Fprintln(stdout, inc.ID)
 	return nil
 }
 
-func (e *cliEnv) incident(id string) (store.Incident, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), cliTimeout)
-	defer cancel()
-	return e.store.Incident(ctx, id)
+// optTime parses a time flag; "" is nil.
+func (e *cliEnv) optTime(v string) (*time.Time, error) {
+	if v == "" {
+		return nil, nil
+	}
+	t, err := parseTime(v, e.now)
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+// optString is a string flag as a change: nil when not given.
+func optString(v string) *string {
+	if v == "" {
+		return nil
+	}
+	return &v
 }
 
 func incidentUpdate(args []string, stdout, stderr io.Writer) error {
@@ -313,73 +301,30 @@ func incidentUpdate(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	in, err := e.incident(fs.Arg(0))
-	if err != nil {
+	ch := admin.IncidentChange{Name: optString(*name), Description: optString(*desc), Type: optString(*typ),
+		Status: optString(*st), Resolution: optString(*res)}
+	if ch.Start, err = e.optTime(*start); err != nil {
 		return err
-	}
-	statusChanged := false
-	if *name != "" {
-		in.Name = *name
-	}
-	if *desc != "" {
-		in.Description = *desc
-	}
-	if *typ != "" {
-		if in.Type, err = oneOf("type", *typ, store.Types); err != nil {
-			return err
-		}
-	}
-	if *st != "" {
-		s, err := oneOf("status", *st, store.Statuses)
-		if err != nil {
-			return err
-		}
-		statusChanged = s != in.Status
-		in.Status = s
-	}
-	if *res != "" {
-		if in.Resolution, err = oneOf("resolution", *res, []api.Resolution{api.ResolutionPending, api.ResolutionUnresolved, api.ResolutionExtended}); err != nil {
-			return fmt.Errorf("%w (use resolve to close an incident)", err)
-		}
-	}
-	if *start != "" {
-		if in.Start, err = parseTime(*start, e.now); err != nil {
-			return err
-		}
 	}
 	switch *end {
 	case "":
 	case "none":
-		in.End = nil
+		ch.SetEnd = true
 	default:
-		t, err := parseTime(*end, e.now)
-		if err != nil {
+		ch.SetEnd = true
+		if ch.End, err = e.optTime(*end); err != nil {
 			return err
 		}
-		in.End = &t
 	}
 	if len(resources) > 0 {
-		in.ResourceIDs = nil
-		for _, r := range resources {
-			id, err := e.resourceID(r)
-			if err != nil {
-				return err
-			}
-			if !slices.Contains(in.ResourceIDs, id) {
-				in.ResourceIDs = append(in.ResourceIDs, id)
-			}
-		}
+		ch.Resources = resources
 	}
-	in.LastModified = e.now
-	var evs []store.Event
-	if statusChanged {
-		at := e.now
-		if in.Start.After(at) {
-			at = in.Start
-		}
-		evs = statusEvents(in, at, "Status changed to "+string(in.Status))
+	inc, err := e.admin.UpdateIncident(e.ctx, e.caller(), fs.Arg(0), ch)
+	if err != nil {
+		return cliError(err)
 	}
-	return e.write("update", in, evs)
+	fmt.Fprintln(stdout, inc.ID)
+	return nil
 }
 
 func incidentResolve(args []string, stdout, stderr io.Writer) error {
@@ -401,26 +346,16 @@ func incidentResolve(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	in, err := e.incident(fs.Arg(0))
+	r := admin.Resolution{Resolution: *res, Status: *st}
+	if r.End, err = e.optTime(*end); err != nil {
+		return err
+	}
+	inc, err := e.admin.ResolveIncident(e.ctx, e.caller(), fs.Arg(0), r)
 	if err != nil {
-		return err
+		return cliError(err)
 	}
-	if in.Resolution, err = oneOf("resolution", *res, []api.Resolution{api.ResolutionCompleted, api.ResolutionCancelled}); err != nil {
-		return err
-	}
-	if in.Status, err = oneOf("status", *st, store.Statuses); err != nil {
-		return err
-	}
-	t, err := parseTime(*end, e.now)
-	if err != nil {
-		return err
-	}
-	if t.Before(in.Start) {
-		t = in.Start
-	}
-	in.End = &t
-	in.LastModified = e.now
-	return e.write("resolve", in, statusEvents(in, t, "Incident resolved ("+string(in.Resolution)+"): "+string(in.Status)))
+	fmt.Fprintln(stdout, inc.ID)
+	return nil
 }
 
 func incidentList(args []string, stdout, stderr io.Writer) error {

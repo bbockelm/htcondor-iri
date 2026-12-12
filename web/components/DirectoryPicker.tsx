@@ -87,7 +87,7 @@ export function DirectoryPicker({
       </div>
       <div className="modal-foot">
         <span className="chosen" title={b.dir}>
-          {b.dir}
+          <bdi>{b.dir}</bdi>
         </span>
         <button type="button" className="secondary" onClick={onClose}>
           Cancel

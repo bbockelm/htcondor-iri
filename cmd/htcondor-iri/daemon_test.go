@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,9 +27,11 @@ import (
 	htcconfig "github.com/htcondor/golang-htcondor/config"
 
 	"github.com/bbockelm/htcondor-iri/auth"
+	"github.com/bbockelm/htcondor-iri/internal/admin"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
 	"github.com/bbockelm/htcondor-iri/iri"
+	"github.com/bbockelm/htcondor-iri/store"
 )
 
 // TestMain runs the command itself when a test starts the test binary as
@@ -80,7 +83,7 @@ func TestLiveConfig(t *testing.T) {
 	if _, pending := liveConfig(started, started); len(pending) != 0 {
 		t.Errorf("unchanged configuration has pending settings %q", pending)
 	}
-	if len(restartOnly) != 26 {
+	if len(restartOnly) != 27 {
 		t.Errorf("%d restart-only settings", len(restartOnly))
 	}
 }
@@ -99,7 +102,11 @@ func TestServeStandalone(t *testing.T) {
 		t.Fatal(err)
 	}
 	conf := filepath.Join(dir, "condor_config")
-	body := func(name, listen string) string {
+	body := func(name, listen string, short ...string) string {
+		shortName := "test"
+		if len(short) > 0 {
+			shortName = short[0]
+		}
 		return "LOG = " + logDir + "\n" +
 			"USE_SHARED_PORT = false\n" +
 			"IRI_LISTEN = " + listen + "\n" +
@@ -108,7 +115,7 @@ func TestServeStandalone(t *testing.T) {
 			"IRI_TLS_KEY_FILE =\n" +
 			"IRI_STATE_DIR = " + dir + "\n" +
 			"IRI_FACILITY_NAME = " + name + "\n" +
-			"IRI_FACILITY_SHORT_NAME = test\n"
+			"IRI_FACILITY_SHORT_NAME = " + shortName + "\n"
 	}
 	if err := writeFile(conf, body("First", "127.0.0.1:0")); err != nil {
 		t.Fatal(err)
@@ -139,8 +146,12 @@ func TestServeStandalone(t *testing.T) {
 		return addr != ""
 	})
 
-	if got := facilityName(t, addr); got != "First" {
-		t.Fatalf("facility name = %q", got)
+	name, _, facilityIDs := facility(t, addr)
+	if name != "First" || !strings.HasPrefix(facilityIDs, config.FacilityID("test")+" ") || !strings.HasSuffix(facilityIDs, "/"+config.SiteID("test", "First")) {
+		t.Fatalf("facility %q %s", name, facilityIDs)
+	}
+	if ids, err := (config.IDStore{Path: filepath.Join(dir, config.IDsFileName)}).Read(); err != nil || ids[config.KeyFacility] != config.FacilityID("test") {
+		t.Fatalf("ids.json: %v %v", ids, err)
 	}
 	resp, err := http.Get("http://" + addr + "/api/v2/account/whoami")
 	if err != nil {
@@ -151,14 +162,19 @@ func TestServeStandalone(t *testing.T) {
 		t.Fatalf("whoami without a token: %d, request id %q", resp.StatusCode, resp.Header.Get(iri.RequestIDHeader))
 	}
 
-	// Reconfig: the facility name applies at once, IRI_LISTEN at restart.
-	if err := writeFile(conf, body("Second", "127.0.0.1:1")); err != nil {
+	// Reconfig: the facility name and short name apply at once, keeping
+	// the ids; IRI_LISTEN at restart.
+	if err := writeFile(conf, body("Second", "127.0.0.1:1", "renamed")); err != nil {
 		t.Fatal(err)
 	}
 	if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, exited, &stderr, "the reconfig", func() bool { return facilityName(t, addr) == "Second" })
+	// The site's name, part of its derived id, changed too.
+	if _, short, ids := facility(t, addr); short != "renamed" || ids != facilityIDs {
+		t.Errorf("after the reconfig: short name %q, ids %s (were %s)", short, ids, facilityIDs)
+	}
 	if b, _ := os.ReadFile(logFile); !strings.Contains(string(b), "IRI_LISTEN") || !strings.Contains(string(b), "takes effect when the server restarts") {
 		t.Errorf("the log does not report IRI_LISTEN as needing a restart:\n%s", b)
 	}
@@ -230,19 +246,30 @@ func listenAddress(logFile string) string {
 
 func facilityName(t *testing.T, addr string) string {
 	t.Helper()
+	name, _, _ := facility(t, addr)
+	return name
+}
+
+// facility is the facility's name, short name, and its id and its
+// site's.
+func facility(t *testing.T, addr string) (name, short, ids string) {
+	t.Helper()
 	resp, err := http.Get("http://" + addr + "/api/v2/facility")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var f struct {
-		Name string `json:"name"`
+		Name  string   `json:"name"`
+		Short string   `json:"short_name"`
+		ID    string   `json:"id"`
+		Sites []string `json:"site_uris"`
 	}
 	b, _ := io.ReadAll(resp.Body)
 	if err := json.Unmarshal(b, &f); err != nil {
 		t.Fatalf("facility: %d %s", resp.StatusCode, b)
 	}
-	return f.Name
+	return f.Name, f.Short, f.ID + " " + strings.Join(f.Sites, " ")
 }
 
 func journalAds(t *testing.T, path string) []*classad.ClassAd {
@@ -365,14 +392,14 @@ func TestBuildKeepsWeb(t *testing.T) {
 	if second.web != first.web {
 		t.Error("a reconfig that changed nothing of the web interface rebuilt it")
 	}
-	knobs["IRI_WEB_ADMINS"] = "alice"
+	knobs["IRI_ADMINS"] = "alice"
 	_, third, err := s.build(load(), second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer third.web.Close()
 	if third.web == second.web || third.web == nil {
-		t.Error("a changed IRI_WEB_ADMINS kept the old web interface")
+		t.Error("a changed IRI_ADMINS kept the old web interface")
 	}
 	started := load()
 	knobs["IRI_WEB_ENABLE"] = "false"
@@ -401,6 +428,31 @@ func TestAugment(t *testing.T) {
 	for attr, want := range map[string]string{
 		"IriPublicURL": `"https://iri.example.org"`, "IriRequests": "3", "IriScheddReachable": "false",
 		"IriRestartNeeded": `"IRI_LISTEN"`, "IriRequestsThrottled": "0", "IriScheddCalls": "0",
+	} {
+		e, ok := ad.Lookup(attr)
+		if !ok || e.String() != want {
+			t.Errorf("%s = %v, want %s", attr, e, want)
+		}
+	}
+	if _, ok := ad.Lookup("IriServiceMode"); ok {
+		t.Error("IriServiceMode without admin operations")
+	}
+
+	// The service mode, its message and its until-time.
+	adm, err := admin.New(admin.Options{Store: store.New(store.NewMemory()), Logger: quiet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	until := time.Now().Add(time.Hour).Truncate(time.Second)
+	if _, err := adm.SetMode(context.Background(), admin.Caller{Surface: admin.SurfaceCLI, User: "root"},
+		admin.ModeInput{Mode: "read-only", Message: "Moving\n the   spool", Until: &until}); err != nil {
+		t.Fatal(err)
+	}
+	s.admin.Store(adm)
+	ad = classad.New()
+	s.augment(ad)
+	for attr, want := range map[string]string{
+		"IriServiceMode": `"read-only"`, "IriServiceMessage": `"Moving the spool"`, "IriServiceUntil": fmt.Sprint(until.Unix()),
 	} {
 		e, ok := ad.Lookup(attr)
 		if !ok || e.String() != want {
@@ -458,7 +510,7 @@ func TestReloadStoresConfigBeforeDroppingTestKeys(t *testing.T) {
 	}
 	knobs := params{
 		"IRI_FACILITY_NAME": "Test", "IRI_FACILITY_SHORT_NAME": "test", "IRI_TEST_TOKENS": "true",
-		"IRI_AUTH_PROVIDERS": "amsc", "IRI_AUTH_amsc_TYPE": "amsc_keycard",
+		"IRI_STATE_DIR": t.TempDir(), "IRI_AUTH_PROVIDERS": "amsc", "IRI_AUTH_amsc_TYPE": "amsc_keycard",
 		"IRI_AUTH_amsc_ISSUER": "https://keycard.example.org", "IRI_AUTH_amsc_AUDIENCE": "https://iri.example.org",
 		"IRI_AUTH_amsc_PROJECT_MAP": projects,
 	}

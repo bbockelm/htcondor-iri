@@ -116,7 +116,11 @@ IRI_WEB_ENABLE = true
 IRI_WEB_PROVIDER = stub
 IRI_WEB_CLIENT_ID = iri-web
 IRI_WEB_CLIENT_SECRET_FILE = $dir/web-secret
-IRI_WEB_ADMINS = ops
+IRI_ADMINS = ops
+# Every page, and the banner each page reads, reaches the server from
+# 127.0.0.1: one address for the per-address request limit.
+IRI_RATE_LIMIT_CLIENT_RATE = 200
+IRI_RATE_LIMIT_CLIENT_BURST = 2000
 CONF
     case $name in
     fixture)
@@ -141,7 +145,7 @@ for run in ${RUNS:-fixture serve}; do
     echo "=== run: $run"
     start_run "$run"
     if [[ -n "${SCREENSHOT_DIR:-}" ]]; then export SCREENSHOT_DIR_RUN=$SCREENSHOT_DIR/$run; fi
-    if ! SCREENSHOT_DIR=${SCREENSHOT_DIR_RUN:-} playwright e2e/webui.spec.ts e2e/docs.spec.ts "$@"; then
+    if ! SCREENSHOT_DIR=${SCREENSHOT_DIR_RUN:-} playwright e2e/admin.spec.ts e2e/webui.spec.ts e2e/docs.spec.ts "$@"; then
         status=1
         echo "--- $run server log (tail)" >&2
         tail -30 "$tmp/$run-server.log" >&2 || true

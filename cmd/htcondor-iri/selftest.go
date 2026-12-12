@@ -24,6 +24,7 @@ import (
 	"github.com/bbockelm/htcondor-iri/backend/tasks"
 	"github.com/bbockelm/htcondor-iri/condor"
 	"github.com/bbockelm/htcondor-iri/internal/config"
+	"github.com/bbockelm/htcondor-iri/internal/idguard"
 	"github.com/bbockelm/htcondor-iri/internal/privdrop"
 	"github.com/bbockelm/htcondor-iri/internal/selftest"
 	"github.com/bbockelm/htcondor-iri/store/keystore"
@@ -75,11 +76,16 @@ func runSelfTest(args []string, stdout, stderr io.Writer) int {
 	cfg, err := loadConfig(*file)
 	env.Config, env.ConfigErr = cfg, err
 	if cfg != nil {
+		// The ids as the server would publish them; nothing is written.
+		env.IDsErr = cfg.ResolveIDs(false)
 		if hc, ok := cfg.Params().(*htcconfig.Config); ok {
 			env.Keys = hc.Keys()
 			env.RawValue = hc.RawValue
 		}
 		setupSelfTestEnv(ctx, cfg, &env)
+		if env.IDsErr == nil && env.ConnErr == nil && env.Mirror != nil {
+			env.Orphans = func(ctx context.Context) ([]idguard.Orphan, error) { return orphanedIDs(ctx, cfg) }
+		}
 	}
 	report := selftest.Run(ctx, env)
 

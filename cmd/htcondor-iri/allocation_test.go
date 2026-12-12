@@ -60,6 +60,7 @@ func (m histMirror) Ascending(ctx context.Context, table, constraint string, att
 func memoryAllocations(t *testing.T, history ...string) *allocation.Store {
 	t.Helper()
 	t.Setenv("CONDOR_CONFIG", "ONLY_ENV")
+	t.Setenv("_CONDOR_IRI_STATE_DIR", t.TempDir()) // ids.json
 	st := allocation.NewStore(store.NewMemory(), "fac")
 	var m histMirror
 	// bob's idle job: 2 h on one node reserved.

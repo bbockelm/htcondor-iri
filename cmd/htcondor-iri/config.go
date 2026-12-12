@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	iofs "io/fs"
 	"text/tabwriter"
 
 	"github.com/bbockelm/htcondor-iri/internal/config"
@@ -34,9 +37,29 @@ func runConfig(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "htcondor-iri config check: %v\n", err)
 		return 1
 	}
+	// The ids as the server would publish them; nothing is written.
+	idsRead := true
+	if err := cfg.ResolveIDs(false); err != nil {
+		if !errors.Is(err, iofs.ErrPermission) {
+			fmt.Fprintf(stderr, "htcondor-iri config check: %v\n", err)
+			return 1
+		}
+		idsRead = false
+		cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%v: the ids shown are the derived ones; run as root or %s to see those in effect", err, cfg.ServiceUser))
+	}
 	printConfig(stdout, cfg)
 	for _, w := range cfg.Warnings {
 		fmt.Fprintf(stderr, "warning: %s\n", w)
+	}
+	if idsRead {
+		quietLibraries()
+		orphans, err := orphanedIDs(context.Background(), cfg)
+		for _, o := range orphans {
+			fmt.Fprintf(stderr, "warning: %s\n  fix: %s\n", o, o.Fix)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "warning: resource ids not checked against the stored records: %v\n", err)
+		}
 	}
 	if err := cfg.TLSError(); err != nil {
 		fmt.Fprintf(stderr, "htcondor-iri config check: %v\n", err)
@@ -68,8 +91,8 @@ func printConfig(w io.Writer, cfg *config.Config) {
 		}
 		fmt.Fprintln(w)
 	}
-	fmt.Fprintf(w, "facility:  %s (%s) %s\n", cfg.Facility.Name, cfg.Facility.ShortName, cfg.Facility.ID)
-	fmt.Fprintf(w, "site:      %s %s\n", cfg.Site.Name, cfg.Site.ID)
+	fmt.Fprintf(w, "facility:  %s (%s) %s%s\n", cfg.Facility.Name, cfg.Facility.ShortName, cfg.Facility.ID, sourceOf(cfg, config.KeyFacility))
+	fmt.Fprintf(w, "site:      %s %s%s\n", cfg.Site.Name, cfg.Site.ID, sourceOf(cfg, config.KeySite))
 	if len(cfg.AuthProviders) > 0 {
 		fmt.Fprint(w, "auth:     ")
 		for _, a := range cfg.AuthProviders {
@@ -80,9 +103,21 @@ func printConfig(w io.Writer, cfg *config.Config) {
 	fmt.Fprintf(w, "account:   %s\n", cfg.AccountSource)
 	fmt.Fprintln(w)
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "KIND\tNAME\tID\tDETAIL")
+	fmt.Fprintln(tw, "KIND\tNAME\tID\tDETAIL\tID FROM")
 	for _, r := range cfg.Resources() {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.Kind, r.Name, r.ID, r.Detail)
+		from := ""
+		if e, ok := cfg.ID(config.IDKey(r.Kind, r.Name)); ok {
+			from = idSource(e)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.Kind, r.Name, r.ID, r.Detail, from)
 	}
 	_ = tw.Flush()
+}
+
+// sourceOf is " (from <where>)" for key's id, "" without one.
+func sourceOf(cfg *config.Config, key string) string {
+	if e, ok := cfg.ID(key); ok {
+		return " (from " + idSource(e) + ")"
+	}
+	return ""
 }

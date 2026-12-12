@@ -50,6 +50,14 @@ export const otherwise: Record<string, { status: number[]; why: string }> = {
   cancelJob: { status: [409], why: 'the default job has already finished' },
 };
 
+/**
+ * The administrator operations (internal/admin) are not sent: with their
+ * defaults they would change the facility's mode, incidents or status
+ * overrides. e2e/admin.spec.ts runs them.
+ */
+export const adminSkip = 'administrator operation';
+const isAdminOp = (path: string) => path.startsWith('/api/v2/x-htcondor/admin/');
+
 /** Parameters an operation may lack a default for, and why. */
 export const mayLackDefault: Record<string, string> = {
   project_id: 'the user has no project',
@@ -99,6 +107,10 @@ export async function runDefaults(req: APIRequestContext): Promise<Outcome[]> {
       }
     }
     const documented = Object.keys(op.responses).map(Number).filter((s) => s >= 200 && s < 300);
+    if (isAdminOp(path)) {
+      out.push({ op: id, method, url, status: 0, expected: documented, skipped: adminSkip });
+      continue;
+    }
     if (missing) {
       out.push({ op: id, method, url, status: 0, expected: documented, skipped: `no default ${missing}` });
       continue;

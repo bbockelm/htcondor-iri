@@ -61,6 +61,8 @@ type operation struct {
 	Path    string // OpenAPI path template
 	Group   string // first tag
 	Secured bool   // declares a security requirement
+	// ext is the extension, nil for an operation of the specification.
+	ext *Extension
 }
 
 // pattern is the operation's net/http ServeMux pattern.

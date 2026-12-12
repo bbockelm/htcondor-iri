@@ -1,6 +1,6 @@
 # Incidents and events
 
-The public `status` group shows each resource's current status, the incidents that affect resources (outages, maintenance), and the events that change a resource's status. Operators record them with the `htcondor-iri incident` and `event` commands; they are stored in htcondordb ([htcondordb](htcondordb.md)) and appear in the API at once.
+The public `status` group shows each resource's current status, the incidents that affect resources (outages, maintenance), and the events that change a resource's status. Operators record them with the `htcondor-iri incident` and `event` commands, or through the API and the web interface's admin page ([Admin actions](admin-actions.md)); they are stored in htcondordb ([htcondordb](htcondordb.md)) and appear in the API at once.
 
 The commands write as the server's own identity (`IRI_SERVICE_USER`), the owner of htcondordb's `iri_incidents` and `iri_events` tables. Run them on the host the server runs on: co-located as root, where they sign that identity's IDTOKEN with the host's signing key; off-host as `htcondor-iri` with `CONDOR_CONFIG=/etc/htcondor-iri/condor_config` ([Commands](offhost.md#commands)), where they use the issuer's keystore. Each takes `-config FILE` to read another configuration than `CONDOR_CONFIG`.
 

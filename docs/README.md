@@ -28,6 +28,8 @@ For the administrators of an AP or CE.
 - [Accounts and projects](operating/accounts.md): projects, allocations and usage.
 - [Allocations](operating/allocations.md): allocation and usage tables, the reconciler, enforcement, the `htcondor-iri allocation` commands.
 - [Incidents and events](operating/incidents.md): the `htcondor-iri incident` and `event` commands.
+- [Admin actions](operating/admin-actions.md): read-only and maintenance modes, incidents, events and resource status from the API, the CLI and the web interface.
+- [Resource IDs](operating/resource-ids.md): where IDs come from, renaming a resource, setting IDs in the configuration.
 - [Web interface](operating/web-interface.md): browser login, users' activity, the admin views.
 - [Configuration reference](operating/configuration.md): every `IRI_*` knob.
 - [Self-test](operating/self-test.md): `htcondor-iri self-test`, end to end with `-e2e`, and test tokens.
@@ -42,6 +44,7 @@ The design notes are in the repository on GitHub.
 - [Allocations in htcondordb](https://github.com/bbockelm/htcondor-iri/blob/main/docs/design_notes/allocations.md): the ledger, the reconciler and the policy.
 - [The web interface and the API](https://github.com/bbockelm/htcondor-iri/blob/main/docs/design_notes/web-interface.md): session tokens, live updates, test jobs, submit and files.
 - [Web interface layout and components](https://github.com/bbockelm/htcondor-iri/blob/main/docs/design_notes/web-ux.md): the page layouts, the form and table components, basic and advanced inputs.
+- [Admin actions](https://github.com/bbockelm/htcondor-iri/blob/main/docs/design_notes/admin-actions.md): one operation layer for the API, the CLI and the web interface; the service mode.
 
 ## Example values
 

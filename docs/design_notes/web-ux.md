@@ -6,7 +6,7 @@ The pages follow the visual language of the golang-htcondor web interface: a dar
 
 - A sidebar (`components/Nav.tsx`) holds the facility's name, the navigation and the logged-in user with **Log out**. Below 900 px wide it collapses into a top bar with a menu button that opens it as a drawer.
 - Each page starts with a title and one line saying what the page is for. Content sits in panels (`.panel`) with a small uppercase heading.
-- Site-wide notices, such as a read-only or maintenance mode, go above the page content in the layout.
+- The service mode's banner (read-only or maintenance) sits above the page content on every page.
 
 ## Components
 
@@ -30,7 +30,7 @@ For a visitor who is not logged in: the facility's name, one sentence on what th
 
 For a logged-in user, an at-a-glance dashboard:
 
-1. Facility and resource status: each resource's current status, open incidents, and the site mode when one is set.
+1. Facility and resource status: the service mode, each resource's current status, and open incidents.
 2. Your jobs: running, waiting and held counts, and the most recent completions, from the activity list.
 3. Your allocations: per project, the allocation, usage, remaining and reserved node-hours, from the API's account endpoints.
 4. A section reserved for the server's own usage numbers (what is running for you now, and what ran recently).

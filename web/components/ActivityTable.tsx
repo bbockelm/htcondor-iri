@@ -55,7 +55,7 @@ export function ActivityTable({
       {
         key: 'id',
         label: 'ID',
-        width: '7.5rem',
+        width: '6rem',
         sort: (r) => r.id,
         text: (r) => r.id,
         render: (r) => (
@@ -106,15 +106,27 @@ export function ActivityTable({
         render: (r) => <StateBadge state={r.state} />,
       },
       { key: 'exit', label: 'Exit', width: '4rem', wideOnly: true, sort: (r) => r.exit_code, render: (r) => <span className="num">{r.exit_code ?? ''}</span> },
-      { key: 'submitted', label: 'Submitted', width: '8.5rem', wideOnly: !queue, sort: (r) => r.submitted, text: (r) => fmtShort(r.submitted), render: (r) => <When t={r.submitted} /> },
-      { key: 'started', label: 'Started', width: '8.5rem', wideOnly: true, sort: (r) => r.started, text: (r) => fmtShort(r.started), render: (r) => <When t={r.started} /> },
+      { key: 'submitted', label: 'Submitted', width: '7.5rem', wideOnly: !queue, sort: (r) => r.submitted, text: (r) => fmtShort(r.submitted), render: (r) => <When t={r.submitted} /> },
+      ...(showOwner
+        ? []
+        : [
+            {
+              key: 'started',
+              label: 'Started',
+              width: '7.5rem',
+              wideOnly: true,
+              sort: (r: Row) => r.started,
+              text: (r: Row) => fmtShort(r.started),
+              render: (r: Row) => <When t={r.started} />,
+            },
+          ]),
       ...(queue
         ? []
         : [
             {
               key: 'finished',
               label: 'Finished',
-              width: '8.5rem',
+              width: '7.5rem',
               sort: (r: Row) => r.finished,
               text: (r: Row) => fmtShort(r.finished),
               render: (r: Row) => (r.leaving ? <span className="muted small-text">leaving the queue</span> : <When t={r.finished} />),
@@ -123,7 +135,7 @@ export function ActivityTable({
       {
         key: 'details',
         label: 'Details',
-        width: '24%',
+        width: showOwner ? '16%' : '22%',
         wideOnly: true,
         sort: (r) => (r.kind === 'task' ? r.result : r.message),
         className: 'details',

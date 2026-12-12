@@ -12,6 +12,7 @@ import (
 
 	"github.com/bbockelm/htcondor-iri/backend/cecompute"
 	"github.com/bbockelm/htcondor-iri/internal/config"
+	"github.com/bbockelm/htcondor-iri/internal/idguard"
 	"github.com/bbockelm/htcondor-iri/store/keystore"
 )
 
@@ -76,6 +77,13 @@ type Env struct {
 	// with the system's roots.
 	PublicHTTP *http.Client
 
+	// IDsErr is why the ids in effect could not be read (Config's IDs are
+	// then the derived ones).
+	IDsErr error
+	// Orphans returns the resource ids stored records name that no
+	// configured resource has; nil skips that check.
+	Orphans func(ctx context.Context) ([]idguard.Orphan, error)
+
 	// IssuerKeys reads the off-host issuer's keystore.
 	IssuerKeys func(ctx context.Context) ([]keystore.Key, error)
 
@@ -122,6 +130,7 @@ func Run(ctx context.Context, e Env) *Report {
 		return r
 	}
 	checkBackend(ctx, r, &e)
+	checkIDs(ctx, r, &e)
 	checkFilesystems(ctx, r, &e)
 	checkAuth(ctx, r, &e)
 	checkTLS(ctx, r, &e)

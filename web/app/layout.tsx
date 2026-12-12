@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 
 import { Nav } from '@/components/Nav';
+import { ServiceBanner } from '@/components/ServiceBanner';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -16,7 +17,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         <div className="shell">
           <Nav />
           <div className="content">
-            {/* Site-wide notices, such as the site's mode, go here, above every page. */}
+            <ServiceBanner />
             <main>{children}</main>
           </div>
         </div>

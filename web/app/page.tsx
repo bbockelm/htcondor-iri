@@ -7,6 +7,7 @@ import { StateBadge, shortID } from '@/components/ActivityTable';
 import { PageHead, Panel } from '@/components/ui';
 import { fmtShort, fmtTime, loginHref, useJSON, useSession, type Info, type Row } from '@/lib/api';
 import { fmtUnits, unitName, useAccounts, type Allocation } from '@/lib/account';
+import { servicePath, type ServiceState } from '@/lib/adminOps';
 import { useLiveActivity } from '@/lib/events';
 
 const loginErrors: Record<string, string> = {
@@ -37,7 +38,7 @@ interface Incident {
 
 /** The resources' status and the incidents not yet over, from the API (public). */
 function useStatus() {
-  const [v, setV] = useState<{ resources: ResourceStatus[]; incidents: Incident[]; problem?: string } | null>(null);
+  const [v, setV] = useState<{ resources: ResourceStatus[]; incidents: Incident[]; service: ServiceState | null; problem?: string } | null>(null);
   useEffect(() => {
     let live = true;
     const get = async <T,>(p: string): Promise<T> => {
@@ -45,13 +46,17 @@ function useStatus() {
       if (!r.ok) throw new Error(`${p}: ${r.status}`);
       return (await r.json()) as T;
     };
-    Promise.all([get<ResourceStatus[]>('/api/v2/status/resources'), get<Incident[]>('/api/v2/status/incidents').catch(() => [] as Incident[])]).then(
-      ([resources, incidents]) => {
+    Promise.all([
+      get<ResourceStatus[]>('/api/v2/status/resources'),
+      get<Incident[]>('/api/v2/status/incidents').catch(() => [] as Incident[]),
+      get<ServiceState>(servicePath).catch(() => null),
+    ]).then(
+      ([resources, incidents, service]) => {
         const now = Date.now();
         const open = incidents.filter((i) => (!i.end || Date.parse(i.end) > now) && i.resolution !== 'completed');
-        if (live) setV({ resources, incidents: open });
+        if (live) setV({ resources, incidents: open, service });
       },
-      (e: unknown) => live && setV({ resources: [], incidents: [], problem: String(e instanceof Error ? e.message : e) }),
+      (e: unknown) => live && setV({ resources: [], incidents: [], service: null, problem: String(e instanceof Error ? e.message : e) }),
     );
     return () => {
       live = false;
@@ -65,8 +70,6 @@ function FacilityStatus() {
   const down = st?.resources.filter((r) => r.current_status !== 'up').length ?? 0;
   return (
     <Panel title="Facility status" id="home-status" aside={st && !st.problem ? (down ? `${down} not up` : 'All resources up') : undefined}>
-      {/* The site's mode (read-only, maintenance) is shown here when one is set. */}
-      <div id="home-mode" />
       {st === null ? (
         <p className="muted">Loading…</p>
       ) : st.problem ? (
@@ -74,6 +77,16 @@ function FacilityStatus() {
       ) : (
         <>
           <ul className="status-list">
+            {st.service && (
+              <li id="home-mode" data-mode={st.service.mode}>
+                <span className="name">Service</span>
+                <span className="muted small-text">
+                  {st.service.mode === 'normal' ? 'accepting work' : st.service.message || 'submitting and changing are refused for now'}
+                  {st.service.mode !== 'normal' && st.service.until ? ` (until ${fmtTime(Date.parse(st.service.until) / 1000)})` : ''}
+                </span>
+                <StateBadge state={st.service.mode} />
+              </li>
+            )}
             {st.resources.map((r) => (
               <li key={r.id} data-resource={r.name}>
                 <span className="name">{r.name}</span>
