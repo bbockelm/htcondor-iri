@@ -15,6 +15,7 @@ import (
 	"github.com/bbockelm/htcondor-iri/backend/status"
 	"github.com/bbockelm/htcondor-iri/condor"
 	"github.com/bbockelm/htcondor-iri/internal/config"
+	"github.com/bbockelm/htcondor-iri/internal/privdrop"
 	"github.com/bbockelm/htcondor-iri/iri"
 	"github.com/bbockelm/htcondor-iri/storage"
 	"github.com/bbockelm/htcondor-iri/store"
@@ -22,7 +23,7 @@ import (
 
 // condorConn is the one connection to the schedd and htcondordb that every
 // backend shares. Co-located it mints IDTOKENs with the host's signing
-// key, which the process must be able to read; off-host it presents the
+// key, read into memory before the server gives up root; off-host it presents the
 // SciTokens issuer's tokens (remote), which must exist first.
 func condorConn(cfg *config.Config, remote condor.Credentials) (*condor.Conn, error) {
 	hc, ok := cfg.Params().(*htcconfig.Config)
@@ -35,6 +36,12 @@ func condorConn(cfg *config.Config, remote condor.Credentials) (*condor.Conn, er
 		t, err := condor.IDTokensFromConfig(hc, cfg.ServiceUser)
 		if err != nil {
 			return nil, err
+		}
+		// The key is root's alone; read it while the server still is.
+		if privdrop.Applies(cfg.DropPrivileges) {
+			if err := t.LoadKey(); err != nil {
+				return nil, err
+			}
 		}
 		creds = t
 	case config.TopologyRemote:

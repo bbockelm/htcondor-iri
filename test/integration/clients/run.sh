@@ -26,7 +26,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 envdir="$root/test/env/ap"
 out="$root/.cache/integration/clients"
-export COMPOSE_PROJECT_NAME=iri-clients
+export COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME:-iri-clients}
 export IRI_CLIENTS_CONTAINER=${IRI_CLIENTS_CONTAINER:-iri-clients-ap}
 export IRI_CLIENTS_NETWORK=${IRI_CLIENTS_NETWORK:-iri-clients}
 export IRI_CLIENTS_PORT=${IRI_CLIENTS_PORT:-18543}
@@ -106,6 +106,8 @@ up() {
 	docker exec "$AP" curl -sf -o /dev/null -X POST -d "jti=$jti" $ISS/test/revoke
 	[[ $(code revoked) == 401 ]] || { echo "a revoked token was accepted" >&2; return 1; }
 	echo "auth: token accepted; revoked token refused (401)"
+
+	"$here/privdrop-check.sh" "$AP" "$BASE_URL" "$out/tokens/alice"
 
 	# One resolved incident, so getIncident and getEventByIncident have real ids.
 	id=$(docker exec "$AP" htcondor-iri incident open -name "Harness seed incident" -resource pool)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -112,10 +113,24 @@ func runServe(args []string, _, stderr io.Writer) int {
 		handler = iss.Mount(handler)
 	}
 
+	// Everything that needs root has been read: the signing key (into
+	// conn's minter), the TLS key pair and IRI_LOG (opened). The
+	// listener is bound now too, in case IRI_LISTEN is a privileged port.
+	ln, tlsCfg, err := bindListener(cfg)
+	if err != nil {
+		log.Error("cannot listen", "error", err)
+		return 1
+	}
+	if err := dropPrivileges(cfg, log); err != nil {
+		_ = ln.Close()
+		log.Error("cannot give up root", "error", err)
+		return 1
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	defer survivesHangup(log)()
-	if err := serve(ctx, cfg, handler, log); err != nil {
+	if err := serve(ctx, ln, tlsCfg, handler, log); err != nil {
 		log.Error("server failed", "error", err)
 		return 1
 	}
@@ -159,7 +174,7 @@ func survivesHangup(log *slog.Logger) func() {
 		for {
 			select {
 			case <-hup:
-				log.Info("SIGHUP received (condor_reconfig); the configuration is read at start only")
+				log.Info("SIGHUP received (condor_reconfig); the configuration is read at start only: restart the server to apply changes")
 			case <-done:
 				return
 			}
@@ -171,27 +186,43 @@ func survivesHangup(log *slog.Logger) func() {
 	}
 }
 
-// serve listens on cfg.Listen until ctx ends, then shuts down gracefully.
-func serve(ctx context.Context, cfg *config.Config, h http.Handler, log *slog.Logger) error {
+// bindListener binds cfg.Listen and loads the TLS key pair, if any, so that
+// neither is read after the server gives up root.
+func bindListener(cfg *config.Config) (net.Listener, *tls.Config, error) {
+	var tlsCfg *tls.Config
+	if cfg.TLSCertFile != "" {
+		cert, err := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
+		if err != nil {
+			return nil, nil, fmt.Errorf("IRI_TLS_CERTIFICATE_FILE/IRI_TLS_KEY_FILE: %w", err)
+		}
+		tlsCfg = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+	}
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
+	return ln, tlsCfg, nil
+}
+
+// serve serves on ln until ctx ends, then shuts down gracefully. With
+// tlsCfg it serves HTTPS.
+func serve(ctx context.Context, ln net.Listener, tlsCfg *tls.Config, h http.Handler, log *slog.Logger) error {
 	srv := &http.Server{
 		Handler:           h,
 		ReadHeaderTimeout: 30 * time.Second,
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+		TLSConfig:         tlsCfg,
 	}
 	errc := make(chan error, 1)
 	go func() {
-		if cfg.TLSCertFile != "" {
-			errc <- srv.ServeTLS(ln, cfg.TLSCertFile, cfg.TLSKeyFile)
+		if tlsCfg != nil {
+			errc <- srv.ServeTLS(ln, "", "")
 		} else {
 			errc <- srv.Serve(ln)
 		}
 	}()
 	scheme := "http"
-	if cfg.TLSCertFile != "" {
+	if tlsCfg != nil {
 		scheme = "https"
 	}
 	log.Info("listening", "address", ln.Addr().String(), "scheme", scheme, "version", version)
