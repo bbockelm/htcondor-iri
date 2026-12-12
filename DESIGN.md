@@ -189,6 +189,7 @@ Static facts come from configuration. Facts that operators change while the serv
 **htcondordb is required.** Every deployment's schedd host runs htcondordb in ScheddSync mode, as APs already do. On a CE it mirrors the CE schedd's queue and history; that is unverified and is a first test (section 6.2).
 
 - The mirror lags the schedd by seconds. Client polling tolerates that; the idempotency guard does not, so it reads the live queue from the schedd and only history from the mirror.
+- htcondordb follows the schedd's job queue log. A submit is a durable commit and appears within a fraction of a second, but a status change is not: the schedd writes it out within `SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY` seconds (default 5). Every deployment's schedd should set `SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY = 1`, so a job's or task's new state reaches the mirror within about a second. The tasks backend still reads an unfinished task from the schedd.
 - The `iri_*` tables are owned by the `htcondor-iri` identity with htcondordb's per-table owner knobs, `HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = htcondor-iri@<domain>` and `HTCONDORDB_TABLE_IRI_EVENTS_OWNER = htcondor-iri@<domain>`. Every other session, DAEMON included, is refused writes; reads are unchanged. Ownership only restricts: the `htcondor-iri` identity still needs `WRITE` through `ALLOW_WRITE`. Without the owner knobs, any peer at `WRITE` could create, write or drop these tables, including the incidents shown on the public status page.
 - Secrets never go in htcondordb. Its encryption at rest protects stored data, but a peer that can READ a table gets values back decrypted, and some APs allow READ without authentication.
 
@@ -351,7 +352,13 @@ Status, listing and history reads go to the htcondordb mirror, not the schedd, s
 - **Route check input.** The ad passed to `condor_ce_job_router_info -match-jobs -diagnostic -jobads <ad>` must have `Owner` set; without `-diagnostic` the tool prints nothing useful. The route name and match count are parsed from its `Found candidate job src=…,route=…` and `<n> candidate jobs found` lines.
 - **Source and routed jobs.** For BLAHP routes the CE queue holds both, linked by `RoutedToJobId`/`RoutedFromJobId`, and the routed job's `GridJobId` carries the batch job id. Reads use only source jobs (`RoutedFromJobId` undefined) and take the batch job id from the routed copy. For HTCondor routes the routed job lives in the pool's schedd, which the CE's mirror does not see; state comes from the source job alone.
 - **Route change in htcondor-ce.** The default routes already pass `BatchProject` and `RequestGPUs` through to BLAHP. They force `HostNumber = 1` on every job. The htcondor-ce change sets `HostNumber = 1` only when the source job does not set it, so a source job's `HostNumber` reaches `sbatch -N`. Routed ads and batch scripts for jobs without `HostNumber` are unchanged.
-- **Local universe for task jobs.** The CE ships `START_LOCAL_UNIVERSE = false`. The CE admin enables it for task jobs only, `START_LOCAL_UNIVERSE = IriTask =?= true`, the way managed-fork setups once allowed only `GridMonitorJob`. The router's hold clauses can apply to an idle local-universe job, so task jobs must start promptly.
+- **Local universe for task jobs.** The CE ships `START_LOCAL_UNIVERSE = false`. The CE admin enables it for task jobs only, the way managed-fork setups once allowed only `GridMonitorJob`. `IriTask` alone is not enough: anyone who can submit to the CE directly can set it on a job of their own. The expression also pins the program to the installed `htcondor-iri` (the value of `IRI_TASK_EXECUTABLE`) and its arguments to `fsop <op>`. The starter runs `Arguments` in preference to `Args`, so `Arguments` must be absent:
+
+  ```
+  START_LOCAL_UNIVERSE = TARGET.IriTask =?= true && TARGET.Cmd =?= "/usr/sbin/htcondor-iri" && TARGET.TransferExecutable =?= false && TARGET.Arguments =?= undefined && regexp("^fsop [a-z]+$", TARGET.Args ?: "")
+  ```
+
+  The router's hold clauses can apply to an idle local-universe job, so task jobs must start promptly.
 - **Identity.** The IDTOKEN subject is `<user>@<CE UID_DOMAIN>`.
 - **Accounting data.** `account/slurm` reads associations with `sacctmgr show assoc` and usage with `sshare`, directly when co-located and as a task job off-host. An association gets an allocation entry only when its Slurm limit is expressed in node TRES minutes, converted to node-hours. Other associations are listed as projects without allocations.
 
@@ -494,7 +501,7 @@ In `ap`, `ce-condor` and `ce-slurm`, `htcondor-iri` runs co-located, started by 
 
 First tests, before anything is built on them:
 
-- **Task jobs:** a local-universe job submitted with `SubmitRemote` runs as the user, and its `result.json` can be fetched from the spool over cedar. In `ce-condor`, with `START_LOCAL_UNIVERSE = IriTask =?= true`.
+- **Task jobs:** a local-universe job submitted with `SubmitRemote` runs as the user, and its `result.json` can be fetched from the spool over cedar. In `ce-condor`, with the `START_LOCAL_UNIVERSE` expression of section 4.6.
 - **Task latency:** 100 sequential `ls` tasks. Report the median and p95 from submit to result readable. Compare with the 2 s threshold in section 4.9.
 - **CE output delivery (`ce-slurm`):** a locally submitted source job with `output` on the shared `/home` puts its output there. If it doesn't, switch to the fallback in section 4.3.
 - **ScheddSync on a CE (`ce-condor`):** htcondordb mirrors the CE schedd's queue and history, including routed jobs, and an IRI job's source and routed ads both appear with the attributes section 4.6 reads.
