@@ -1,0 +1,123 @@
+// Command iri-webui-fixtureserver serves the web interface and the IRI
+// API exactly as `htcondor-iri serve` builds them from an HTCondor
+// configuration (webui.FromConfig, auth.FromConfig, iri.New), with the
+// htcondordb mirror replaced by a fixture of job ads, so the browser tests
+// see jobs and tasks of several users without a schedd. Like the real
+// mirror it answers every query with ads of every user; the web interface
+// must keep them apart. For tests only.
+//
+//	iri-webui-fixtureserver -config condor_config -fixture fixture.json
+//
+// The fixture is {"jobs": [ad, ...], "history": [ad, ...]}, each ad in old
+// ClassAd syntax (expressions such as time() - 3600 are evaluated).
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/PelicanPlatform/classad/classad"
+
+	"github.com/bbockelm/htcondor-iri/api"
+	"github.com/bbockelm/htcondor-iri/auth"
+	"github.com/bbockelm/htcondor-iri/backend/memstatus"
+	"github.com/bbockelm/htcondor-iri/internal/config"
+	"github.com/bbockelm/htcondor-iri/iri"
+	"github.com/bbockelm/htcondor-iri/principal"
+	"github.com/bbockelm/htcondor-iri/webui"
+)
+
+type fixture map[string][]string
+
+// Query answers with every ad of the table, whatever the constraint.
+func (f fixture) Query(_ context.Context, table, _ string, _ []string, _ int) ([]*classad.ClassAd, error) {
+	out := make([]*classad.ClassAd, 0, len(f[table]))
+	for _, text := range f[table] {
+		ad, err := classad.ParseOld(text)
+		if err != nil {
+			return nil, fmt.Errorf("fixture %s: %w", table, err)
+		}
+		out = append(out, ad)
+	}
+	return out, nil
+}
+
+func main() {
+	cfgFile := flag.String("config", "", "HTCondor configuration file with the IRI_* knobs")
+	fixFile := flag.String("fixture", "", "fixture of job ads")
+	flag.Parse()
+	if err := run(*cfgFile, *fixFile); err != nil {
+		fmt.Fprintln(os.Stderr, "iri-webui-fixtureserver:", err)
+		os.Exit(1)
+	}
+}
+
+func run(cfgFile, fixFile string) error {
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	cfg, err := config.LoadFile(cfgFile)
+	if err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(fixFile)
+	if err != nil {
+		return err
+	}
+	var fx fixture
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		return fmt.Errorf("%s: %w", fixFile, err)
+	}
+	chain, err := auth.FromConfig(cfg.Param, auth.WithLogger(log))
+	if err != nil {
+		return err
+	}
+	st := memstatus.New()
+	start := time.Now().Add(-2 * time.Hour)
+	end := time.Now().Add(-time.Hour)
+	name, desc := "Scheduled maintenance", "The schedd was restarted."
+	st.PutIncident(iri.Incident{Incident: api.Incident{
+		Id: "fixture-incident", Name: &name, Description: &desc, Start: start, End: &end,
+		Status: api.Down, Type: api.Planned, Resolution: api.ResolutionCompleted, LastModified: end,
+	}})
+
+	o, err := webui.FromConfig(cfg, chain)
+	if err != nil {
+		return err
+	}
+	o.Mirror = fx
+	o.Status = st
+	o.Health = func(context.Context) []webui.Check {
+		return []webui.Check{{Name: "schedd", Status: "up"}, {Name: "htcondordb", Status: "up", Detail: "fixture"}}
+	}
+	o.Logger = log
+	web, err := webui.New(o)
+	if err != nil {
+		return err
+	}
+	api := iri.New(iri.Deps{
+		Catalog:        cfg.Catalog(time.Now()),
+		PublicURL:      cfg.PublicURL,
+		Authenticators: []principal.Authenticator{chain},
+		Status:         st,
+		Logger:         log,
+	})
+	srv := &http.Server{Addr: cfg.Listen, Handler: web.Mount(api), ReadHeaderTimeout: 10 * time.Second}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	errc := make(chan error, 1)
+	go func() { errc <- srv.ListenAndServe() }()
+	log.Info("listening", "address", cfg.Listen, "pages", webui.DistFS() != nil)
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+		return srv.Shutdown(context.Background())
+	}
+}

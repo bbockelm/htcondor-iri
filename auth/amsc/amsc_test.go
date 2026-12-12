@@ -2,14 +2,20 @@ package amsc_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/bbockelm/htcondor-iri/auth/amsc"
 	"github.com/bbockelm/htcondor-iri/auth/jwtauth"
+	"github.com/bbockelm/htcondor-iri/auth/mapcallout"
 	"github.com/bbockelm/htcondor-iri/principal"
 	"github.com/bbockelm/htcondor-iri/test/tokenissuer"
 )
@@ -360,17 +366,145 @@ func TestNewRefusesBadConfig(t *testing.T) {
 	good := writeFile(t, "p.json", mapping)
 	bad := writeFile(t, "bad.json", `{"project_mapping": {"p": "alice"}}`)
 	cases := map[string]amsc.Config{
-		"no issuer":       {Audiences: []string{aud}, ProjectMapFile: good},
-		"no audience":     {Issuer: "https://i", ProjectMapFile: good},
-		"no mapping file": {Issuer: "https://i", Audiences: []string{aud}},
-		"missing file":    {Issuer: "https://i", Audiences: []string{aud}, ProjectMapFile: good + ".nope"},
-		"invalid file":    {Issuer: "https://i", Audiences: []string{aud}, ProjectMapFile: bad},
-		"HS256 allowed":   {Issuer: "https://i", Audiences: []string{aud}, ProjectMapFile: good, Algorithms: []string{"HS256"}},
-		"none allowed":    {Issuer: "https://i", Audiences: []string{aud}, ProjectMapFile: good, Algorithms: []string{"none"}},
+		"no issuer":                      {Audiences: []string{aud}, ProjectMapFile: good},
+		"no audience":                    {Issuer: "https://i", ProjectMapFile: good},
+		"no mapping file and no callout": {Issuer: "https://i", Audiences: []string{aud}},
+		"missing file":                   {Issuer: "https://i", Audiences: []string{aud}, ProjectMapFile: good + ".nope"},
+		"invalid file":                   {Issuer: "https://i", Audiences: []string{aud}, ProjectMapFile: bad},
+		"HS256 allowed":                  {Issuer: "https://i", Audiences: []string{aud}, ProjectMapFile: good, Algorithms: []string{"HS256"}},
+		"none allowed":                   {Issuer: "https://i", Audiences: []string{aud}, ProjectMapFile: good, Algorithms: []string{"none"}},
 	}
 	for name, cfg := range cases {
 		if _, err := amsc.New(cfg); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// projectService is a mapping service that maps by the project claim and
+// records each request's subject.
+type projectService struct {
+	srv   *httptest.Server
+	calls atomic.Int64
+	mu    sync.Mutex
+	seen  []map[string]any
+}
+
+func newProjectService(t *testing.T, users map[string]string, status int) *projectService {
+	t.Helper()
+	s := &projectService{}
+	s.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.calls.Add(1)
+		if status != http.StatusOK {
+			http.Error(w, "down", status)
+			return
+		}
+		var req map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		s.mu.Lock()
+		s.seen = append(s.seen, req)
+		s.mu.Unlock()
+		claims, _ := req["claims"].(map[string]any)
+		proj, _ := claims[amsc.ProjectClaim].(string)
+		w.Header().Set("Content-Type", "application/json")
+		if u, ok := users[proj]; ok {
+			_ = json.NewEncoder(w).Encode(map[string]string{"user": u})
+			return
+		}
+		_, _ = w.Write([]byte(`{"user":null}`))
+	}))
+	t.Cleanup(s.srv.Close)
+	return s
+}
+
+func (s *projectService) client(t *testing.T) *mapcallout.Client {
+	t.Helper()
+	c, err := mapcallout.New(mapcallout.Config{
+		Provider: "amsc", URL: s.srv.URL + "/map", Claims: []string{amsc.ProjectClaim}, HTTPClient: s.srv.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// TestProjectMapThenCallout: the project map answers for the projects it
+// lists; the service is asked only for the others, and is never asked to
+// override a project's allowed_sub.
+func TestProjectMapThenCallout(t *testing.T) {
+	svc := newProjectService(t, map[string]string{
+		"proj-a": "mallory", // the map says alice, and wins
+		"proj-c": "mallory", // the map admits nobody, and wins
+		"proj-x": "xavier",
+	}, http.StatusOK)
+	e := setup(t, func(c *amsc.Config) { c.Callout = svc.client(t) })
+	ctx := context.Background()
+	cases := []struct {
+		sub, project, user string
+		want               error
+		calls              int64 // total service requests after this case
+	}{
+		{sub, "proj-a", "alice", nil, 0},
+		{sub, "proj-b", "bob", nil, 0},
+		{"auid-9999", "proj-b", "", amsc.ErrSubNotAllowed, 0},
+		{sub, "proj-c", "", amsc.ErrSubNotAllowed, 0},
+		{sub, "proj-x", "xavier", nil, 1},
+		{sub, "proj-unknown", "", amsc.ErrUnmappedProject, 2},
+	}
+	for _, c := range cases {
+		p, err := e.auth.Authenticate(ctx, e.mint(t, tokenissuer.Keycard(c.sub, c.project, aud)))
+		switch {
+		case c.want != nil && !errors.Is(err, c.want):
+			t.Fatalf("%s/%s: %+v %v, want %v", c.sub, c.project, p, err, c.want)
+		case c.want == nil && (err != nil || p.LocalUser != c.user || p.Project != c.project):
+			t.Fatalf("%s/%s: %+v %v, want %s", c.sub, c.project, p, err, c.user)
+		}
+		if n := svc.calls.Load(); n != c.calls {
+			t.Fatalf("%s/%s: %d service requests, want %d", c.sub, c.project, n, c.calls)
+		}
+	}
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	req := svc.seen[0]
+	if req["provider"] != "amsc" || req["issuer"] != e.iss.URL() || req["subject"] != sub {
+		t.Fatalf("request %v", req)
+	}
+}
+
+func TestCalloutOnlyKeycard(t *testing.T) {
+	svc := newProjectService(t, map[string]string{"proj-x": "xavier"}, http.StatusOK)
+	e := setup(t, func(c *amsc.Config) { c.ProjectMapFile, c.Callout = "", svc.client(t) })
+	p, err := e.auth.Authenticate(context.Background(), e.mint(t, tokenissuer.Keycard(sub, "proj-x", aud)))
+	want := principal.Principal{LocalUser: "xavier", Provider: "amsc", Issuer: e.iss.URL(), Subject: sub, Project: "proj-x"}
+	if err != nil || p != want {
+		t.Fatalf("got %+v %v, want %+v", p, err, want)
+	}
+	// Checks before the mapping still apply, and stop the request.
+	tok := tokenissuer.Keycard(sub, "proj-x", aud)
+	tok.ID = "jti-revoked"
+	e.dnsbl.Revoke(e.iss.URL(), "jti-revoked")
+	before := svc.calls.Load()
+	if _, err := e.auth.Authenticate(context.Background(), e.mint(t, tok)); !errors.Is(err, amsc.ErrRevoked) {
+		t.Fatalf("revoked: %v", err)
+	}
+	if _, err := e.auth.Authenticate(context.Background(), e.mint(t, tokenissuer.Keycard(sub, "", aud))); !errors.Is(err, amsc.ErrMissingClaim) {
+		t.Fatalf("no project: %v", err)
+	}
+	if svc.calls.Load() != before {
+		t.Fatal("a refused token reached the mapping service")
+	}
+}
+
+func TestCalloutFailureRefusesKeycard(t *testing.T) {
+	svc := newProjectService(t, nil, http.StatusInternalServerError)
+	e := setup(t, func(c *amsc.Config) { c.Callout = svc.client(t) })
+	if p, err := e.auth.Authenticate(context.Background(), e.mint(t, tokenissuer.Keycard(sub, "proj-a", aud))); err != nil || p.LocalUser != "alice" {
+		t.Fatalf("mapped project with the service down: %+v %v", p, err)
+	}
+	if _, err := e.auth.Authenticate(context.Background(), e.mint(t, tokenissuer.Keycard(sub, "proj-x", aud))); !errors.Is(err, mapcallout.ErrService) {
+		t.Fatalf("service down: %v, want ErrService", err)
 	}
 }

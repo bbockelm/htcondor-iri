@@ -34,6 +34,8 @@ var commands = map[string]command{
 	"event":      {"add or list events", runEvent},
 	"allocation": {"allocations and usage: list, show, create, set, adjust, expire, delete, usage, reconcile-now", runAllocation},
 	"issuer":     {"the off-host SciTokens issuer: init, list, rotate, jwks, schedd-config", runIssuer},
+	"self-test":  {"check the deployment, optionally end to end (-e2e)", runSelfTest},
+	"test-token": {"mint a token the running server accepts, for testing", runTestToken},
 }
 
 func main() {
@@ -66,7 +68,7 @@ func usage(w io.Writer) {
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		fmt.Fprintf(w, "  %-9s %s\n", n, commands[n].summary)
+		fmt.Fprintf(w, "  %-10s %s\n", n, commands[n].summary)
 	}
 }
 

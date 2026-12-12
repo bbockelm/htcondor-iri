@@ -1,0 +1,28 @@
+{
+  "name": "htcondor-iri-web",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "prebuild": "node scripts/copy-swagger.mjs",
+    "predev": "node scripts/copy-swagger.mjs",
+    "dev": "next dev",
+    "build": "next build",
+    "typecheck": "tsc --noEmit",
+    "e2e": "playwright test"
+  },
+  "dependencies": {
+    "next": "^16.4.6",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "swagger-ui-dist": "^5.36.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "~1.65.1",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.3.2",
+    "@types/react-dom": "^19.3.0",
+    "typescript": "~5.9.0"
+  }
+}

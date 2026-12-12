@@ -2,15 +2,20 @@ package oidc_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/bbockelm/htcondor-iri/auth/jwtauth"
+	"github.com/bbockelm/htcondor-iri/auth/mapcallout"
 	"github.com/bbockelm/htcondor-iri/auth/oidc"
 	"github.com/bbockelm/htcondor-iri/principal"
 	"github.com/bbockelm/htcondor-iri/test/tokenissuer"
@@ -160,15 +165,139 @@ func TestNewRefusesBadConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := map[string]oidc.Config{
-		"no issuer":       {Audiences: []string{aud}, Mapfile: mf},
-		"no audience":     {Issuer: "https://i", Mapfile: mf},
-		"no mapfile":      {Issuer: "https://i", Audiences: []string{aud}},
-		"missing mapfile": {Issuer: "https://i", Audiences: []string{aud}, Mapfile: mf + ".nope"},
-		"HS256":           {Issuer: "https://i", Audiences: []string{aud}, Mapfile: mf, Algorithms: []string{"HS256"}},
+		"no issuer":                 {Audiences: []string{aud}, Mapfile: mf},
+		"no audience":               {Issuer: "https://i", Mapfile: mf},
+		"no mapfile and no callout": {Issuer: "https://i", Audiences: []string{aud}},
+		"missing mapfile":           {Issuer: "https://i", Audiences: []string{aud}, Mapfile: mf + ".nope"},
+		"HS256":                     {Issuer: "https://i", Audiences: []string{aud}, Mapfile: mf, Algorithms: []string{"HS256"}},
 	}
 	for name, cfg := range cases {
 		if _, err := oidc.New(cfg); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// mappingService answers {"user": users[sub]}, or null, and counts requests.
+func mappingService(t *testing.T, users map[string]string, status int) (*httptest.Server, *atomic.Int64) {
+	t.Helper()
+	var n atomic.Int64
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		if status != http.StatusOK {
+			http.Error(w, "down", status)
+			return
+		}
+		var req struct {
+			Issuer  string         `json:"issuer"`
+			Subject string         `json:"subject"`
+			Claims  map[string]any `json:"claims"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		u, ok := users[req.Issuer+","+req.Subject]
+		if email, _ := req.Claims["email"].(string); email != "" {
+			u, ok = users["email:"+email]
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if !ok {
+			_, _ = w.Write([]byte(`{"user":null}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"user": u})
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &n
+}
+
+func callout(t *testing.T, srv *httptest.Server, claims ...string) *mapcallout.Client {
+	t.Helper()
+	c, err := mapcallout.New(mapcallout.Config{
+		Provider: "cilogon", URL: srv.URL + "/map", Claims: claims, HTTPClient: srv.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// TestMapfileThenCallout: the mapfile answers first; the service is asked
+// only for identities the mapfile does not map.
+func TestMapfileThenCallout(t *testing.T) {
+	var calls *atomic.Int64
+	e := setup(t, func(c *oidc.Config) {
+		var srv *httptest.Server
+		srv, calls = mappingService(t, map[string]string{
+			c.Issuer + ",literal-sub": "mallory", // the mapfile says alice, and wins
+			c.Issuer + ",callout-sub": "carol",
+		}, http.StatusOK)
+		c.Callout = callout(t, srv)
+	})
+	cases := []struct {
+		sub, user string
+		calls     int64 // total requests to the service after this case
+	}{
+		{"literal-sub", "alice", 0},
+		{"user-bob", "bob", 0},
+		{"callout-sub", "carol", 1},
+	}
+	for _, c := range cases {
+		p, err := e.auth.Authenticate(context.Background(), e.mint(t, c.sub, nil))
+		if err != nil || p.LocalUser != c.user {
+			t.Fatalf("%s: %+v %v, want %s", c.sub, p, err, c.user)
+		}
+		if calls.Load() != c.calls {
+			t.Fatalf("%s: %d service requests, want %d", c.sub, calls.Load(), c.calls)
+		}
+	}
+	if _, err := e.auth.Authenticate(context.Background(), e.mint(t, "nobody", nil)); !errors.Is(err, oidc.ErrUnmapped) {
+		t.Fatalf("unmapped by both: %v", err)
+	}
+}
+
+func TestCalloutOnly(t *testing.T) {
+	iss := tokenissuer.Start(t, tokenissuer.Options{}, true)
+	srv, _ := mappingService(t, map[string]string{"email:carol@example.edu": "carol"}, http.StatusOK)
+	a, err := oidc.New(oidc.Config{
+		Name: "cilogon", Issuer: iss.URL(), Audiences: []string{aud}, HTTPClient: iss.Client(),
+		Callout: callout(t, srv, "email"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := iss.Mint(tokenissuer.Token{Subject: "s1", Audience: []string{aud}, Extra: map[string]any{"email": "carol@example.edu"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := a.Authenticate(context.Background(), tok)
+	want := principal.Principal{LocalUser: "carol", Provider: "cilogon", Issuer: iss.URL(), Subject: "s1"}
+	if err != nil || p != want {
+		t.Fatalf("got %+v %v, want %+v", p, err, want)
+	}
+	// A token the issuer did not sign never reaches the service.
+	bad, err := iss.Mint(tokenissuer.Token{Subject: "s1", Audience: []string{aud}, Bad: tokenissuer.WrongKey,
+		Extra: map[string]any{"email": "carol@example.edu"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Authenticate(context.Background(), bad); !errors.Is(err, jwtauth.ErrSignature) {
+		t.Fatalf("forged token: %v", err)
+	}
+}
+
+func TestCalloutFailureRefuses(t *testing.T) {
+	e := setup(t, func(c *oidc.Config) {
+		srv, _ := mappingService(t, nil, http.StatusBadGateway)
+		c.Callout = callout(t, srv)
+	})
+	// The mapfile still maps without the service.
+	if p, err := e.auth.Authenticate(context.Background(), e.mint(t, "literal-sub", nil)); err != nil || p.LocalUser != "alice" {
+		t.Fatalf("mapfile identity with the service down: %+v %v", p, err)
+	}
+	_, err := e.auth.Authenticate(context.Background(), e.mint(t, "callout-sub", nil))
+	if !errors.Is(err, mapcallout.ErrService) {
+		t.Fatalf("service down: %v, want ErrService", err)
 	}
 }
