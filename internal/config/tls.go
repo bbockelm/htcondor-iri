@@ -5,7 +5,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"net"
 	"net/url"
 	"os"
 	"strings"
@@ -154,8 +153,11 @@ func hostnameWarning(path, publicURL string) string {
 		for _, ip := range leaf.IPAddresses {
 			names = append(names, ip.String())
 		}
-		if len(names) == 0 && net.ParseIP(host) == nil {
-			names = []string{leaf.Subject.CommonName}
+		if len(names) == 0 {
+			// Clients match only subject alternative names, never the
+			// common name.
+			return fmt.Sprintf("the TLS certificate %s has no subject alternative names (its common name %q is not used for matching), so it does not name %s (IRI_PUBLIC_URL): clients will refuse it",
+				path, leaf.Subject.CommonName, host)
 		}
 		return fmt.Sprintf("the TLS certificate %s names %s, not %s (IRI_PUBLIC_URL): clients will refuse it",
 			path, strings.Join(names, ", "), host)

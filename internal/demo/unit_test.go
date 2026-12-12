@@ -3,6 +3,7 @@
 package demo
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -148,5 +149,58 @@ func TestFrontCookies(t *testing.T) {
 	}
 	if len(set) != 3 || set["__Host-iri_session"] != nil {
 		t.Errorf("cookies set: %v", resp.Header.Values("Set-Cookie"))
+	}
+}
+
+// The front end listens on loopback only, unless -listen names another
+// address; an unspecified address replaces 127.0.0.1.
+func TestListenFront(t *testing.T) {
+	addrs := func(ls []net.Listener) []string {
+		var out []string
+		for _, l := range ls {
+			out = append(out, l.Addr().(*net.TCPAddr).IP.String())
+			_ = l.Close()
+		}
+		return out
+	}
+	// want is the first listener's address; ::1 may follow. Go listens
+	// on 0.0.0.0 with a dual-stack socket, [::], where the host has IPv6.
+	cases := []struct {
+		extra string
+		want  []string
+	}{
+		{"", []string{"127.0.0.1"}},
+		{"127.0.0.1", []string{"127.0.0.1"}},
+		{"0.0.0.0", []string{"0.0.0.0", "::"}},
+	}
+	for _, c := range cases {
+		port, err := freePort()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ls, err := listenFront(c.extra, port)
+		if err != nil {
+			t.Fatalf("listenFront(%q): %v", c.extra, err)
+		}
+		got := addrs(ls)
+		if len(got) == 0 || !slices.Contains(c.want, got[0]) || len(got) > 2 || (len(got) == 2 && got[1] != "::1") {
+			t.Errorf("listenFront(%q) listens on %v, want one of %v and perhaps ::1", c.extra, got, c.want)
+		}
+	}
+	for _, bad := range []string{"localhost", "0.0.0.0:80", "nonsense"} {
+		if ls, err := listenFront(bad, 1); err == nil {
+			addrs(ls)
+			t.Errorf("listenFront(%q) accepted", bad)
+		}
+	}
+	// A port in use is refused, and nothing is left listening.
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = busy.Close() }()
+	if ls, err := listenFront("", busy.Addr().(*net.TCPAddr).Port); err == nil {
+		addrs(ls)
+		t.Error("listenFront on a busy port succeeded")
 	}
 }

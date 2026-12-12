@@ -117,3 +117,28 @@ func TestTLSKeyPair(t *testing.T) {
 		}
 	}
 }
+
+func TestHostnameWarningCommonNameOnly(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "iri.example.org"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "cn-only.crt")
+	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := hostnameWarning(path, "https://iri.example.org")
+	if !strings.Contains(got, "no subject alternative names") || strings.Contains(got, "names iri.example.org, not") {
+		t.Errorf("warning = %q", got)
+	}
+}

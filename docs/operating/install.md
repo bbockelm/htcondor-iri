@@ -1,6 +1,6 @@
 # Installing
 
-htcondor-iri is one binary, `htcondor-iri`, for Linux on `x86_64` and `aarch64`. Releases are on the project's [GitHub Releases](https://github.com/bbockelm/htcondor-iri/releases) page as RPMs for EL9 and EL10, Debian packages, and tarballs, with their checksums in `SHA256SUMS`.
+htcondor-iri is one binary, `htcondor-iri`, for Linux on `x86_64` and `aarch64`. Releases are on the project's [GitHub Releases](https://github.com/bbockelm/htcondor-iri/releases) page as RPMs for EL9 and EL10, Debian packages, and tarballs, with their checksums in `SHA256SUMS`, their SBOMs, and a signature for each file. The server is also a container image, `ghcr.io/bbockelm/htcondor-iri` ([Containers and Kubernetes](container.md)). macOS tarballs carry the same binary for [demo mode](../using/demo.md); a deployment runs on Linux.
 
 Install it on the host the server runs on: the AP or CE host for a [co-located](colocated.md) deployment, or the server's own host for an [off-host](offhost.md) one. Filesystem tasks run the binary on the schedd's host, so an off-host deployment needs it installed there too.
 
@@ -47,6 +47,51 @@ Install the binary at `/usr/sbin/htcondor-iri`: task jobs run it from there (`IR
 
 The tarball holds the binary, `LICENSE`, `README.md` and `examples/`; it has no configuration files or systemd unit. The [off-host](offhost.md) instructions use the package's.
 
+The macOS tarballs are `htcondor-iri_${VERSION}_darwin_amd64.tar.gz` and `htcondor-iri_${VERSION}_darwin_arm64.tar.gz` (Apple silicon). A file a browser downloads is quarantined; `xattr -d com.apple.quarantine htcondor-iri` lets the binary run.
+
+## Verifying a release
+
+Every release asset has a [cosign](https://docs.sigstore.dev/) signature bundle, `<file>.sigstore.json`, and a GitHub build provenance attestation. The signatures are keyless: the certificate names the release workflow at the release's tag. For release `v$VERSION`:
+
+```sh
+VERSION=1.0.0
+ID=https://github.com/bbockelm/htcondor-iri/.github/workflows/release.yml@refs/tags/v$VERSION
+ISSUER=https://token.actions.githubusercontent.com
+
+# The checksums, then each file against them.
+cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \
+    --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER"
+sha256sum --check --ignore-missing SHA256SUMS
+
+# One file's own signature.
+F=htcondor-iri_${VERSION}_linux_amd64.tar.gz
+cosign verify-blob "$F" --bundle "$F.sigstore.json" \
+    --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER"
+
+# Its provenance: built by this repository's release workflow.
+gh attestation verify "$F" --repo bbockelm/htcondor-iri
+```
+
+On macOS, `shasum -a 256 --check --ignore-missing SHA256SUMS` checks the checksums.
+
+Each tarball's SBOM is `htcondor-iri_<version>_<os>_<arch>.spdx.json` (SPDX): the binary's Go modules and the npm packages of the web interface built into it.
+
+The images, `ghcr.io/bbockelm/htcondor-iri` and `ghcr.io/bbockelm/htcondor-iri-demo`, are signed the same way, and carry their SBOMs as attestations:
+
+```sh
+IMAGE=ghcr.io/bbockelm/htcondor-iri:$VERSION
+
+cosign verify "$IMAGE" --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER"
+gh attestation verify "oci://$IMAGE" --repo bbockelm/htcondor-iri
+
+# The SBOMs, one per platform.
+cosign verify-attestation "$IMAGE" --type spdxjson \
+    --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" |
+    jq -r '.payload | @base64d | fromjson | .predicate.name'
+```
+
+The release also carries the images' SBOMs as files: `htcondor-iri-image_<version>_linux_<arch>.spdx.json` and `htcondor-iri-demo-image_<version>_linux_<arch>.spdx.json`.
+
 ## Check
 
 ```sh
@@ -60,4 +105,5 @@ htcondor-iri config check
 
 - [Co-located on an Access Point](colocated.md)
 - [Off-host](offhost.md)
+- [Containers and Kubernetes](container.md)
 - [HTCondor-CE](ce.md)

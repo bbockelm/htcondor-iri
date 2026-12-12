@@ -55,9 +55,12 @@ type Options struct {
 	// Dir holds the demo's state. Empty: a new temporary directory,
 	// removed when the demo stops.
 	Dir string
-	// Port is the loopback port of the URL. Zero: the port of the last
-	// run in Dir, else DefaultPort.
+	// Port is the port of the URL. Zero: the port of the last run in
+	// Dir, else DefaultPort.
 	Port int
+	// Listen is an IP address the front end listens on besides
+	// loopback, such as 0.0.0.0 in a container. Empty: loopback only.
+	Listen string
 	// Users are the demo users. Empty: the last run's, else DefaultUsers.
 	Users []string
 	// Admin is the user who sees every user's activity in the web
@@ -209,14 +212,12 @@ func Start(ctx context.Context, o Options) (in *Instance, err error) {
 	}
 	cleanStale(dir, o.Out)
 
-	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(st.Port)))
+	listeners, err := listenFront(o.Listen, st.Port)
 	if err != nil {
-		return in, fmt.Errorf("port %d: %w (choose another with -port)", st.Port, err)
+		return in, err
 	}
-	listeners := []net.Listener{ln}
-	// Browsers may try localhost's IPv6 address first.
-	if ln6, err := net.Listen("tcp", net.JoinHostPort("::1", strconv.Itoa(st.Port))); err == nil {
-		listeners = append(listeners, ln6)
+	if ip := net.ParseIP(o.Listen); ip != nil && !ip.IsLoopback() {
+		fmt.Fprintf(o.Out, "Listening on %s port %d besides loopback: whoever reaches it there can log in with the demo password.\n", o.Listen, st.Port)
 	}
 	in.cleanups = append(in.cleanups, func() {
 		for _, l := range listeners {
@@ -475,6 +476,49 @@ func WriteState(dir string, st State) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(dir, stateFile), append(b, '\n'), 0o644)
+}
+
+// listenFront opens the front end's listeners on port: 127.0.0.1, ::1
+// where the host has it (browsers may try localhost's IPv6 address
+// first), and extra, an IP address, when it is not empty. An
+// unspecified extra (0.0.0.0 or ::) includes loopback.
+func listenFront(extra string, port int) ([]net.Listener, error) {
+	var ip net.IP
+	if extra != "" {
+		if ip = net.ParseIP(extra); ip == nil {
+			return nil, fmt.Errorf("-listen %q is not an IP address", extra)
+		}
+	}
+	var addrs []string
+	switch {
+	case ip == nil, ip.IsLoopback():
+		addrs = []string{"127.0.0.1"}
+	case ip.IsUnspecified():
+		addrs = []string{ip.String()}
+	default:
+		addrs = []string{"127.0.0.1", ip.String()}
+	}
+	var listeners []net.Listener
+	closeAll := func() {
+		for _, l := range listeners {
+			_ = l.Close()
+		}
+	}
+	for _, a := range addrs {
+		ln, err := net.Listen("tcp", net.JoinHostPort(a, strconv.Itoa(port)))
+		if err != nil {
+			closeAll()
+			return nil, fmt.Errorf("port %d on %s: %w (choose another with -port)", port, a, err)
+		}
+		listeners = append(listeners, ln)
+	}
+	// :: covers ::1 already.
+	if ipv6Any := ip != nil && ip.IsUnspecified() && ip.To4() == nil; !ipv6Any {
+		if ln6, err := net.Listen("tcp", net.JoinHostPort("::1", strconv.Itoa(port))); err == nil {
+			listeners = append(listeners, ln6)
+		}
+	}
+	return listeners, nil
 }
 
 // freePort returns a loopback port nothing listens on now.

@@ -51,9 +51,11 @@ updates:
       web:
         update-types: [ minor, patch ]
 
-  # Base images of the Docker test environments.
+  # Base images of the Docker test environments, and the server image's
+  # distroless base (packaging/images/server.Dockerfile; the demo image's base
+  # is test/env/ap's).
   - package-ecosystem: docker
-    directories: [ "/test/env/ap", "/test/env/ce-common", "/test/reference" ]
+    directories: [ "/test/env/ap", "/test/env/ce-common", "/test/reference", "/packaging/images" ]
     schedule:
       interval: weekly
     labels: []

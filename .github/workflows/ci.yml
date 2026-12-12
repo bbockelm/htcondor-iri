@@ -304,3 +304,82 @@ jobs:
             web/test-results
           if-no-files-found: warn
           retention-days: 14
+
+  # Builds both container images (packaging/images) for each architecture on
+  # a runner of that architecture, without pushing, and smoke-tests them with
+  # test/images/run.sh, the demo's Playwright login test included. The amd64
+  # job also builds both images for both platforms in one buildx run, as the
+  # release does.
+  images:
+    name: Images (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          check-latest: true
+          go-version-file: .go-version
+          cache: true
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - name: Linux binaries
+        run: make dist-bin DIST_OSES=linux DIST_ARCHES="${{ matrix.arch == 'amd64' && 'amd64 arm64' || 'arm64' }}"
+
+      - name: Build the images
+        run: make images IMAGE_TAG=ci IMAGE_ARCH="${{ matrix.arch }}"
+
+      - name: Install Chromium for Playwright
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+
+      - name: Smoke-test the server image
+        env:
+          OUT: ${{ runner.temp }}/images/server
+        run: test/images/run.sh server ghcr.io/bbockelm/htcondor-iri:ci
+
+      - name: Smoke-test the demo image
+        env:
+          OUT: ${{ runner.temp }}/images/demo
+          IRI_IMAGES_BROWSER: '1'
+        run: test/images/run.sh demo ghcr.io/bbockelm/htcondor-iri-demo:ci
+
+      - name: Set up QEMU
+        if: matrix.arch == 'amd64'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: linux/arm64
+
+      - name: Set up Docker Buildx
+        if: matrix.arch == 'amd64'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Both images for both platforms
+        if: matrix.arch == 'amd64'
+        run: |
+          set -euo pipefail
+          mapfile -t args < <(packaging/images/build-args.sh | sed 's/^/--build-arg=/')
+          docker buildx build --platform linux/amd64,linux/arm64 -f packaging/images/server.Dockerfile .
+          docker buildx build --platform linux/amd64,linux/arm64 -f packaging/images/demo.Dockerfile "${args[@]}" .
+
+      - name: Upload the containers' logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: images-${{ matrix.arch }}
+          path: ${{ runner.temp }}/images
+          if-no-files-found: warn
+          retention-days: 14
