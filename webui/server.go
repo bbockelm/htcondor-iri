@@ -17,13 +17,16 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/bbockelm/htcondor-iri/auth/oidc"
+	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 	"github.com/bbockelm/htcondor-iri/iri"
 )
 
@@ -252,6 +255,13 @@ func (s *Server) user(next func(http.ResponseWriter, *http.Request, *session)) h
 		sess, ok := s.sessions.get(r)
 		if !ok {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not_logged_in"})
+			return
+		}
+		// The request is counted for the session's account, not for the
+		// address it came from (with the rate limits in front).
+		if ref := ratelimit.Admit(r.Context(), sess.p.LocalUser); ref != nil {
+			w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(ref.RetryAfter.Seconds())))))
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too_many_requests"})
 			return
 		}
 		next(w, r, sess)
