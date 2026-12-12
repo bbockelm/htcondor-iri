@@ -1,0 +1,4 @@
+# Build-context inputs produced by env.sh; never committed.
+/.build/
+# The htcondor-iri slot (binary, config.d drop-ins, /etc/htcondor-iri); see README.
+/iri/

@@ -1,0 +1,12 @@
+# ap-remote: an off-host client of the AP. Its own configuration, no daemons
+# (the container runs no condor_master). Everything else is a stock default.
+CONDOR_HOST = ap.iri-ap.test
+LOCAL_DIR   = /var/lib/condor-remote
+LOG         = $(LOCAL_DIR)/log
+RUN         = $(LOCAL_DIR)/run
+SPOOL       = $(LOCAL_DIR)/spool
+EXECUTE     = $(LOCAL_DIR)/execute
+LOCAL_CONFIG_FILE =
+LOCAL_CONFIG_DIR  =
+use security:recommended
+DAEMON_LIST =

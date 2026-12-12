@@ -1,0 +1,48 @@
+# The `ap` environment and its `ap-remote` client. Bring up with ./env.sh up.
+name: iri-ap
+
+x-image: &image
+  image: iri-ap:dev
+
+services:
+  ap:
+    <<: *image
+    build:
+      context: .
+      args:
+        HTCONDOR_IMAGE: ${HTCONDOR_IMAGE:-htcondor/mini:25.0-el9}
+        HTCONDORDB_VERSION: ${HTCONDORDB_VERSION:-dev}
+    container_name: iri-ap-ap
+    hostname: ap
+    domainname: iri-ap.test
+    environment:
+      # true: condor_master also starts /usr/sbin/htcondor-iri (the slot below).
+      IRI_ENABLE: ${IRI_ENABLE:-false}
+    volumes:
+      # htcondor-iri slot: htcondor-iri (binary), config.d/*.conf (IRI_* knobs),
+      # etc/ (/etc/htcondor-iri: mapfiles and the like).
+      - ${IRI_SLOT_DIR:-./iri}:/opt/htcondor-iri:ro
+      - ${FIRSTTESTS_BIN_DIR:-./.build/firsttests}:/opt/firsttests:ro
+    networks:
+      iri-ap:
+        aliases: [ap.iri-ap.test]
+
+  ap-remote:
+    <<: *image
+    container_name: iri-ap-remote
+    hostname: remote
+    domainname: iri-ap.test
+    init: true
+    entrypoint: ["sleep", "infinity"]
+    environment:
+      CONDOR_CONFIG: /etc/condor-remote/condor_config
+    volumes:
+      - ${FIRSTTESTS_BIN_DIR:-./.build/firsttests}:/opt/firsttests:ro
+    networks:
+      iri-ap:
+        aliases: [remote.iri-ap.test]
+    depends_on: [ap]
+
+networks:
+  iri-ap:
+    name: iri-ap

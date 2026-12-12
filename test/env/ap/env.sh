@@ -1,0 +1,65 @@
+#!/bin/bash
+# Build, start and stop the `ap` test environment.
+#
+#   ./env.sh build   snapshot htcondordb (origin/main) and build iri-ap:dev
+#   ./env.sh up      build if needed, start, and wait for the pool to be ready
+#   ./env.sh wait    wait for the pool to be ready
+#   ./env.sh down    stop and remove containers, network and volumes
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+cd "$here"
+HTCONDORDB_REPO=${HTCONDORDB_REPO:-$HOME/projects/htcondordb}
+HTCONDORDB_REF=${HTCONDORDB_REF:-origin/main}
+
+snapshot() {
+    mkdir -p .build/firsttests iri
+    # A tarball of the committed tree; the repo itself is never touched.
+    git -C "$HTCONDORDB_REPO" archive --format=tar.gz -o "$here/.build/htcondordb.tar.gz" "$HTCONDORDB_REF"
+    HTCONDORDB_VERSION=$(git -C "$HTCONDORDB_REPO" describe --tags --always "$HTCONDORDB_REF")
+    export HTCONDORDB_VERSION
+    echo "htcondordb snapshot: $HTCONDORDB_REF = $HTCONDORDB_VERSION"
+}
+
+# Poll until the schedd, startd and htcondordb have advertised and the
+# signing key exists, with a deadline.
+wait_ready() {
+    local deadline=$((SECONDS + ${WAIT_TIMEOUT:-180}))
+    while (( SECONDS < deadline )); do
+        if docker exec iri-ap-ap bash -c '
+            test -s /etc/condor/passwords.d/POOL &&
+            [[ -n "$(condor_status -schedd -af Name 2>/dev/null)" ]] &&
+            [[ -n "$(condor_status -af Name 2>/dev/null)" ]] &&
+            [[ -n "$(condor_status -any -const "MyType == \"HTCondorDB\"" -af Name 2>/dev/null)" ]]
+        ' >/dev/null 2>&1; then
+            echo "ap ready"
+            return 0
+        fi
+        sleep 2
+    done
+    echo "ap not ready after ${WAIT_TIMEOUT:-180}s" >&2
+    docker exec iri-ap-ap bash -c 'condor_status -any -af MyType Name; tail -20 /var/log/condor/MasterLog' >&2 || true
+    return 1
+}
+
+case "${1:-}" in
+build)
+    snapshot
+    docker compose build
+    ;;
+up)
+    snapshot
+    docker compose up -d --build
+    wait_ready
+    ;;
+wait)
+    wait_ready
+    ;;
+down)
+    docker compose down -v --remove-orphans
+    ;;
+*)
+    echo "usage: $0 build|up|wait|down" >&2
+    exit 2
+    ;;
+esac
