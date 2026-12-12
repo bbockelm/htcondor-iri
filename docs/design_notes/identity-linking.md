@@ -1,88 +1,208 @@
-# Identity without mapfiles, and suspended users
+# Site login, linked identities, and the account directory
 
-Status: design; nothing here is built. The htcondor-api side (its OpenID provider, identity connectors, the mapping endpoint and its own suspension handling) is [design_notes/IRI_IDENTITY.md](https://github.com/htcondor/golang-htcondor/blob/main/design_notes/IRI_IDENTITY.md) in golang-htcondor.
+Status: design; nothing here is built. It replaces this note's earlier version, which had htcondor-api issue ID tokens and JWT access tokens and keep the identity links. The golang-htcondor side is two notes: [design_notes/IRI_IDENTITY.md](https://github.com/htcondor/golang-htcondor/blob/main/design_notes/IRI_IDENTITY.md) (htcondor-api's login client and `whoami`) and [design_notes/AP_SCIM.md](https://github.com/htcondor/golang-htcondor/blob/main/design_notes/AP_SCIM.md) (the AP's SCIM directory).
 
-Today every caller reaches an account through a mapfile, a project map or a site's mapping service, each maintained by an administrator. This note adds two ways that need no per-user administration, and one check that keeps a suspended user out:
+Today every caller reaches an account through a mapfile, a project map or a site's mapping service, each kept by an administrator, and nothing stops a suspended user at this server. This note changes that in five parts:
 
-1. htcondor-api as a provider whose `sub` is the local account (`SUBJECT_IS_LOCAL_USER`): browser login through htcondor-api, and API tokens it issues for this server's audience.
-2. htcondor-api as the mapping service for external issuers (CILogon, AmSC Keycard): users link their external identity to their account themselves, and the existing `MAPPING_URL` contract asks htcondor-api.
-3. A check of every authenticated request against the schedd's user record (`condor_qusers -disable`).
+1. **Login with the site account.** Browsers log in through htcondor-api with plain OAuth2: an authorization code, an opaque access token used once to ask htcondor-api's `whoami` who the user is, and nothing kept. htcondor-api issues no ID token and no token for this server.
+2. **Links are kept here.** A logged-in user links external identities (CILogon, AmSC Keycards) to their account; this server stores `(issuer, subject) -> account` and maps bearer tokens with it.
+3. **Link after login, with fresh proof.** The site account is the anchor. A link needs a fresh login at the external issuer, or a token from it minted minutes ago.
+4. **The account directory.** `IRI_ACCOUNT_DIRECTORY = schedd | scim` says where this server reads whether an account is active, and later its projects.
+5. **Suspension.** Every request is checked against the directory; a suspended account's sessions, token mints and event streams end.
 
-## 1. A provider whose subject is the local account
+Examples use `https://ap.example.org` for htcondor-api, which runs on the AP this server fronts.
+
+## What exists today
+
+Verified in the code at the time of writing.
+
+This server:
+
+- Browser login (`webui/login.go`) is the OIDC authorization code flow with PKCE (S256) and a nonce against one `oidc` provider (`IRI_WEB_PROVIDER`). It needs an ID token from the token endpoint, verifies it with `IRI_WEB_CLIENT_ID` as audience, and maps its `(iss, sub)` through the provider's mapfile and mapping service. A login that maps to no account is refused (`unmapped`).
+- Web sessions are kept in a file under `IRI_STATE_DIR`. Each session-token mint (`POST /web/api/token`, 5-minute tokens) and each page request at most every 5 minutes maps the login again (`remapCheck`); a login that no longer maps ends. `htcondor-iri web sessions revoke -user` ends every session of an account (`app.iri.web.sessions.revoke`).
+- Bearer tokens: `oidc` providers map `(iss, sub)` through `MAPFILE`, then `MAPPING_URL`; `amsc_keycard` providers map the Keycard's `amsc_project_context` through `PROJECT_MAP` (whose `allowed_sub` can refuse), then `MAPPING_URL`. Keycards are also checked against AmSC's revocation list (`REVOCATION_CHECK`) and optionally its userinfo endpoint.
+- Mapping-service answers are refused when they name `root` or `condor`; nothing else is reserved.
+- This server writes its own htcondordb tables (`iri_incidents`, `iri_events`, `iri_service`, `iri_allocations`, `iri_allocation_changes`, `iri_usage_ledger`, `iri_usage_running`, `iri_metrics`), owned by `condor@$(UID_DOMAIN)`, through `store.Mirror`, whose writes are transactions on one table that can look a key up before writing it.
+- `IRI_ACCOUNT_SOURCE = htcondor` reads each account's projects from `IRI_ACCOUNT_PROJECT_MAP`.
+- Nothing reads the schedd's user records.
+
+htcondor-api (golang-htcondor):
+
+- It is an OAuth2 authorization server, not an OpenID provider: `openid` yields no ID token, and its access tokens are opaque.
+- `GET /api/v1/whoami` answers `{"authenticated": true, "user": "alice"}` for an opaque access token it issued, from the token's grant; a grant holding only `openid` reaches whoami and is refused by every route that reaches HTCondor data.
+- Its admin API creates a confidential client with any redirect URI, grant type and scope set.
+- Its revocation oracles do not run at code exchange: a user whose record is disabled can still complete a login there.
+
+## 1. Logging in with the site account
+
+### Settings
 
 ```
 IRI_AUTH_PROVIDERS = site cilogon amsc
 
-IRI_AUTH_site_TYPE = oidc
+IRI_AUTH_site_TYPE = htcondor_api
 IRI_AUTH_site_ISSUER = https://ap.example.org
-IRI_AUTH_site_AUDIENCE = https://iri.example.org
-IRI_AUTH_site_SUBJECT_IS_LOCAL_USER = true
 
 IRI_WEB_ENABLE = true
 IRI_WEB_PROVIDER = site
 IRI_WEB_CLIENT_ID = <the client htcondor-api's administrator created>
 IRI_WEB_CLIENT_SECRET_FILE = /etc/htcondor-iri/site.secret
+IRI_WEB_SCOPES = htcondor:whoami
 ```
 
-`https://ap.example.org` is htcondor-api's issuer (`HTTP_API_OAUTH2_ISSUER`), on the AP this server fronts.
+- `htcondor_api` is a new provider type. `ISSUER` is htcondor-api's OAuth2 issuer (`HTTP_API_OAUTH2_ISSUER`); the authorization, token and revocation endpoints come from its `/.well-known/oauth-authorization-server` document. `WHOAMI_URL` defaults to `<ISSUER>/api/v1/whoami`. `CA_FILE` and `HTTP_TIMEOUT` are as for `oidc`.
+- It authenticates no bearer token: htcondor-api's tokens are opaque and are never accepted at the API. It is a login provider only, and only `IRI_WEB_PROVIDER` may name it. `AUDIENCE`, `MAPFILE`, `MAPPING_URL` and `PROJECT_MAP` are configuration errors on it.
+- With an `htcondor_api` web provider, `IRI_WEB_SCOPES` defaults to `htcondor:whoami` and need not contain `openid`. Until htcondor-api has that scope, set `openid`.
+- The client is registered in htcondor-api as its note describes: confidential, `authorization_code` only (no refresh token), redirect URI `https://iri.example.org/login/callback`.
 
-- `SUBJECT_IS_LOCAL_USER` (oidc providers only, default `false`) takes a verified token's `sub` as the local account. The provider must not also set `MAPFILE` or `MAPPING_URL` (a configuration error), and no other provider may name the same `ISSUER` (a configuration error: the chain tries providers in order, and a mapfile provider for the same issuer would give the same `sub` a second meaning).
-- The `sub` must be a plain account name (a letter or `_`, then up to 63 letters, digits, `_`, `.` or `-`), and not a privileged account: `root`, `condor`, `IRI_SERVICE_USER`, or a `QUEUE_SUPER_USERS` entry without its `@domain`. Anything else refuses the token with `401` and a log line naming the reason. `IRI_ADMINS` are not refused: administrators log in the same way.
-- The server does not look the account up in the password database: the issuer is trusted for the name, and the user record check (below) decides whether it may act.
-- Browser login is unchanged (`/login`, PKCE, nonce, ID token with `IRI_WEB_CLIENT_ID` as audience). A session's periodic re-map with this provider repeats the name and privileged-account checks only; it needs no call to htcondor-api.
-- `AUDIENCE` must not contain `IRI_WEB_CLIENT_ID` (a configuration error), so an ID token is never accepted as an API bearer.
+### The login
 
-API clients get a token with this server's audience from htcondor-api:
+1. `/login` redirects to htcondor-api's authorization endpoint with `state` and PKCE (S256), as today; no nonce, since no ID token comes back.
+2. The callback redeems the code (client secret, verifier) and takes `access_token`. A response with a `refresh_token` is accepted and the refresh token discarded.
+3. `GET WHOAMI_URL` with that bearer. The answer must be `200` with `authenticated: true` and a `user`. A `user` with `@` is accepted only when the domain is the schedd's `UID_DOMAIN`, and is stripped.
+4. The access token is revoked at htcondor-api's revocation endpoint (RFC 7009), best effort; a failure is logged.
+5. The account must be a plain account name (a letter or `_`, then up to 63 letters, digits, `_`, `.` or `-`) and not privileged: `root`, `condor`, `IRI_SERVICE_USER`, or a `QUEUE_SUPER_USERS` entry without its `@domain`. `IRI_ADMINS` are not refused. Otherwise the login fails with `unmapped` and a log line naming the reason.
+6. The account must be active in the directory (section 4). A suspended account fails with the new login error `suspended`; a directory that cannot answer, with `unavailable`.
+7. The session records `Provider = site`, `Issuer` = the issuer, `Subject` = `LocalUser` = the account.
 
-```bash
-htcondor-api token fetch https://ap.example.org --audience https://iri.example.org --output ~/.iri-token
+Nothing from htcondor-api is kept: not the access token, not a refresh token. The periodic re-map of such a session calls nothing at htcondor-api; it repeats steps 5 and 6.
+
+The same name and privileged-account checks apply from now on to every mapping-service answer and to every link (section 2).
+
+### An `oidc` web provider still works
+
+A deployment that logs browsers in through CILogon keeps doing so, with its mapfile. Linking (section 2) works from either kind of login; the anchor is whichever account the login maps to.
+
+## 2. Linked identities
+
+### The table
+
+A link is `(issuer, subject) -> account`. `(issuer, subject)` is unique: one external identity belongs to at most one account. An account may hold several links (one person, several institutional identities through CILogon, and an AmSC identity).
+
+### Where a link is used
+
+A link maps bearer tokens from configured providers. The order inside a provider:
+
+| Provider | Order |
+|---|---|
+| `oidc` | `MAPFILE`, then links, then `MAPPING_URL` |
+| `amsc_keycard` | `PROJECT_MAP` (and its `allowed_sub` refusals), then links, then `MAPPING_URL` |
+
+The administrator's explicit word comes first, as today. For a Keycard, a link maps the person to their own account whatever their active project, for every project the project map does not list; with no `PROJECT_MAP`, for every Keycard. The Keycard's project is still the caller's project for `IRI_ACCOUNT_SOURCE`, so what they may charge is unchanged. The link is looked up only after the token passes every other check (signature, issuer, audience, lifetime, and for a Keycard its revocation and userinfo checks).
+
+A provider takes links only with `IRI_AUTH_<p>_LINKS = true` (default `false`), so a deployment turns linking on per issuer. Turning it off stops that issuer's links mapping at once; the rows stay.
+
+### Rules
+
+- **First link wins.** Linking an identity no account holds creates the link. Linking one already linked to the same account refreshes its `VerifiedAt`. Linking one linked to another account is refused, without naming that account; the owner must unlink it first, or an administrator does.
+- **Fresh proof** (below) for every link a user makes.
+- **The account linking** must be logged in, with a session no older than `IRI_LINK_SESSION_MAX_AGE` (default 900 seconds; an older one is sent through login again), active in the directory, and not privileged.
+- **Users list and remove their own links**; administrators list, filter and remove anyone's, and may create a link for an account (an administrator's link needs no proof and is recorded as such).
+- **Every link and unlink is audited**: `app.iri.identity.linked`, `app.iri.identity.unlinked` (`Reason`: `user`, `admin`, `provisioned`), and `app.iri.identity.link_refused` (`Reason`: `taken`, `stale`, `verification`, `privileged`, `suspended`, `disabled_provider`). Each carries the issuer, subject, account, provider, how it was proved (`Via`) and the acting account.
+
+### Proving a fresh identity
+
+Two ways, per provider.
+
+**A fresh browser login at the issuer** (`oidc`, and an `amsc_keycard` issuer that offers an authorization-code client):
+
+```
+IRI_AUTH_cilogon_LINKS = true
+IRI_AUTH_cilogon_LINK_CLIENT_ID = cilogon:/client_id/...
+IRI_AUTH_cilogon_LINK_CLIENT_SECRET_FILE = /etc/htcondor-iri/cilogon-link.secret
+IRI_AUTH_cilogon_LINK_MAX_AGE = 300
 ```
 
-It is a 10-minute RS256 JWT, verified like any oidc provider's token against htcondor-api's JWKS. Running the command again refreshes it without a browser.
+1. On the Identities page the user picks the provider. `POST /web/api/identities/link` (CSRF token, same origin) answers the issuer's authorization URL with `scope=openid`, `state`, `nonce`, PKCE S256, `prompt=login` and `max_age=<LINK_MAX_AGE>`. The pending link travels sealed in a cookie bound to the session, as a login does.
+2. The callback, `/link/callback` (registered with the issuer), redeems the code and verifies the ID token as a web login does, with `LINK_CLIENT_ID` as audience, plus: `auth_time` present and no earlier than the link's start less the provider's leeway. An issuer that omits `auth_time` is refused unless `LINK_REQUIRE_AUTH_TIME = false`, in which case `iat` stands in.
+3. A confirmation page names the provider, the identity (its `sub`, and `email` or `name` when present) and the account: "Link this CILogon identity to `alice`?". Only the confirmation writes the link.
 
-The same check applies to every mapping-service answer, which today refuses only `root` and `condor`: a mapping service, htcondor-api included, can no longer map to the server's own account or a queue super-user.
+The issuer must give the same `sub` to `LINK_CLIENT_ID` as to the clients whose tokens reach the API (a `public` subject type). CILogon does. A provider whose discovery document lists only `pairwise` is refused at start.
 
-## 2. htcondor-api as the mapping service
+**A token minted minutes ago** (every provider; the only way for an AmSC issuer without a browser client):
 
-Users link an external identity to their account on htcondor-api's Connections page, after a fresh login at the external issuer; htcondor-api keeps `(issuer, subject) -> account`. This server asks it through the existing [mapping service](../operating/authentication.md#mapping-service) contract:
+1. The user pastes a token on the Identities page; it is sent in the body of `POST /web/api/identities/link-token` (never a URL).
+2. The provider verifies it exactly as it verifies a bearer token: signature, issuer, audience, lifetime, and for a Keycard the revocation and userinfo checks. Mapping is not consulted.
+3. Freshness: `iat` within `IRI_AUTH_<p>_LINK_TOKEN_MAX_AGE` seconds (default 300), and `auth_time`, when present, no older than the same bound.
+4. Audience: one of the provider's `AUDIENCE` values, or, when `IRI_AUTH_<p>_LINK_AUDIENCE` is set, exactly that value. Recommended where the issuer can mint a token for a separate audience (for example `https://iri.example.org/link`): a token minted for the API is then not a link proof, and one minted for linking is refused at the API.
+5. Its `jti`, when present, is kept with the link; a `jti` already used for a link is refused.
+6. The same confirmation page, then the link.
+
+### Endpoints and commands
+
+| Where | What |
+|---|---|
+| `GET /web/api/identities` | The session's own links: id, provider, issuer, subject, display claims, `LinkedAt`, `VerifiedAt`, `Via` |
+| `POST /web/api/identities/link`, `POST /web/api/identities/link-token`, `/link/callback` | The two proofs |
+| `DELETE /web/api/identities/{id}` | Unlink one of the session's own |
+| `GET /api/v2/x-htcondor/admin/identities?user=&issuer=` | Administrators (`IRI_ADMINS`): list and filter |
+| `POST /api/v2/x-htcondor/admin/identities`, `DELETE /api/v2/x-htcondor/admin/identities/{id}` | Administrators: link for an account, unlink |
+| `htcondor-iri identity list`, `link`, `unlink` | The same, from the command line |
+| The web interface | An Identities page for users; a column of links on the admin user view |
+
+Web routes need the session's CSRF token and same origin, as logout does. The admin operations go through the shared operation layer ([Admin actions](admin-actions.md)).
+
+### Why this direction
+
+The user logs in with the site account first and then links external identities, not the reverse:
+
+- The site account is what the AP knows: its records, its quotas, its suspension. Anchoring on it means the account is never in question at link time; only the external identity is.
+- Users without AmSC or CILogon still log in and use the web interface.
+- AmSC may not offer an authorization-code client for browser login; with this direction it never needs one, since a fresh Keycard proves the AmSC identity.
+
+Cost if this is wrong: low. Either order stores the same row, `(issuer, subject) -> account`, so a later change to log in with the external identity and then prove the site account touches only the login and link pages.
+
+## 3. Where links are stored
+
+Recommendation: an htcondordb table, `iri_identity_links`, beside this server's other tables.
+
+| Key | Ad |
+|---|---|
+| `<issuer> <subject>` | `MyType = "IriIdentityLink"`, `LinkId` (random, shown to users), `Issuer`, `Subject`, `User`, `Provider`, `Via` (`browser`, `token`, `admin`, `provisioned`), `LinkedAt`, `VerifiedAt` (the proof's `auth_time` or `iat`), `ProofJti`, `LinkedBy` (the acting account), `Display` (the proof's `email` and `name`, shown only to the account and administrators) |
+
+- Owned like the others: `HTCONDORDB_TABLE_IRI_IDENTITY_LINKS_OWNER = condor@$(UID_DOMAIN)`. The packaged configuration sets it.
+- A link is written in one transaction that looks the key up first: present for another account is `taken`, present for the same account refreshes it. That is what makes "first link wins" hold between server processes.
+- Each server process caches lookups for `IRI_LINK_CACHE_TTL` seconds (default 30) and drops its own entries on its own writes. An unlink through another process takes effect here within that time.
+- `IRI_STATUS_STORE = memory` keeps links in memory as well, for development.
+
+The alternative is a file under `IRI_STATE_DIR`, as the web sessions are. It needs no htcondordb, but it is per host: two replicas, or a container rescheduled without its volume, would each hold different links, and "first link wins" could not hold between them. Every deployment already writes htcondordb.
+
+## 4. The account directory
 
 ```
-IRI_AUTH_cilogon_TYPE = oidc
-IRI_AUTH_cilogon_ISSUER = https://cilogon.org
-IRI_AUTH_cilogon_AUDIENCE = https://iri.example.org
-IRI_AUTH_cilogon_MAPPING_URL = https://ap.example.org/api/v1/identity/map
-IRI_AUTH_cilogon_MAPPING_TOKEN_FILE = /etc/htcondor-iri/idmap.token
-IRI_AUTH_cilogon_MAPPING_CACHE_TTL = 60
+IRI_ACCOUNT_DIRECTORY = schedd
 ```
 
-- The token file holds an htcondor-api service API key with the scope `identity:map`.
-- A `MAPFILE` may stay; it is looked up first, as now.
-- htcondor-api answers `null` for an unlinked identity, a link whose issuer it no longer lists, a reserved account, and a disabled user record; it answers an error (which refuses the caller and is not cached) when it cannot read the record.
-- `MAPPING_CACHE_TTL` bounds how long an unlinked or removed link keeps mapping here. 60 seconds is recommended with htcondor-api; the default 300 is for services whose answers change rarely.
-- The issuer must give the same `sub` to htcondor-api's client as to the client that issues this server's tokens (a `public` subject type). CILogon does.
+- `schedd` (the default, and the fallback): the schedd's user records, read directly with `QUERY_USERREC_ADS` as the service. It needs nothing from htcondor-api.
+- `scim`: the AP's SCIM directory (golang-htcondor `AP_SCIM.md`), read with an htcondor-api API key holding `scim:read`.
 
-**AmSC Keycard.** A Keycard is mapped by its project first: `PROJECT_MAP`, and an `allowed_sub` that does not list the subject refuses it there. Only a project the map does not list goes to the mapping service, which answers by `(issuer, subject)` alone. So a Keycard link maps the person to their own account, whatever their active project, for every project the map does not list; with no `PROJECT_MAP`, for every Keycard. The token's project is still the caller's project for `IRI_ACCOUNT_SOURCE`, so what they may charge is unchanged.
+```
+IRI_ACCOUNT_DIRECTORY = scim
+IRI_ACCOUNT_DIRECTORY_URL = https://ap.example.org/scim/v2
+IRI_ACCOUNT_DIRECTORY_TOKEN_FILE = /etc/htcondor-iri/scim.token
+```
 
-**A mapping table (optional, later).** When htcondor-api and this server share htcondordb, htcondor-api can also write the links to a table, `identity_links` (`Issuer`, `Subject`, `User`, `Connector`, `LinkedAt`, `VerifiedAt`; key `<issuer> <subject>`). `IRI_AUTH_<p>_MAPPING_TABLE = identity_links` would read it as a mapping source after the mapfile and before `MAPPING_URL`, with the same name and privileged-account checks. It keeps link-mapped callers working while htcondor-api is down. The recommendation is the endpoint first: no new code here, one copy of the links, removals effective at once.
+The SCIM Users give `active`, and in multi-AP mode the extension's per-AP state, of which this server reads its own schedd's entry (`IRI_SCHEDD_NAME`). Groups give project membership (section 7).
 
-## 3. Suspended users
+Both give the same answers about `active`, because the SCIM directory is a façade over the same records: `condor_qusers -disable alice` is `active: false` in both. A differential test holds this (Implementation plan, step 5).
 
-The source of truth is the schedd's user record: `condor_qusers -disable alice -reason "..."`, or htcondor-api's suspend action, which sets the same record.
+Questions the directory answers, and how each mode answers them:
 
-### What the schedd already refuses
+| Question | `schedd` | `scim` |
+|---|---|---|
+| Is `alice` active? | Record `User == "alice@<UID_DOMAIN>"`: absent or no `Enabled` is active | `GET /Users?filter=userName eq "alice"`: absent is active; else `active` (multi-AP: this AP's entry) |
+| Why not? | `DisableReason` | the extension's `disableReason` |
+| Which projects? | not answered; the project map stays | the User's `groups` (section 7) |
 
-The schedd checks the record only when a job is submitted (`NewCluster` answers "User alice is disabled"). Through this server that refuses:
+`IRI_ACCOUNT_DIRECTORY_REQUIRED = true` also refuses an account with no record at all, for APs that create a record for every user ahead of time. Default `false`: the schedd creates a record at a user's first submit, so absence usually means a new user.
 
-- job submission, test jobs included;
-- every filesystem operation, reads included, since each runs as a local-universe job.
-
-It does not refuse job and task reads, `account` reads, `updateJob` (qedit) or `cancelJob` (rm), and the user's existing jobs keep running. The server's own check covers those.
+## 5. Suspension
 
 ### The check
 
-- A background poll asks the schedd (`QUERY_USERREC_ADS`, as the service, constraint `Enabled == false`, projection `User`, `Enabled`, `DisableReason`) every `IRI_USER_RECORD_INTERVAL` seconds (default 30). One query, whatever the number of users. Accounts are compared as `<account>@UID_DOMAIN`.
-- Every request whose credential maps to an account is checked against the latest answer, after authentication and before the service mode: the API (bearer tokens and web session tokens), `/web/api/*`, `POST /web/api/token`, the event stream, and the admin operations. Public groups are not.
-- A disabled account gets `403`:
+- Every request whose credential maps to an account is checked, after authentication and before the service mode: API bearer tokens (link-mapped, mapfile-mapped and project-mapped alike), session tokens, `/web/api/*`, `POST /web/api/token`, the event stream, and the admin operations. Public groups are not.
+- Answers are cached per account for `IRI_ACCOUNT_DIRECTORY_CACHE_TTL` seconds (default 30). In `schedd` mode one query for every disabled record (`Enabled == false`) refreshes the cache for all accounts at once; in `scim` mode `GET /Users?filter=active eq false` does the same for one AP, and in multi-AP mode, where `active` means enabled on any AP, a per-account lookup (`userName eq`) reads this AP's entry. An account not seen yet is looked up on its first request.
+- A suspended account gets `403`:
 
 ```json
 {
@@ -93,91 +213,129 @@ It does not refuse job and task reads, `account` reads, `updateJob` (qedit) or `
 }
 ```
 
-- `IRI_USER_RECORD_REQUIRED = true` also refuses an account with no record at all, for APs that create a record for every user ahead of time (`condor_qusers -add`). It polls every record instead of the disabled ones. Default `false`: the schedd creates a record at a user's first submit, so absence usually means a new user.
-- `IRI_USER_RECORD_CHECK = false` turns the check off.
+- Keycards keep their own revocation check, before this one; a revoked Keycard is refused whatever the account's standing.
+- `IRI_ACCOUNT_DIRECTORY_CHECK = false` turns the check off.
 
-### When an account is suspended
+### When an account becomes suspended
 
-When a poll first sees an account disabled, each server process:
+When the cache first sees an account suspended, each server process:
 
-- ends every web session of the account (as `htcondor-iri web sessions revoke -user`), and its event streams;
-- refuses its session-token mints (`POST /web/api/token` answers `403`), and every other request, as above; the off-host issuer mints no token for a refused request;
-- with `IRI_SUSPEND_HOLD_JOBS = true` (default `false`), holds the account's idle IRI jobs (`IriJob`), acting as the user, with the hold reason `htcondor-iri: account suspended`; running jobs and jobs not submitted through the API are not touched. The schedd lets a disabled user hold and release;
-- records `app.iri.user.suspended` (`Via` `system`, reason the record's `DisableReason`). Refused requests are recorded as `app.iri.auth.refused`, reason `suspended`, at most once per account a minute.
+- ends every web session of the account (as `htcondor-iri web sessions revoke -user`);
+- closes its open event streams; a stream also re-checks its account every cache interval while open;
+- refuses its session-token mints (`POST /web/api/token` answers `403`), and every other request, as above;
+- records `app.iri.user.suspended` (`Via` `system`, reason the `DisableReason`). Refused requests are recorded as `app.iri.auth.refused`, reason `suspended`, at most once per account a minute.
 
-When a poll sees it enabled again: requests are accepted; sessions ended stay ended (the user logs in again); with `IRI_SUSPEND_HOLD_JOBS`, the jobs held with that reason are released; `app.iri.user.unsuspended` is recorded.
+Back to active: requests are accepted; ended sessions stay ended (the user logs in again); `app.iri.user.unsuspended` is recorded. Links are kept through a suspension; they map to an account that is refused.
 
 ### Failure: fail closed, after a grace period
 
-A poll that fails keeps the last answer for `IRI_USER_RECORD_MAX_STALENESS` seconds (default 120). Past that, and before the first successful poll after start (the server waits up to 5 seconds for it before serving), every request the check applies to answers `503` with `Retry-After: 30` and a detail saying the account's standing cannot be confirmed. Public groups are still served.
+An answer older than `IRI_ACCOUNT_DIRECTORY_MAX_STALENESS` seconds (default 120), because the directory could not be reached, is not used. Then, and before the first good answer after start (the server waits up to 5 seconds for it before serving), every request the check applies to answers `503` with `Retry-After: 30` and a detail saying the account's standing cannot be confirmed. Public groups are still served.
 
-Recommendation: fail closed. A schedd the server cannot query also refuses submissions and most changes, so little is lost; failing open would let a suspended user read through htcondordb during exactly that outage.
+Fail closed because a schedd this server cannot query also refuses submissions and most changes, so little is lost, while failing open would let a suspended user read through htcondordb during exactly that outage. In `scim` mode, `IRI_ACCOUNT_DIRECTORY_FALLBACK = schedd` (the default) reads the schedd directly when the SCIM directory cannot be reached, so an htcondor-api outage does not become a `503`; `none` turns that off.
 
 ### Lag
 
-| Path | How long a suspended user can still act |
+| Path | How long a suspended account can still act |
 |---|---|
-| Any request to this server | One poll: `IRI_USER_RECORD_INTERVAL` (30 s) after the record changes |
-| Web sessions, event streams | Ended at that poll |
-| Session tokens (5 min), htcondor-api tokens (10 min) | Refused at each use by the same check; they expire on their own |
-| Link-mapped identities | The same check applies to the account they map to |
+| Any request to this server | One cache interval (30 s) after the record changes |
+| Web sessions, event streams | Ended at that interval |
+| Session tokens (5 min), Keycards, CILogon tokens | Refused at each use by the same check |
+| Logins | Refused at login (section 1, step 6) |
 
-This bound does not depend on htcondor-api: the server reads the record from the schedd itself. htcondor-api's own bounds (its grants, sessions and mapping answers) are in its note.
+## 6. Provisioning links through SCIM
 
-### Renamed and removed accounts
+A site's provisioning system may already know each person's CILogon and AmSC identities. It can push them as a SCIM User extension:
 
-- With `SUBJECT_IS_LOCAL_USER`, the account is whatever htcondor-api asserts: after a rename, tokens carry the new name; tokens with the old one expire within 10 minutes.
-- A removed account whose record remains: submissions fail at the schedd (no such user), reads find nothing of theirs. With `IRI_USER_RECORD_REQUIRED`, `condor_qusers -delete` refuses it outright.
-- Links to a renamed or removed account are htcondor-api's to remove; its note describes how.
+```json
+"urn:htcondor:params:scim:schemas:extension:iri:2.0:User": {
+  "identities": [{"issuer": "https://cilogon.org", "subject": "http://cilogon.org/serverA/users/1234"}]
+}
+```
+
+Two places could serve it:
+
+- **This server serves it** (recommended): `/scim/v2/Users` here, a subset with `GET` by id and by `userName eq`, and `PUT` and `PATCH` of this extension only. `userName` is the account; core attributes are accepted and ignored, since the AP's SCIM directory owns them. Clients authenticate with a bearer secret whose SHA-256 is in `IRI_SCIM_CLIENTS_FILE`. A provisioning system pushes to two SCIM targets, the AP's and this one, which COmanage-style provisioners support.
+- **The AP's SCIM component passes it through**, forwarding the extension to this server. One target for the provisioning system, but htcondor-api then carries IRI-specific forwarding, which is the churn the API side should avoid if this server is retired.
+
+Recommendation: this server serves it, after links by users (Implementation plan, step 6). Provisioned links follow the same table and rules: `Via = provisioned`, no freshness proof (the client is trusted as an administrator), "first link wins" (a conflicting identity is `409 uniqueness`), audited with `Reason` `provisioned`. `identities` in a `PUT` replaces only the account's provisioned links; links users made themselves are listed read-only in a second attribute, `selfLinkedIdentities`, and SCIM does not remove them.
+
+## 7. Projects from the directory
+
+With `IRI_ACCOUNT_SOURCE = htcondor`, projects come from `IRI_ACCOUNT_PROJECT_MAP`. The SCIM directory's Groups are the AP's projects with their members, so they can replace the map. Phased:
+
+1. Now: the map, unchanged.
+2. `IRI_ACCOUNT_PROJECTS = map | directory` (default `map`). `directory` needs `IRI_ACCOUNT_DIRECTORY = scim` with Groups served (a placementd at API version 2): a caller's projects are their User's `groups`, plus the token's AmSC project as today, cached like `active`.
+3. Once sites have moved, `directory` becomes the default where Groups are served, and the map stays for sites without a placementd.
+
+The schedd's own enforcement of `ProjectName` ([Accounts and projects](../operating/accounts.md#holding-projectname-to-a-users-projects)) reads a `CLASSAD_USER_MAPFILE`, not the directory; a site moving to `directory` keeps that file in step, or drops the submit requirement.
+
+## Failure modes
+
+| Failure | Behaviour |
+|---|---|
+| htcondor-api down | No new logins with the site account (`/login` shows `unavailable`). Open sessions continue. Bearer tokens are unaffected. In `scim` mode the directory falls back to the schedd. |
+| htcondor-api answers `authenticated: false` | Login fails (`unmapped`): a placement-only session or a token it no longer honours. |
+| External issuer down | No new browser links for it. Existing links keep mapping that issuer's tokens, which verify against the cached key set until it expires. |
+| htcondordb down | Link writes fail with `503`. Link lookups are served from the cache for `IRI_LINK_CACHE_TTL`; then link-mapped callers get `503`, not `401`, and nothing is cached. Mapfile and project-map callers are unaffected. |
+| Schedd down (`schedd` mode) | The suspension check fails closed after 120 s. |
+| SCIM directory down (`scim` mode) | Falls back to the schedd, or with `FALLBACK = none` fails closed after 120 s. |
+| Link to a removed or renamed account | The account no longer exists at the schedd; requests through the link fail there. Administrators remove such links; `htcondor-iri identity list -orphans` lists links whose account has no record. |
 
 ## Trust
 
 | Party | Trusted for | Bounded by |
 |---|---|---|
-| htcondor-api's issuer (with `SUBJECT_IS_LOCAL_USER`) | The local account of its signed-in user | Name and privileged-account checks; the user record |
-| htcondor-api's mapping endpoint | Which account a linked external identity is | The same checks; `MAPPING_CACHE_TTL` |
-| CILogon, AmSC | `iss` and `sub`, and for a Keycard its project | Only the configured issuers; the token's own checks |
-| The schedd's user record | Whether an account may act | Strict mode decides what absence means |
+| htcondor-api (`whoami`) | The site account of the person who just logged in there | Name and privileged-account checks; the directory |
+| External issuers (CILogon, AmSC) | `iss`, `sub`, and the login's or token's freshness; for a Keycard its project | Only configured providers with `LINKS = true`; the token's own checks |
+| The linking user | That the external identity is theirs, while logged in here within 15 minutes and fresh at the issuer | First link wins; audit; removable by them and by administrators |
+| A SCIM provisioning client | Links for any account | Its secret; first link wins; audit |
+| The account directory | Whether an account may act | `REQUIRED` decides what absence means |
 
-- Configure `SUBJECT_IS_LOCAL_USER` only for an htcondor-api serving the same accounts as this server's schedd: it can act as any account that is not privileged.
-- Replay: ID tokens are bound to `IRI_WEB_CLIENT_ID`, the login's nonce and state; API tokens to this server's audience and a 10-minute lifetime.
-- Mixing issuers: a token goes only to the providers whose `ISSUER` equals its `iss`; `(iss, sub)` is what is mapped and what htcondor-api's links are keyed on; an htcondor-api ID token is not an API bearer here, and its access tokens for its own API are opaque and refused.
-
-### When htcondor-api is unavailable
-
-| Mechanism | Behaviour |
-|---|---|
-| Its tokens (`SUBJECT_IS_LOCAL_USER`) | Tokens already issued verify against the cached JWKS until they expire. No new logins: `/login` shows the provider error. Web sessions already open continue for their lifetime. |
-| Its mapping endpoint | Cached answers hold for `MAPPING_CACHE_TTL`; then link-mapped callers get `401`. Mapfile and project-map callers are unaffected. |
-| The suspension check | Unaffected: it reads the schedd. |
-
-When the schedd cannot be queried, the suspension check fails closed after `IRI_USER_RECORD_MAX_STALENESS`, as above.
+- Replay: a login's code needs the sealed state and the PKCE verifier; the access token is used once and revoked. A browser link needs the sealed state bound to the session and the nonce. A token proof must be minutes old, and its `jti` is single-use for linking.
+- Mixing issuers: `(issuer, subject)` is always a pair and compared exactly; a token goes only to the providers whose `ISSUER` equals its `iss`.
 
 ## Settings
 
 | Knob | Default | Meaning |
 |---|---|---|
-| `IRI_AUTH_<p>_SUBJECT_IS_LOCAL_USER` | `false` | oidc only: `sub` is the local account; excludes `MAPFILE` and `MAPPING_URL` |
-| `IRI_AUTH_<p>_MAPPING_TABLE` | empty | Later, optional: an htcondordb table of links |
-| `IRI_USER_RECORD_CHECK` | `true` | Check each request against the schedd's user records |
-| `IRI_USER_RECORD_INTERVAL` | `30` | Seconds between polls |
-| `IRI_USER_RECORD_MAX_STALENESS` | `120` | Seconds the last good poll is used before requests answer `503` |
-| `IRI_USER_RECORD_REQUIRED` | `false` | An account with no record is refused |
-| `IRI_SUSPEND_HOLD_JOBS` | `false` | Hold a suspended account's idle IRI jobs; release them when it is enabled |
+| `IRI_AUTH_<p>_TYPE = htcondor_api` | | Login through htcondor-api; web login only |
+| `IRI_AUTH_<p>_WHOAMI_URL` | `<ISSUER>/api/v1/whoami` | `htcondor_api`: who the login is |
+| `IRI_AUTH_<p>_LINKS` | `false` | Map this provider's tokens through links, and let users link it |
+| `IRI_AUTH_<p>_LINK_CLIENT_ID`, `_LINK_CLIENT_SECRET_FILE` | | The client for browser links; without it, token proof only |
+| `IRI_AUTH_<p>_LINK_MAX_AGE` | `300` | Seconds since the issuer login, for a browser link |
+| `IRI_AUTH_<p>_LINK_REQUIRE_AUTH_TIME` | `true` | Refuse a browser link whose ID token has no `auth_time` |
+| `IRI_AUTH_<p>_LINK_TOKEN_MAX_AGE` | `300` | Seconds since `iat`, for a token proof |
+| `IRI_AUTH_<p>_LINK_AUDIENCE` | | The one audience a token proof must carry; default any of `AUDIENCE` |
+| `IRI_LINK_SESSION_MAX_AGE` | `900` | Session age allowed to link |
+| `IRI_LINK_CACHE_TTL` | `30` | Seconds a link lookup is cached |
+| `IRI_ACCOUNT_DIRECTORY` | `schedd` | `schedd` or `scim` |
+| `IRI_ACCOUNT_DIRECTORY_URL`, `_TOKEN_FILE`, `_CA_FILE` | | `scim`: the SCIM base URL, an API key with `scim:read`, extra CAs |
+| `IRI_ACCOUNT_DIRECTORY_FALLBACK` | `schedd` | `scim`: read the schedd when SCIM cannot be reached; `none` |
+| `IRI_ACCOUNT_DIRECTORY_CHECK` | `true` | Check each request's account |
+| `IRI_ACCOUNT_DIRECTORY_CACHE_TTL` | `30` | Seconds an answer is used |
+| `IRI_ACCOUNT_DIRECTORY_MAX_STALENESS` | `120` | Seconds an answer may be used when the directory cannot be reached; then `503` |
+| `IRI_ACCOUNT_DIRECTORY_REQUIRED` | `false` | An account with no record is refused |
+| `IRI_ACCOUNT_PROJECTS` | `map` | Later: `directory` reads projects from SCIM Groups |
+| `IRI_SCIM_ENABLE`, `IRI_SCIM_CLIENTS_FILE` | `false` | Later: serve the identities extension |
 
 ## Implementation plan
 
-1. The suspension check: the poll (`Schedd.QueryUserRecords`), the request check and its `403`/`503` Problems, ending sessions and streams, the mint refusal, audit events, the knobs, `docs/operating/authentication.md` and `configuration.md`. A tier-1 test: disable a demo user with `condor_qusers`, see `403` within one interval on the API, a session token mint and the event stream; enable, see it accepted. Needs nothing from htcondor-api.
-2. `SUBJECT_IS_LOCAL_USER`, its configuration errors, and the privileged-account check on mapping-service answers.
-3. `IRI_SUSPEND_HOLD_JOBS`, on the allocation hold enforcer's `Holder`.
-4. Documentation of htcondor-api as a provider and as a mapping service, and an integration test against htcondor-api once its OIDC and mapping endpoint exist.
-5. Optional: `MAPPING_TABLE`.
+1. The directory and the suspension check, `schedd` mode: the cache and its refresh, the request check and its `403`/`503` Problems, ending sessions and streams, the mint refusal, audit events, the knobs, `docs/operating/authentication.md` and `configuration.md`. A tier-1 test: disable a demo user with `condor_qusers`, see `403` within one interval on the API, a session-token mint and the event stream; enable, see it accepted. Needs nothing from htcondor-api.
+2. The privileged-account check on mapping-service answers.
+3. The `htcondor_api` provider and its login, with `openid` until htcondor-api has `htcondor:whoami`. An integration test against htcondor-api's test server.
+4. Links: the table, the token proof, the browser proof, the Identities page, the admin operations and commands, audit, and the mapping order. Tests: first link wins between two server processes; a relink is refused until unlinked; a stale token and a stale login are refused; a link proof with the wrong audience is refused; a Keycard link maps for an unlisted project and not over `PROJECT_MAP`.
+5. `scim` mode, with golang-htcondor's `scimclient`. A differential test: one schedd, the same records read through `schedd` and through the SCIM directory, the same answers for active, disabled with reason, absent, re-enabled and (multi-AP) disabled on this AP only; it runs in CI against golang-htcondor's SCIM test server.
+6. Later: `IRI_ACCOUNT_PROJECTS = directory`; the SCIM identities extension.
 
 ## Open questions
 
-1. Fail closed after 120 seconds without a good poll (proposed), or fail open with a warning, as the Keycard revocation lookup does by default?
-2. Should `SUBJECT_IS_LOCAL_USER` refuse `IRI_ADMINS` as test tokens do? Proposed: no, administrators log in through htcondor-api too.
-3. `IRI_SUSPEND_HOLD_JOBS` off by default and idle jobs only (proposed), or also running jobs?
-4. Show the record's `DisableReason` in the `403` detail (proposed), or a fixed message?
-5. For a Keycard, the project map first and links only for unlisted projects (proposed, today's order), or links first so a linked person always acts as their own account?
-6. Is the mapping table wanted at all, given the endpoint?
+1. Mapping order: the mapfile or project map first and links after (proposed, so the administrator's word wins), or links first so a linked person always acts as their own account, even under a Keycard project the map lists?
+2. API access for users with neither CILogon nor AmSC: the web interface's session tokens only (today), or should this server mint longer-lived tokens for its own API to a site-account login?
+3. Should a linked identity also log in to the web interface (a second `IRI_WEB_PROVIDER`), or is login always through the site account?
+4. Links: live until removed (proposed), or expire after a period without use?
+5. The `jti` single-use rule for token proofs: keep, or rely on freshness alone?
+6. Fail closed after 120 seconds without an answer (proposed), or fail open with a warning, as the Keycard revocation lookup does by default?
+7. Show the record's `DisableReason` in the `403` and at login (proposed), or a fixed message?
+8. SCIM identities: served here (proposed) or passed through by the AP's SCIM component? And may a provisioning client remove links users made?
+9. AmSC: does it offer an authorization-code client, so Keycard identities can be linked by a browser login, and can it mint a token for a separate link audience?
+10. With `IRI_ACCOUNT_DIRECTORY = scim` in multi-AP mode, this server reads its own AP's entry: should a user disabled on another AP, but not this one, be refused here too?

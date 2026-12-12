@@ -46,7 +46,7 @@ The design notes are in the repository on GitHub.
 - [The web interface and the API](https://github.com/bbockelm/htcondor-iri/blob/main/docs/design_notes/web-interface.md): session tokens, live updates, test jobs, submit and files.
 - [Web interface layout and components](https://github.com/bbockelm/htcondor-iri/blob/main/docs/design_notes/web-ux.md): the page layouts, the form and table components, basic and advanced inputs.
 - [Admin actions](https://github.com/bbockelm/htcondor-iri/blob/main/docs/design_notes/admin-actions.md): one operation layer for the API, the CLI and the web interface; the service mode.
-- [Identity without mapfiles, and suspended users](https://github.com/bbockelm/htcondor-iri/blob/main/docs/design_notes/identity-linking.md): htcondor-api as a provider and a mapping service; the user record check.
+- [Site login, linked identities, and the account directory](https://github.com/bbockelm/htcondor-iri/blob/main/docs/design_notes/identity-linking.md): login through htcondor-api, external identities linked here, the schedd or SCIM directory, and suspension.
 
 ## Example values
 
