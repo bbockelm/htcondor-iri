@@ -147,7 +147,7 @@ test.describe('login', () => {
     expect(
       (
         await page.request.post('/logout', {
-          headers: { 'X-CSRF-Token': session.csrf_token, Origin: 'https://evil.example.com' },
+          headers: { 'X-CSRF-Token': session.csrf_token, Origin: 'https://elsewhere.example.com' },
         })
       ).status(),
     ).toBe(403);

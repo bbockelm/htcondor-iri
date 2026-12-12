@@ -344,12 +344,13 @@ func TestMirrorFailureAndCache(t *testing.T) {
 }
 
 func TestQuotedNames(t *testing.T) {
-	// A local user or project with a quote cannot escape the constraint.
+	// A quote in a local user or project name stays inside the
+	// constraint's string literal.
 	m := fixture(t)
 	s := newSource(t, m, Options{DefaultAllocation: 1})
 	ps, err := s.Projects(context.Background(), principal.Principal{LocalUser: `alice" || true || "`})
 	if err != nil || len(ps) != 0 {
-		t.Errorf("injected user saw projects: %v %v", ps, err)
+		t.Errorf("user with quotes in the name saw projects: %v %v", ps, err)
 	}
 }
 

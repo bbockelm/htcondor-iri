@@ -65,7 +65,7 @@ Filesystem tasks are local-universe jobs, which a CE refuses by default. Admit t
 START_LOCAL_UNIVERSE = TARGET.IriTask =?= true && TARGET.Cmd =?= "/usr/sbin/htcondor-iri" && TARGET.TransferExecutable =?= false && TARGET.Arguments =?= undefined && regexp("^fsop [a-z]+$", TARGET.Args ?: "")
 ```
 
-`IriTask` alone is not enough: anyone who can submit to the CE can set it. The expression also pins the program and its arguments.
+`IriTask` is an ordinary job attribute that any submit can set, so the expression also pins the program and its arguments.
 
 Check the configuration with `sudo env CONDOR_CONFIG=/etc/condor-ce/condor_config htcondor-iri config check`. Then `condor_ce_reconfig`, and check as on an AP ([Co-located on an Access Point](colocated.md#start)), with `condor_ce_q` in place of `condor_q`.
 

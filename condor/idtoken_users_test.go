@@ -8,13 +8,12 @@ import (
 	"github.com/htcondor/cedar/security"
 )
 
-// TestReview_IDTokensRefusesPrivilegedUsers: the co-located credential
-// must refuse the same local names the off-host issuer refuses
+// TestIDTokensRefusesPrivilegedUsers: the co-located credential
+// refuses the same local names the off-host issuer refuses
 // (issuer.CheckUser): root, condor, the server's own account, and anything
-// that is not a plain account name (an "@" would let the mapped name pick
-// the domain of the IDTOKEN subject). Expected: an error for each; today
-// every one is minted.
-func TestReview_IDTokensRefusesPrivilegedUsers(t *testing.T) {
+// that is not a plain account name, such as a name containing "@", "/" or
+// a space. UserToken returns an error for each.
+func TestIDTokensRefusesPrivilegedUsers(t *testing.T) {
 	dir := t.TempDir()
 	if err := security.GeneratePoolSigningKey(filepath.Join(dir, "POOL")); err != nil {
 		t.Fatal(err)
