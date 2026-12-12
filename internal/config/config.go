@@ -149,6 +149,14 @@ type Config struct {
 
 	StateDir string // IRI_STATE_DIR, default /var/lib/htcondor-iri
 
+	// ServiceUser (IRI_SERVICE_USER) is the local account the server acts
+	// as for its own reads (htcondordb). Empty: the account the process
+	// runs as.
+	ServiceUser string
+
+	// Jobs holds the compute knobs that are not per resource.
+	Jobs JobsConfig
+
 	// Warnings are problems that do not stop the server.
 	Warnings []string
 
@@ -346,6 +354,9 @@ func FromParams(p Params) (*Config, error) {
 	if !filepath.IsAbs(c.StateDir) {
 		r.errf("IRI_STATE_DIR", "%q is not an absolute path", c.StateDir)
 	}
+
+	c.ServiceUser = r.str("IRI_SERVICE_USER", "")
+	c.Jobs = r.jobs()
 
 	if len(r.errs) > 0 {
 		return nil, &Error{Problems: r.errs}

@@ -53,12 +53,18 @@ func runServe(args []string, _, stderr io.Writer) int {
 		log.Error("authentication setup failed", "error", err)
 		return 1
 	}
+	compute, err := buildCompute(cfg, log)
+	if err != nil {
+		log.Error("compute setup failed", "error", err)
+		return 1
+	}
 
 	deps := iri.Deps{
 		Catalog:        cfg.Catalog(time.Now()),
 		PublicURL:      cfg.PublicURL,
 		Authenticators: auths,
 		Status:         memstatus.New(),
+		Compute:        compute,
 		Logger:         log,
 	}
 
