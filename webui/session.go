@@ -29,6 +29,15 @@ const (
 	loginCookie   = "__Host-iri_login"
 )
 
+// SessionCookie is the session cookie's name, and SessionPrefix the
+// path prefix of the routes that look the session up: requests there
+// with the cookie are rate-limited as the session's account
+// (iri.ThrottleOptions).
+const (
+	SessionCookie = sessionCookie
+	SessionPrefix = "/web/api/"
+)
+
 // Session limits.
 const (
 	// maxSessionsPerUser bounds one account's logins; a new one ends that
