@@ -3,7 +3,6 @@ package jobspec
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"os/exec"
 	"reflect"
@@ -26,6 +25,7 @@ func baseOpts() Options {
 		Roots:            []string{"/tmp", "/home"},
 		QueueNames:       []string{"debug", "default"},
 		AccountAttribute: "ProjectName",
+		Accounts:         []string{"interactive", "Grp_X"},
 		Exclusive:        ExclusiveIgnore,
 		CustomAttributes: map[string]string{"constraint": "IriConstraint"},
 	}
@@ -435,14 +435,28 @@ func TestAccountsAndCustomAttributes(t *testing.T) {
 		t.Fatal(err)
 	}
 	ad := adFor(t, sub)
-	if got := str(t, ad, "AccountingGroup"); got != "grp_x.alice" {
-		t.Errorf("AccountingGroup = %q, want grp_x.alice", got)
+	if got := str(t, ad, "AccountingGroup"); got != "Grp_X.alice" {
+		t.Errorf("AccountingGroup = %q, want Grp_X.alice", got)
 	}
 	if got := str(t, ad, "IriConstraint"); got != `gpu && "a\b"` {
 		t.Errorf("IriConstraint = %q", got)
 	}
 
-	o.CheckAccount = func(a string) error { return fmt.Errorf("you may not charge %s", a) }
+	// The job carries the project's own spelling.
+	o.AccountAttribute = "ProjectName"
+	if sub, err = Translate(spec, o); err != nil {
+		t.Fatal(err)
+	} else if got := str(t, adFor(t, sub), "ProjectName"); got != "Grp_X" {
+		t.Errorf("ProjectName = %q, want Grp_X", got)
+	}
+
+	// An account that is not one of the user's projects is refused, and
+	// with no projects every account is.
+	spec.Attributes.Account = ptr("someone-elses")
+	_, err = Translate(spec, o)
+	wantRefusal(t, err, http.StatusUnprocessableEntity, "attributes.account")
+	o.Accounts = nil
+	spec.Attributes.Account = ptr("grp_x")
 	_, err = Translate(spec, o)
 	wantRefusal(t, err, http.StatusUnprocessableEntity, "attributes.account")
 }

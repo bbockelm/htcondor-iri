@@ -433,3 +433,29 @@ func TestCatalog(t *testing.T) {
 		t.Errorf("pelican %+v", dtn)
 	}
 }
+
+func TestAccountProjectMap(t *testing.T) {
+	warned := func(c *Config) bool {
+		for _, w := range c.Warnings {
+			if strings.HasPrefix(w, "IRI_ACCOUNT_PROJECT_MAP") {
+				return true
+			}
+		}
+		return false
+	}
+	c, err := FromParams(with(minimal(), "IRI_ACCOUNT_SOURCE", "htcondor", "IRI_ACCOUNT_PROJECT_MAP", "/etc/condor/projects.map"))
+	if err != nil || c.AccountProjectMap != "/etc/condor/projects.map" || warned(c) {
+		t.Errorf("set: %+v %v", c, err)
+	}
+	for _, kv := range [][]string{
+		{"IRI_ACCOUNT_SOURCE", "htcondor"},
+		{"IRI_ACCOUNT_SOURCE", "none", "IRI_ACCOUNT_PROJECT_MAP", "/etc/condor/projects.map"},
+	} {
+		if c, err := FromParams(with(minimal(), kv...)); err != nil || !warned(c) {
+			t.Errorf("%q: no warning (%v)", kv, err)
+		}
+	}
+	if _, err := FromParams(with(minimal(), "IRI_ACCOUNT_SOURCE", "htcondor", "IRI_ACCOUNT_PROJECT_MAP", "projects.map")); err == nil {
+		t.Error("a relative path was accepted")
+	}
+}

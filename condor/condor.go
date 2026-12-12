@@ -17,6 +17,8 @@ import (
 	htcondor "github.com/htcondor/golang-htcondor"
 	"github.com/htcondor/golang-htcondor/config"
 	"github.com/htcondor/golang-htcondor/webapi/dbmirror"
+
+	"github.com/bbockelm/htcondor-iri/issuer"
 )
 
 // Credentials produces the tokens the server presents to HTCondor.
@@ -226,8 +228,15 @@ func (t *IDTokens) AuthMethods() []security.AuthMethod {
 	return []security.AuthMethod{security.AuthToken}
 }
 
-// UserToken implements Credentials.
+// UserToken implements Credentials. It refuses the names the off-host
+// issuer refuses (issuer.CheckUser) and the server\'s own account.
 func (t *IDTokens) UserToken(_ context.Context, localUser string) (string, error) {
+	if err := issuer.CheckUser(localUser); err != nil {
+		return "", err
+	}
+	if localUser == t.ServiceUser {
+		return "", fmt.Errorf("condor: %q is the server's own account, not a user", localUser)
+	}
 	return t.mint(localUser)
 }
 

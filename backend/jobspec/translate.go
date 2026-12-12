@@ -65,8 +65,11 @@ type Options struct {
 	// AccountAttribute is the job attribute attributes.account is stored
 	// in (ProjectName, or AccountingGroup for a group of the user).
 	AccountAttribute string
-	// CheckAccount, when set, refuses an account the user may not charge.
-	CheckAccount func(account string) error
+	// Accounts are the projects the user may charge. attributes.account
+	// must be one of them, compared without regard to case as HTCondor's
+	// userMap() and ClassAd string comparison do, and the job carries the
+	// spelling given here. With none, any account is refused.
+	Accounts []string
 	// Exclusive is ExclusiveIgnore (the default) or ExclusiveReject.
 	Exclusive string
 	// CustomAttributes maps allowed custom_attributes keys to job
@@ -588,10 +591,16 @@ func (t *translator) attributes(a *api.JobAttributes) error {
 		if !accountRE.MatchString(acct) {
 			return iri.Unprocessable("attributes.account", "is not a valid account name")
 		}
-		if t.o.CheckAccount != nil {
-			if err := t.o.CheckAccount(acct); err != nil {
-				return iri.Unprocessable("attributes.account", err.Error())
+		i := slices.IndexFunc(t.o.Accounts, func(a string) bool { return strings.EqualFold(a, acct) })
+		if i < 0 {
+			if len(t.o.Accounts) == 0 {
+				return iri.Unprocessable("attributes.account", fmt.Sprintf("%q is not one of your projects; you have none to charge here", acct))
 			}
+			return iri.Unprocessable("attributes.account", fmt.Sprintf("%q is not one of your projects (%s)", acct, strings.Join(t.o.Accounts, ", ")))
+		}
+		acct = t.o.Accounts[i]
+		if !accountRE.MatchString(acct) {
+			return iri.Unprocessable("attributes.account", fmt.Sprintf("your project %q cannot be written as an account name", acct))
 		}
 		attr := t.o.AccountAttribute
 		if attr == "" {

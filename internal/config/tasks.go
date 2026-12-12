@@ -4,6 +4,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"time"
+
+	"github.com/bbockelm/htcondor-iri/fsop"
 )
 
 // DefaultTaskSizeLimit is the IRI specification's limit for view, download
@@ -46,6 +48,22 @@ func (r *reader) tasks() Tasks {
 	t.TailLimit = r.positive("IRI_TASK_TAIL_SIZE_LIMIT", all)
 	t.DownloadLimit = r.positive("IRI_TASK_DOWNLOAD_SIZE_LIMIT", all)
 	t.UploadLimit = r.positive("IRI_TASK_UPLOAD_SIZE_LIMIT", all)
+	// A task's result is read back through a bounded spool fetch: the
+	// content of view, head and tail (JSON-escaped) and of download
+	// (base64) must fit fsop.MaxResultSize.
+	for _, l := range []struct {
+		op       string
+		v, limit int64
+	}{
+		{"VIEW", t.ViewLimit, fsop.MaxContentLimit},
+		{"HEAD", t.HeadLimit, fsop.MaxContentLimit},
+		{"TAIL", t.TailLimit, fsop.MaxContentLimit},
+		{"DOWNLOAD", t.DownloadLimit, fsop.MaxDownloadLimit},
+	} {
+		if l.v > l.limit {
+			r.errf("IRI_TASK_"+l.op+"_SIZE_LIMIT", "%d is over %d, the most whose result a task can return (set through IRI_TASK_%s_SIZE_LIMIT or IRI_TASK_SIZE_LIMIT)", l.v, l.limit, l.op)
+		}
+	}
 	t.LsEntries = int(r.positive("IRI_TASK_LS_LIMIT", 100000))
 	return t
 }

@@ -1,27 +1,35 @@
 // Package htcondor is the iri.Account source for IRI_ACCOUNT_SOURCE =
-// htcondor: projects and usage come from the caller's jobs in the
+// htcondor: the projects a user belongs to come from the administrator's
+// project map and the user's token, and usage from the jobs in the
 // htcondordb mirror of the schedd's queue and history.
 //
 // What it reports:
 //
 //   - One capability, compute time on the deployment's compute resources,
 //     in node-hours.
-//   - Projects: every value of the accounting attribute (IRI_ACCOUNT_ATTRIBUTE,
-//     default ProjectName) on the caller's jobs, queued or in history, plus
-//     the project the caller's token named (an AmSC project context). Task
-//     jobs (IriTask) are not counted.
+//   - Projects: the caller's projects in the project map
+//     (IRI_ACCOUNT_PROJECT_MAP), plus the project the caller's token named
+//     (an AmSC project context). Never a value the caller merely set on
+//     their own jobs: the accounting attribute (IRI_ACCOUNT_ATTRIBUTE,
+//     default ProjectName) is the user's to set, at submit or with
+//     condor_qedit. Project names are compared without regard to case, as
+//     ClassAd string comparison and HTCondor's userMap() compare them.
 //   - Project allocations: a project with a configured allocation
 //     (IRI_ACCOUNT_ALLOCATIONS, else IRI_ACCOUNT_DEFAULT_ALLOCATION) has one,
 //     on the compute capability. HTCondor schedules by fair share and keeps
 //     no allocation of its own, so the allocation is the configured number;
 //     a project without one has no allocations.
-//   - Usage, in node-hours, is summed over the jobs in history that carry
-//     the project, excluding task jobs: RemoteWallClockTime × RequestCpus /
+//   - Usage, in node-hours, is summed over the jobs in history whose
+//     accounting attribute is the project, excluding task jobs: RemoteWallClockTime × RequestCpus /
 //     3600 / IRI_ACCOUNT_CORES_PER_NODE when that is set, and otherwise
 //     RemoteWallClockTime / 3600, counting each job as one node (a job
 //     occupies one slot on one machine). A project allocation's usage is
 //     every user's; a user allocation's is the caller's alone. Each entry's
 //     attributes carry the core-hours, job-hours and job count behind it.
+//     A project's usage counts any user's job that names it, so unless
+//     the access point holds the attribute to the submitter's projects
+//     (a submit transform or requirement using the same map), another
+//     user can add to it.
 //   - User allocations: only the caller's own, never another user's.
 package htcondor
 
@@ -29,10 +37,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -60,9 +68,18 @@ type Mirror interface {
 	Query(ctx context.Context, table, constraint string, attrs []string, limit int) ([]*classad.ClassAd, error)
 }
 
+// ProjectMap returns the projects a local user belongs to.
+// *projectmap.Map satisfies it.
+type ProjectMap interface {
+	Projects(localUser string) ([]string, error)
+}
+
 // Options configures New.
 type Options struct {
 	Mirror Mirror
+	// ProjectMap lists the projects each local user belongs to. nil: a
+	// user's only project is the one their token names.
+	ProjectMap ProjectMap
 	// Attribute is the job attribute naming the project (ProjectName).
 	Attribute string
 	// IDNamespace scopes the derived capability and allocation ids (the
@@ -190,7 +207,8 @@ func (s *Source) basis() string {
 	return "sum of RemoteWallClockTime over the jobs in history (jobs that have left the queue), in hours; each job counts as one node"
 }
 
-// userData is what the caller's own jobs say.
+// userData is what the caller's own jobs say, by project name in lower
+// case.
 type userData struct {
 	// projects maps each project to the latest time one of the caller's
 	// jobs carrying it was submitted or finished.
@@ -229,8 +247,8 @@ func (s *Source) mirrorErr(err error) error {
 	return e
 }
 
-// user reads the caller's jobs: queued ones for project membership, those
-// in history for membership and usage.
+// user reads the caller's jobs: queued ones for when each project was
+// last used, those in history for that and for usage.
 func (s *Source) user(ctx context.Context, localUser string) (userData, error) {
 	return memo(s, "user\x00"+localUser, func() (userData, error) {
 		attr := s.o.Attribute
@@ -241,6 +259,7 @@ func (s *Source) user(ctx context.Context, localUser string) (userData, error) {
 			if !ok || p == "" {
 				return "", false
 			}
+			p = strings.ToLower(p)
 			t := d.projects[p]
 			for _, a := range []string{"QDate", "CompletionDate", "EnteredHistoryTime"} {
 				if v, ok := ad.EvaluateAttrInt(a); ok && v > 0 {
@@ -282,7 +301,7 @@ func (s *Source) user(ctx context.Context, localUser string) (userData, error) {
 
 // projectUsage is every user's usage of project.
 func (s *Source) projectUsage(ctx context.Context, project string) (usage, error) {
-	return memo(s, "project\x00"+project, func() (usage, error) {
+	return memo(s, "project\x00"+strings.ToLower(project), func() (usage, error) {
 		cons := fmt.Sprintf("%s == %s && IriTask =!= true", s.o.Attribute, classad.Quote(project))
 		hist, err := s.o.Mirror.Query(ctx, TableHistory, cons, []string{"RemoteWallClockTime", "RequestCpus"}, s.o.HistoryLimit)
 		if err != nil {
@@ -297,26 +316,48 @@ func (s *Source) projectUsage(ctx context.Context, project string) (usage, error
 	})
 }
 
+// ProjectNames returns the projects p belongs to: those the project map
+// lists for p's local user, then the one p's token names. It reads no
+// jobs.
+func (s *Source) ProjectNames(_ context.Context, p principal.Principal) ([]string, error) {
+	var names []string
+	if s.o.ProjectMap != nil {
+		mapped, err := s.o.ProjectMap.Projects(p.LocalUser)
+		if err != nil {
+			e := iri.NewError(http.StatusServiceUnavailable, "Your projects cannot be read right now.")
+			e.Err = err
+			return nil, e
+		}
+		names = append(names, mapped...)
+	}
+	if p.Project != "" && !slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, p.Project) }) {
+		names = append(names, p.Project)
+	}
+	return names, nil
+}
+
 // Projects implements iri.Account.
 func (s *Source) Projects(ctx context.Context, p principal.Principal) ([]api.Project, error) {
+	names, err := s.ProjectNames(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	if len(names) == 0 {
+		return []api.Project{}, nil
+	}
 	d, err := s.user(ctx, p.LocalUser)
 	if err != nil {
 		return nil, err
 	}
-	projects := maps.Clone(d.projects)
-	if p.Project != "" {
-		if _, ok := projects[p.Project]; !ok {
-			projects[p.Project] = time.Time{}
-		}
-	}
-	out := make([]api.Project, 0, len(projects))
-	for _, name := range slices.Sorted(maps.Keys(projects)) {
-		lm := projects[name]
+	slices.SortFunc(names, strings.Compare)
+	out := make([]api.Project, 0, len(names))
+	for _, name := range names {
+		lm := d.projects[strings.ToLower(name)]
 		if lm.IsZero() {
 			lm = s.started
 		}
 		desc := fmt.Sprintf("Jobs whose %s is %q.", s.o.Attribute, name)
-		if _, fromJobs := d.projects[name]; !fromJobs {
+		if strings.EqualFold(name, p.Project) {
 			desc = fmt.Sprintf("The project your token names; jobs charged to it carry %s = %q.", s.o.Attribute, name)
 		}
 		out = append(out, api.Project{
@@ -330,16 +371,18 @@ func (s *Source) Projects(ctx context.Context, p principal.Principal) ([]api.Pro
 	return out, nil
 }
 
-// project checks that projectID is one of p's projects.
-func (s *Source) project(ctx context.Context, p principal.Principal, projectID string) (userData, error) {
-	d, err := s.user(ctx, p.LocalUser)
+// project checks that projectID is one of p's projects and returns its
+// spelling there.
+func (s *Source) project(ctx context.Context, p principal.Principal, projectID string) (string, error) {
+	names, err := s.ProjectNames(ctx, p)
 	if err != nil {
-		return userData{}, err
+		return "", err
 	}
-	if _, ok := d.projects[projectID]; !ok && projectID != p.Project {
-		return userData{}, iri.NotFound("No project %q.", projectID)
+	i := slices.IndexFunc(names, func(n string) bool { return strings.EqualFold(n, projectID) })
+	if i < 0 {
+		return "", iri.NotFound("No project %q.", projectID)
 	}
-	return d, nil
+	return names[i], nil
 }
 
 func (s *Source) allocation(project string) float64 {
@@ -373,7 +416,8 @@ func (s *Source) entry(alloc float64, u usage) api.AllocationEntry {
 
 // ProjectAllocations implements iri.Account.
 func (s *Source) ProjectAllocations(ctx context.Context, p principal.Principal, projectID string) ([]iri.ProjectAllocation, error) {
-	if _, err := s.project(ctx, p, projectID); err != nil {
+	projectID, err := s.project(ctx, p, projectID)
+	if err != nil {
 		return nil, err
 	}
 	alloc := s.allocation(projectID)
@@ -395,7 +439,7 @@ func (s *Source) ProjectAllocations(ctx context.Context, p principal.Principal, 
 
 // UserAllocations implements iri.Account.
 func (s *Source) UserAllocations(ctx context.Context, p principal.Principal, projectID, projectAllocationID string) ([]api.UserAllocation, error) {
-	d, err := s.project(ctx, p, projectID)
+	projectID, err := s.project(ctx, p, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -403,9 +447,13 @@ func (s *Source) UserAllocations(ctx context.Context, p principal.Principal, pro
 	if alloc <= 0 || projectAllocationID != s.allocationID(projectID) {
 		return nil, iri.NotFound("No project allocation %q.", projectAllocationID)
 	}
+	d, err := s.user(ctx, p.LocalUser)
+	if err != nil {
+		return nil, err
+	}
 	return []api.UserAllocation{{
 		Id:      s.derive("user-allocation", projectID, "compute", p.LocalUser),
 		UserId:  p.LocalUser,
-		Entries: []api.AllocationEntry{s.entry(alloc, d.usage[projectID])},
+		Entries: []api.AllocationEntry{s.entry(alloc, d.usage[strings.ToLower(projectID)])},
 	}}, nil
 }
