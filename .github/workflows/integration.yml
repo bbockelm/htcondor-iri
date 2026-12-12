@@ -36,8 +36,10 @@ on:
 permissions:
   contents: read
 
+# A label run has its own group, so labelling a pull request does not cancel
+# the AP suites its push started.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}-${{ github.event.action == 'labeled' && 'label' || 'run' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
