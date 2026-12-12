@@ -120,7 +120,8 @@ func (m Mirror) Write(ctx context.Context, table string, puts map[string]string,
 	return tx.Commit(ctx)
 }
 
-// ReplaceIf implements Swapper: htcondordb's transactions are optimistic,
+// ReplaceIf implements Swapper, creating the table if it does not exist:
+// htcondordb's transactions are optimistic,
 // so of two transactions that both replace key, the second to commit gets
 // a conflict and writes nothing.
 func (m Mirror) ReplaceIf(ctx context.Context, table, key string, match func(old string, exists bool) bool, text string) (bool, error) {
@@ -134,6 +135,15 @@ func (m Mirror) ReplaceIf(ctx context.Context, table, key string, match func(old
 		return false, err
 	}
 	defer release()
+	names, err := dbc.Tables(ctx)
+	if err != nil {
+		return false, err
+	}
+	if !slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, table) }) {
+		if err := dbc.CreateTable(ctx, table); err != nil {
+			return false, fmt.Errorf("creating table %s: %w", table, err)
+		}
+	}
 	tx, err := dbc.BeginTable(ctx, table)
 	if err != nil {
 		return false, err
