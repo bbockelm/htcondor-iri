@@ -96,6 +96,9 @@ func runDaemon(ctx context.Context, d *daemon.Daemon, cfg *config.Config, rp *ro
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	// The backends' background work (the allocation reconciler), started
+	// once and stopped when the server stops.
+	startBackground(ctx)
 	if err := d.Logger().StartMaintenance(ctx); err != nil {
 		log.Warn("log maintenance not started", "error", err)
 	}
@@ -320,6 +323,9 @@ func (s *server) reload(hc *htcconfig.Config) {
 		s.log.Warn("configuration", "warning", w)
 	}
 	h, b, err := s.build(merged, s.backends)
+	// The rebuilt account backend registered another reconciler; the one
+	// started with the server goes on (its settings need a restart).
+	discardBackground()
 	if err != nil {
 		if b.web != nil && b.web != s.backends.web {
 			b.web.Close()
@@ -375,6 +381,11 @@ var restartOnly = []struct {
 	{"IRI_ADVERTISE", func(c *config.Config) any { return c.Advertise }, func(d, s *config.Config) { d.Advertise = s.Advertise }},
 	{"IRI_WEB_ENABLE", func(c *config.Config) any { return c.Web.Enable }, func(d, s *config.Config) { d.Web.Enable = s.Web.Enable }},
 	{"IRI_WEB_CLIENT_SECRET_FILE", func(c *config.Config) any { return c.Web.ClientSecretFile }, func(d, s *config.Config) { d.Web.ClientSecretFile = s.Web.ClientSecretFile }},
+	{"IRI_ACCOUNT_SOURCE", func(c *config.Config) any { return c.AccountSource }, func(d, s *config.Config) { d.AccountSource = s.AccountSource }},
+	{"IRI_ACCOUNT_ALLOCATIONS", func(c *config.Config) any { return c.AccountAllocations }, func(d, s *config.Config) { d.AccountAllocations = s.AccountAllocations }},
+	{"IRI_ACCOUNT_ATTRIBUTE", func(c *config.Config) any { return c.AccountAttribute }, func(d, s *config.Config) { d.AccountAttribute = s.AccountAttribute }},
+	{"IRI_ACCOUNT_CORES_PER_NODE", func(c *config.Config) any { return c.AccountCoresPerNode }, func(d, s *config.Config) { d.AccountCoresPerNode = s.AccountCoresPerNode }},
+	{"IRI_ALLOCATION_*", func(c *config.Config) any { return c.Allocations }, func(d, s *config.Config) { d.Allocations = s.Allocations }},
 	{"IRI_ISSUER_*", issuerSettings, func(d, s *config.Config) { d.Issuer = s.Issuer }},
 }
 
@@ -444,7 +455,7 @@ func (s *server) commandServer(cfg *config.Config) (net.Listener, *cedarserver.S
 		names[cmd] = name
 		srv.Handle(cmd, fn, perms...)
 	}
-	daemoncmd.AllowReport(iriaudit.Incident, iriaudit.StatusEvent, iriaudit.IssuerKey)
+	daemoncmd.AllowReport(iriaudit.Incident, iriaudit.StatusEvent, iriaudit.IssuerKey, iriaudit.Allocation)
 	handle(daemoncmd.RecordEvent, daemoncmd.Names[daemoncmd.RecordEvent], daemoncmd.RecordEventHandler(s.rec.Record), "ADMINISTRATOR")
 	daemoncmd.Install(&daemoncmd.Context{
 		Handle: handle, Server: srv, Record: s.rec.Record, Logger: s.log,

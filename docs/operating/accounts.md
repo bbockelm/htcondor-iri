@@ -5,7 +5,7 @@ The `account` group reports a caller's projects, allocations and usage, and the 
 | Source | Projects | Allocations and usage |
 |---|---|---|
 | `none` (the default) | The project the caller's token names (an AmSC project), if any | None |
-| `htcondor` | The caller's projects in the project map, plus the token's project | Configured allocations; usage from job history in htcondordb |
+| `htcondor` | The caller's projects in the project map, plus the token's project | htcondordb tables, managed with `htcondor-iri allocation` ([Allocations](allocations.md)) |
 | `slurm` | The caller's Slurm associations | From Slurm; see [HTCondor-CE](ce.md#accounting-from-slurm) |
 
 ## The project map
@@ -40,13 +40,4 @@ The requirement checks each submission, the API's included, and `PROTECTED_JOB_A
 
 ## Allocations
 
-HTCondor schedules by fair share and keeps no allocations, so an allocation exists only where the configuration sets one, in node-hours:
-
-```
-IRI_ACCOUNT_ALLOCATIONS = physics-lab:50000 chem-lab:1000
-IRI_ACCOUNT_DEFAULT_ALLOCATION = 0
-```
-
-Project names here must match the job attribute exactly. A project not listed gets `IRI_ACCOUNT_DEFAULT_ALLOCATION`; when that is 0, the project has no allocation.
-
-Usage is summed over the finished jobs in htcondordb's history whose `ProjectName` is the project, filesystem tasks excluded. Each job counts its wall-clock hours as node-hours; with `IRI_ACCOUNT_CORES_PER_NODE` set, it counts wall-clock hours × requested cores ÷ cores per node instead. A project allocation's usage is every user's; a user allocation's is the caller's own. One computation reads at most `IRI_ACCOUNT_HISTORY_LIMIT` history records (default 100000).
+With `IRI_ACCOUNT_SOURCE = htcondor`, allocations and usage are kept in htcondordb tables: see [Allocations](allocations.md).

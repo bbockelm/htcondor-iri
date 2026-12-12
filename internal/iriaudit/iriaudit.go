@@ -38,6 +38,7 @@ const (
 	IssuerKey         = "app.iri.issuer.key"
 	Incident          = "app.iri.incident"
 	StatusEvent       = "app.iri.event"
+	Allocation        = "app.iri.allocation"
 	PrivilegesDropped = "app.iri.privileges.dropped"
 	TestKey           = "app.iri.testkey"
 )

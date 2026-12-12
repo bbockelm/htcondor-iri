@@ -17,11 +17,13 @@ import (
 	"github.com/htcondor/cedar/security"
 	htcondor "github.com/htcondor/golang-htcondor"
 
+	"github.com/bbockelm/htcondor-iri/account/allocation"
 	htcacct "github.com/bbockelm/htcondor-iri/account/htcondor"
 	"github.com/bbockelm/htcondor-iri/account/none"
 	"github.com/bbockelm/htcondor-iri/backend/apcompute"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/principal"
+	"github.com/bbockelm/htcondor-iri/store"
 )
 
 func TestBuildComputeNone(t *testing.T) {
@@ -167,7 +169,8 @@ func TestAccountProjects(t *testing.T) {
 	if err != nil || !slices.Equal(got, []string{"amsc-alice"}) {
 		t.Errorf("none: %q %v", got, err)
 	}
-	src, err := htcacct.New(htcacct.Options{Mirror: failingMirror{}, ProjectMap: mapOf{"alice": {"Physics"}}})
+	src, err := htcacct.New(htcacct.Options{Mirror: failingMirror{}, ProjectMap: mapOf{"alice": {"Physics"}},
+		Allocations: allocation.NewStore(store.NewMemory(), "fac")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,6 +178,9 @@ func TestAccountProjects(t *testing.T) {
 	got, err = accountProjects(src)(ctx, p)
 	if err != nil || !slices.Equal(got, []string{"Physics", "amsc-alice"}) {
 		t.Errorf("htcondor: %q %v", got, err)
+	}
+	if allocationCheck(src) == nil || allocationCheck(none.Source{}) != nil {
+		t.Error("the htcondor source has an allocation check, none has not")
 	}
 }
 

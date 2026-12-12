@@ -184,6 +184,7 @@ Static facts come from configuration. Facts that operators change while the serv
 | Idempotency keys | `IdempotencyKey` job attribute; the live queue, and history from htcondordb | The guard golang-htcondor already ships (section 4.10). |
 | Job and task reads (status, history, listings, usage) | htcondordb mirror | No schedd load from polling clients. |
 | Incidents, events | htcondordb tables `iri_incidents`, `iri_events` | Changed at runtime by operators. |
+| Allocations, usage ledger | htcondordb tables `iri_allocations`, `iri_allocation_changes`, `iri_usage_ledger`, `iri_usage_running` ([allocations](allocations.md)) | Changed by operators; usage folded in from history by the server. |
 | SciTokens issuer keys (off-host) | Local keystore on the IRI host, sealed | A secret that must survive restarts and must not be readable through htcondordb. |
 
 **htcondordb is required.** Every deployment's schedd host runs htcondordb in ScheddSync mode, as APs already do. On a CE it mirrors the CE schedd's queue and history; that is unverified and is a first test (section 6.2).
@@ -386,7 +387,7 @@ Status, listing and history reads go to the htcondordb mirror, not the schedd, s
   ```
 
   The requirement checks each submission; `PROTECTED_JOB_ATTRS` stops `condor_qedit` from changing the attribute on a submitted job.
-- An allocation is published only for a project with a configured one (`IRI_ACCOUNT_ALLOCATIONS`, `IRI_ACCOUNT_DEFAULT_ALLOCATION`): HTCondor uses fair share, and an `AllocationEntry` requires a numeric limit in node-hours or bytes.
+- An allocation is published only for a project with one in the `iri_allocations` table ([allocations](allocations.md)): HTCondor uses fair share, and an `AllocationEntry` requires a numeric limit in node-hours or bytes.
 
 The `status` group is public. It reports resource state only and never names users, projects or jobs.
 

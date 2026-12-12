@@ -60,9 +60,13 @@ IRI_ACCOUNT_PROJECT_MAP = /etc/condor/projects.map
 
 # Job and task states reach htcondordb within about a second.
 SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY = 1
-# Only the server may write its incidents and events.
+# Only the server may write its incidents, events and allocations.
 HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = htcondor-iri@$(UID_DOMAIN)
 HTCONDORDB_TABLE_IRI_EVENTS_OWNER = htcondor-iri@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_ALLOCATIONS_OWNER = htcondor-iri@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_ALLOCATION_CHANGES_OWNER = htcondor-iri@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_USAGE_LEDGER_OWNER = htcondor-iri@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_USAGE_RUNNING_OWNER = htcondor-iri@$(UID_DOMAIN)
 ```
 
 `IRI_FACILITY_SHORT_NAME` is part of every resource id: changing it changes them all.
@@ -143,10 +147,11 @@ The server keeps an audit journal, `IRI_AUDIT_LOG`: one hash-chained record per 
 | `app.iri.auth.refused` | A request refused `401`, with the reason (`expired`, `revoked`, `missing_token`, ...). Refusals from one host for one reason are recorded once a minute, the next record counting the others in `Details.Repeats`. |
 | `app.token.issued` | Off-host: a new token the issuer signs for a user (`Details.Jti`, `Details.Expires`); a token reused from its cache is not recorded again. |
 | `app.iri.issuer.key` | An issuer key made by the server or by `htcondor-iri issuer init` or `rotate`. |
-| `app.iri.incident`, `app.iri.event` | A change made with `htcondor-iri incident` or `event`. |
+| `app.iri.incident`, `app.iri.event`, `app.iri.allocation` | A change made with `htcondor-iri incident`, `event` or `allocation`. |
+| `app.iri.testkey` | A test-token key installed, removed or refused ([Self-test](self-test.md#test-tokens)). |
 | `app.iri.privileges.dropped` | The server gave up root. |
 
-A request's records carry the caller's local account (`Actor`), the authentication provider, the token's issuer and subject, the client's address and the request id the server returned in `X-Request-Id`; never a token. The `incident`, `event` and `issuer` commands send their records to the running server, which records them with the identity they authenticated as (`Actor`) and the account they ran as (`OnBehalfOf`); run them as root, or as an account in `ALLOW_ADMINISTRATOR`. When the server is not running they say so and make the change anyway.
+A request's records carry the caller's local account (`Actor`), the authentication provider, the token's issuer and subject, the client's address and the request id the server returned in `X-Request-Id`; never a token. The `incident`, `event`, `allocation` and `issuer` commands send their records to the running server, which records them with the identity they authenticated as (`Actor`) and the account they ran as (`OnBehalfOf`); run them as root, or as an account in `ALLOW_ADMINISTRATOR`. When the server is not running they say so and make the change anyway.
 
 Read the journal with golang-htcondor's `htcondor-audit`, from the file or from the running server (`AUDIT_READ`, at `DAEMON` level):
 

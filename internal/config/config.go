@@ -179,14 +179,18 @@ type Config struct {
 	// to node-hours. 0 (the default) counts each job as one node.
 	AccountCoresPerNode int
 	// AccountAllocations (IRI_ACCOUNT_ALLOCATIONS, "project:node-hours"
-	// entries) are the per-project compute allocations. A project with no
-	// entry gets AccountDefaultAllocation (IRI_ACCOUNT_DEFAULT_ALLOCATION);
-	// when that is 0 too, the project has no allocation.
+	// entries) are imported into the iri_allocations table at start, for
+	// each project that never had an imported allocation.
+	// AccountDefaultAllocation (IRI_ACCOUNT_DEFAULT_ALLOCATION) is given
+	// to a project that never had an allocation when it is first read;
+	// 0 (the default) gives none.
 	AccountAllocations       map[string]float64
 	AccountDefaultAllocation float64
-	// AccountHistoryLimit (IRI_ACCOUNT_HISTORY_LIMIT) caps the history
-	// records one usage computation reads. Default 100000.
+	// AccountHistoryLimit (IRI_ACCOUNT_HISTORY_LIMIT) caps the queue and
+	// history records one read of a user's projects takes. Default 100000.
 	AccountHistoryLimit int
+	// Allocations configures allocation tracking and enforcement.
+	Allocations Allocations
 
 	// ServiceUser (IRI_SERVICE_USER) is the server's own local account,
 	// the identity it uses toward htcondordb and that owns the iri_*
@@ -464,6 +468,10 @@ func FromParams(p Params) (*Config, error) {
 	c.AccountHistoryLimit = r.nonNegInt("IRI_ACCOUNT_HISTORY_LIMIT", 100000)
 	if c.AccountHistoryLimit == 0 {
 		r.errf("IRI_ACCOUNT_HISTORY_LIMIT", "must be positive")
+	}
+	c.Allocations = r.allocationConfig()
+	if len(c.AccountAllocations) > 0 && c.AccountSource == AccountHTCondor {
+		c.Warnings = append(c.Warnings, "IRI_ACCOUNT_ALLOCATIONS is imported into the iri_allocations table at start, for projects that never had an imported allocation, and is not read after that: manage allocations with `htcondor-iri allocation` and remove the knob")
 	}
 
 	c.ServiceUser = r.str("IRI_SERVICE_USER", "htcondor-iri")

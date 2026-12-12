@@ -16,7 +16,7 @@ What the AP is configured with:
 - Authentication is the shipped `security:recommended` default (`FS,IDTOKENS,KERBEROS,SCITOKENS,SSL`, FS first). Nothing reorders it.
 - `SCHEDD_DEBUG = D_COMMAND`: every command the schedd handles is logged with the authenticated identity (`Calling HandleReq <...> for command N (NAME) from <user> <peer>`).
 - htcondordb is built from a snapshot of `~/projects/htcondordb` (the tag of the version `test/deps/go.mod` requires by default; `HTCONDORDB_REF` to change) and runs as `HTCONDORDB` in `DAEMON_LIST`/`DC_DAEMON_LIST` with `HTCONDORDB_SYNC_SCHEDD = true`, using the package's own `50-htcondordb.conf`.
-- The htcondordb tables `iri_incidents` and `iri_events` are owned by `htcondor-iri@iri-ap.test` (`HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER`, `HTCONDORDB_TABLE_IRI_EVENTS_OWNER`); every other identity, `condor` included, can only read them.
+- The htcondordb tables `iri_incidents`, `iri_events`, `iri_allocations`, `iri_allocation_changes`, `iri_usage_ledger` and `iri_usage_running` are owned by `htcondor-iri@iri-ap.test` (`HTCONDORDB_TABLE_<NAME>_OWNER`); every other identity, `condor` included, can only read them.
 - `/usr/libexec/iri-firsttest/fsop-test.sh`: the stand-in for `htcondor-iri fsop` that the first tests' task jobs run.
 
 ## The htcondor-iri slot
@@ -49,10 +49,22 @@ Handy inside the AP: `docker exec -u alice iri-ap-ap condor_q`, `docker exec iri
 
 - `htcondor-iri incident open|resolve` and `event add`, run as root, show up under `GET /status/incidents` and move the resources' `current_status`.
 - The same commands with `IRI_SERVICE_USER` set to `alice` or `condor` are refused by htcondordb and store nothing.
-- Jobs alice and bob submit with `ProjectName` appear as projects, allocations and node-hour usage under `/account`.
+- Jobs alice and bob submit with `ProjectName` appear as projects, allocations and node-hour usage under `/account`, after `htcondor-iri allocation reconcile-now` charges them.
 - `/storage/locations` for `home` and `tmp`.
 
 It removes everything it installed on exit, prints a PASS/FAIL line per check and exits non-zero on any failure.
+
+## Allocations
+
+`test/env/ap/allocation-test.sh` does the same on ports 18444 and 18901 with `IRI_ALLOCATION_ENFORCEMENT = deny` and `IRI_ALLOCATION_HOLD_IDLE_JOBS = true`, and checks 29 things:
+
+- `htcondor-iri allocation create` as root; as `alice` or `condor` it is refused and stores nothing.
+- Two finished `condor_submit` jobs are charged once by `reconcile-now`, and not again by a second pass; a running job is counted so far.
+- `/account` reports the allocation, usage and job counts from the tables.
+- An API submit to the exhausted project answers `403`; after `allocation adjust -credit 1`, a 600 s job is accepted and a 10 h one refused.
+- A pass holds bob's idle `condor_submit` jobs of the exhausted project, and the pass after the credit releases them.
+
+The server's passes are an hour apart; the test drives each pass it checks with `reconcile-now`.
 
 ## A second copy
 

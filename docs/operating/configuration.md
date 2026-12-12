@@ -159,13 +159,26 @@ IRI_TRUSTED_PROXIES = 127.0.0.1
 
 | Knob | Default | Meaning |
 |---|---|---|
-| `IRI_ACCOUNT_SOURCE` | `none` | Where projects and allocations come from: `none`, `htcondor` or `slurm` ([Accounts and projects](accounts.md)). |
-| `IRI_ACCOUNT_ATTRIBUTE` | `ProjectName` | The job attribute `attributes.account` is stored in and usage is summed by. |
+| `IRI_ACCOUNT_SOURCE` | `none` | Where projects and allocations come from: `none`, `htcondor` or `slurm` ([Accounts and projects](accounts.md)). *Restart.* |
+| `IRI_ACCOUNT_ATTRIBUTE` | `ProjectName` | The job attribute `attributes.account` is stored in and usage is summed by. *Restart.* |
 | `IRI_ACCOUNT_PROJECT_MAP` | | `htcondor`: the file listing each local account's projects, in `CLASSAD_USER_MAPFILE` format. |
-| `IRI_ACCOUNT_ALLOCATIONS` | | `htcondor`: `project:node-hours` entries. |
-| `IRI_ACCOUNT_DEFAULT_ALLOCATION` | `0` | `htcondor`: node-hours for a project not in `IRI_ACCOUNT_ALLOCATIONS`; `0` for no allocation. |
-| `IRI_ACCOUNT_CORES_PER_NODE` | `0` | `htcondor`: cores in a node, to turn core-hours into node-hours; `0` counts each job as one node. |
-| `IRI_ACCOUNT_HISTORY_LIMIT` | `100000` | `htcondor`: history records one usage computation reads. |
+| `IRI_ACCOUNT_ALLOCATIONS` | | `htcondor`: `project:node-hours` entries, imported once into `iri_allocations` ([Allocations](allocations.md#configuration-import)). *Restart.* |
+| `IRI_ACCOUNT_DEFAULT_ALLOCATION` | `0` | `htcondor`: node-hours given to a project that never had an allocation; `0` gives none. |
+| `IRI_ACCOUNT_CORES_PER_NODE` | `0` | `htcondor`: cores in a node, to turn core-hours into node-hours; `0` counts each job as one node. *Restart.* |
+| `IRI_ACCOUNT_HISTORY_LIMIT` | `100000` | `htcondor`: queue and history records one read of a caller's projects takes. |
+
+## Allocations
+
+Read with `IRI_ACCOUNT_SOURCE = htcondor` ([Allocations](allocations.md)).
+
+| Knob | Default | Meaning |
+|---|---|---|
+| `IRI_ALLOCATION_ENFORCEMENT` | `warn` | A job submitted through the API that asks for more than its project has left: `warn` (accepted, with a warning), `deny` (`403`) or `none`. *Restart.* |
+| `IRI_ALLOCATION_OVERDRAFT` | `0` | How far a project may go beyond its allocation: node-hours, or a percentage of the allocation (`10%`). *Restart.* |
+| `IRI_ALLOCATION_HOLD_IDLE_JOBS` | `false` | Hold the idle jobs of a project that has nothing left, however submitted; release them when it has node-hours again. *Restart.* |
+| `IRI_ALLOCATION_RECONCILE_INTERVAL` | `300` | Seconds between reconciler passes. *Restart.* |
+| `IRI_ALLOCATION_RECONCILE_PAGE_SIZE` | `500` | History records one read and one ledger write hold. *Restart.* |
+| `IRI_ALLOCATION_RECONCILE_MAX_PAGES` | `200` | Pages one pass reads at most. *Restart.* |
 
 ## Off-host issuer
 
@@ -221,6 +234,7 @@ Co-located, the schedd host's `condor_master` starts the server:
 | `COLLECTOR_HOST` | server's host | Where the schedd and htcondordb are located. |
 | `SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY` | schedd's host | Set to `1` ([htcondordb](htcondordb.md)). |
 | `HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER`, `HTCONDORDB_TABLE_IRI_EVENTS_OWNER` | schedd's host | `htcondor-iri@$(UID_DOMAIN)` ([htcondordb](htcondordb.md)). |
+| `HTCONDORDB_TABLE_IRI_ALLOCATIONS_OWNER`, `HTCONDORDB_TABLE_IRI_ALLOCATION_CHANGES_OWNER`, `HTCONDORDB_TABLE_IRI_USAGE_LEDGER_OWNER`, `HTCONDORDB_TABLE_IRI_USAGE_RUNNING_OWNER` | schedd's host | `htcondor-iri@$(UID_DOMAIN)` ([Allocations](allocations.md#tables)). |
 | `START_LOCAL_UNIVERSE` | CE | Admits the task jobs ([HTCondor-CE](ce.md#let-task-jobs-run-in-the-local-universe)), and off-host the route-check jobs ([Off-host](offhost.md#on-the-ce)). |
 | `CERTIFICATE_MAPFILE`, `SCITOKENS_SERVER_AUDIENCE` | AP, off-host | Trust the issuer ([Off-host](offhost.md#on-the-ap)). |
 | `SCITOKENS_SERVER_AUDIENCE`, `HTCONDORDB.SEC_DEFAULT_AUTHENTICATION_METHODS` | CE, off-host | Trust the issuer; the mapfile line goes in `/etc/condor-ce/mapfiles.d/` ([Off-host](offhost.md#on-the-ce)). |
