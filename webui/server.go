@@ -20,6 +20,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -188,6 +189,29 @@ func (s *Server) Mount(api http.Handler) http.Handler {
 		}
 		s.ServeHTTP(w, r)
 	})
+}
+
+// StaticFile reports whether r asks Mount's handler for a static file of
+// the export: a GET or HEAD outside the API, the session routes and
+// login, for a path whose last segment has an extension other than .html
+// (scripts, styles, fonts, images, page payloads, /swagger/*). One page
+// load fetches dozens, all from the embedded files, so the rate limits
+// apply only their global caps to them; a page itself (no extension, or
+// .html) counts for its client.
+func StaticFile(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	p := r.URL.Path
+	switch {
+	case p == "/openapi.json", p == "/api", strings.HasPrefix(p, "/api/"),
+		strings.HasPrefix(p, SessionPrefix), p == "/login", strings.HasPrefix(p, "/login/"), p == "/logout":
+		return false
+	case strings.HasPrefix(p, "/_next/static/"), strings.HasPrefix(p, "/swagger/"):
+		return true
+	}
+	ext := path.Ext(p[strings.LastIndexByte(p, '/')+1:])
+	return ext != "" && ext != ".html"
 }
 
 // ServeHTTP serves the web interface, with its security headers on every

@@ -61,13 +61,19 @@ func (l *limits) attach(conn *conditionalConn) {
 // wrap puts the request limits in front of h, everything the server
 // serves. The issuer's endpoints (off-host) and the web interface's login
 // routes take the login limit, and its session routes are counted for the
-// session's account.
+// session's account. With the web interface on, its static files pay
+// only the global caps.
 func (l *limits) wrap(h http.Handler, cfg *config.Config, iss *issuer.Issuer, log *slog.Logger) http.Handler {
 	login := append([]string(nil), webLoginPaths...)
 	if iss != nil {
 		login = append(login, iss.Paths()...)
 	}
+	var unmetered func(*http.Request) bool
+	if cfg.Web.Enable {
+		unmetered = webui.StaticFile
+	}
 	return iri.Throttle(h, l.in, iri.ThrottleOptions{
+		Unmetered:      unmetered,
 		PublicURL:      cfg.PublicURL,
 		TrustedProxies: cfg.TrustedProxies,
 		LoginPaths:     login,

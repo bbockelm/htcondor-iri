@@ -24,6 +24,10 @@ type ThrottleOptions struct {
 	// LoginPaths are the URL paths limited as login requests: browser
 	// login and the issuer's endpoints.
 	LoginPaths []string
+	// Unmetered reports the requests that only the in-flight cap and the
+	// global rate apply to: the web interface's static files, of which
+	// one page load fetches dozens. nil: none.
+	Unmetered func(*http.Request) bool
 	// SessionCookie and SessionPrefix name the web interface's session
 	// cookie and the paths that look it up. A request under the prefix
 	// with the cookie is charged to the account its session names (the
@@ -68,8 +72,13 @@ type throttle struct {
 }
 
 func (t *throttle) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	addr := clientAddr(r, t.h.deps.TrustedProxies)
-	req, ref := t.in.Begin(addr, t.login[r.URL.Path], t.credential(r))
+	var req *ratelimit.Request
+	var ref *ratelimit.Refusal
+	if t.o.Unmetered != nil && t.o.Unmetered(r) {
+		req, ref = t.in.BeginUnmetered()
+	} else {
+		req, ref = t.in.Begin(clientAddr(r, t.h.deps.TrustedProxies), t.login[r.URL.Path], t.credential(r))
+	}
 	if ref != nil {
 		t.h.refuse(w, r, ref)
 		return
