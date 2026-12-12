@@ -191,23 +191,34 @@ func (s *Server) Mount(api http.Handler) http.Handler {
 	})
 }
 
-// StaticFile reports whether r asks Mount's handler for a static file of
-// the export: a GET or HEAD outside the API, the session routes and
-// login, for a path whose last segment has an extension other than .html
-// (scripts, styles, fonts, images, page payloads, /swagger/*). One page
-// load fetches dozens, all from the embedded files, so the rate limits
-// apply only their global caps to them; a page itself (no extension, or
-// .html) counts for its client.
+// StaticFile reports whether r asks Mount's handler for something served
+// from embedded files alone: a GET or HEAD for
+//
+//   - a file of the export other than a page: a path outside the API,
+//     the session routes and login whose last segment has an extension
+//     other than .html (scripts, styles, fonts, images, /swagger/*,
+//     .txt page payloads);
+//   - a Next.js prefetch or payload request for a page (the _rsc query
+//     parameter, or an RSC or Next-Router-Prefetch header);
+//   - the web API's public info and documentation routes.
+//
+// One page view makes dozens of these, so the rate limits apply only
+// their global caps to them. The page itself (a path without an
+// extension, or .html) counts for its client.
 func StaticFile(r *http.Request) bool {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return false
 	}
 	p := r.URL.Path
 	switch {
+	case p == SessionPrefix+"info", p == SessionPrefix+"docs", strings.HasPrefix(p, SessionPrefix+"docs/"):
+		return true
 	case p == "/openapi.json", p == "/api", strings.HasPrefix(p, "/api/"),
 		strings.HasPrefix(p, SessionPrefix), p == "/login", strings.HasPrefix(p, "/login/"), p == "/logout":
 		return false
 	case strings.HasPrefix(p, "/_next/static/"), strings.HasPrefix(p, "/swagger/"):
+		return true
+	case r.URL.Query().Has("_rsc"), r.Header.Get("RSC") == "1", r.Header.Get("Next-Router-Prefetch") == "1":
 		return true
 	}
 	ext := path.Ext(p[strings.LastIndexByte(p, '/')+1:])
@@ -281,15 +292,24 @@ func (s *Server) user(next func(http.ResponseWriter, *http.Request, *session)) h
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not_logged_in"})
 			return
 		}
-		// The request is counted for the session's account, not for the
-		// address it came from (with the rate limits in front).
-		if ref := ratelimit.Admit(r.Context(), sess.p.LocalUser); ref != nil {
-			w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(ref.RetryAfter.Seconds())))))
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too_many_requests"})
+		if s.throttled(w, r, sess) {
 			return
 		}
 		next(w, r, sess)
 	}
+}
+
+// throttled counts the request for the session's account, not for the
+// address it came from (with the rate limits in front), and answers 429
+// when the account is over its limit.
+func (s *Server) throttled(w http.ResponseWriter, r *http.Request, sess *session) bool {
+	ref := ratelimit.Admit(r.Context(), sess.p.LocalUser)
+	if ref == nil {
+		return false
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(ref.RetryAfter.Seconds())))))
+	writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too_many_requests"})
+	return true
 }
 
 // admin wraps a handler for administrators: 401 without a login, 403 for
@@ -320,6 +340,9 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.sessions.get(r)
 	if !ok {
 		writeJSON(w, http.StatusOK, map[string]any{"logged_in": false})
+		return
+	}
+	if s.throttled(w, r, sess) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

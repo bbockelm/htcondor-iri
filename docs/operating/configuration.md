@@ -64,9 +64,9 @@ Every request the server answers, the web interface and the issuer's endpoints i
 
 | Knob | Default | Meaning |
 |---|---|---|
-| `IRI_RATE_LIMIT_GLOBAL_RATE`, `IRI_RATE_LIMIT_GLOBAL_BURST` | `500`, `1000` | Every request the server answers, all clients together. |
+| `IRI_RATE_LIMIT_GLOBAL_RATE`, `IRI_RATE_LIMIT_GLOBAL_BURST` | `1000`, `3000` | Every request the server answers, all clients together, the web interface's files included. |
 | `IRI_RATE_LIMIT_IN_FLIGHT` | `256` | Requests in progress at once; past it, a request answers `503`. `0`: no cap. |
-| `IRI_RATE_LIMIT_CLIENT_RATE`, `IRI_RATE_LIMIT_CLIENT_BURST` | `20`, `200` | Each client's requests. An API request whose token authenticates, and a web interface request of a logged-in session, is counted for its account; any other, for the client's address. |
+| `IRI_RATE_LIMIT_CLIENT_RATE`, `IRI_RATE_LIMIT_CLIENT_BURST` | `20`, `200` | Each client's requests. An API request whose token authenticates, and a web interface request of a logged-in session, is counted for its account; any other, for the client's address. The web interface's scripts, styles, page payloads and prefetches and its documentation are not counted: a page view costs its address one or two tokens. |
 | `IRI_RATE_LIMIT_WRITE_RATE`, `IRI_RATE_LIMIT_WRITE_BURST` | `5`, `50` | Each account's job submits, updates and cancels, filesystem operations (uploads among them) and task deletes, counted once the request is valid. |
 | `IRI_RATE_LIMIT_LOGIN_RATE`, `IRI_RATE_LIMIT_LOGIN_BURST` | `2`, `60` | Each address's requests to the web interface's login and the off-host issuer's discovery document and key set. |
 | `IRI_RATE_LIMIT_AUTH_FAILURE_RATE`, `IRI_RATE_LIMIT_AUTH_FAILURE_BURST` | `1`, `30` | Each address's requests answered `401` despite a token. Once spent, the address's requests with a token answer `429` until it refills. |

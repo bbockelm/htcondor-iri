@@ -67,13 +67,26 @@ func TestSessionsThrottledByAccount(t *testing.T) {
 	}
 }
 
-// assetPages is an export with one page and the files a load of it
-// fetches: forty script chunks, styles, a font, its payload and the API
-// reference's Swagger files.
-func assetPages() (fstest.MapFS, []string) {
-	fsys := fstest.MapFS{
+// pageView is an export and the requests one view of /docs makes in a
+// browser, as measured for /activity: script chunks, styles, a font, the
+// API reference's Swagger files, Next.js prefetches of the other pages
+// (RSC header and _rsc query), and the web API's info and session calls.
+type pageView struct {
+	fsys     fstest.MapFS
+	requests []viewRequest
+}
+
+type viewRequest struct {
+	path string
+	rsc  bool
+}
+
+func newPageView() pageView {
+	v := pageView{fsys: fstest.MapFS{
 		"index.html":                    {Data: []byte("<html>home</html>")},
 		"docs.html":                     {Data: []byte("<html>docs</html>")},
+		"activity.html":                 {Data: []byte("<html>activity</html>")},
+		"api-reference.html":            {Data: []byte("<html>api</html>")},
 		"docs.txt":                      {Data: []byte("rsc")},
 		"404.html":                      {Data: []byte("<html>not found</html>")},
 		"favicon.ico":                   {Data: []byte("ico")},
@@ -81,36 +94,48 @@ func assetPages() (fstest.MapFS, []string) {
 		"swagger/swagger-ui.css":        {Data: []byte("css")},
 		"_next/static/css/app.css":      {Data: []byte("css")},
 		"_next/static/media/font.woff2": {Data: []byte("font")},
+	}}
+	add := func(p string, rsc bool) { v.requests = append(v.requests, viewRequest{p, rsc}) }
+	add("/docs", false)
+	for _, p := range []string{"/docs.txt?_rsc=abc", "/favicon.ico", "/swagger/swagger-ui-bundle.js", "/swagger/swagger-ui.css",
+		"/_next/static/css/app.css", "/_next/static/media/font.woff2"} {
+		add(p, false)
 	}
-	assets := []string{"/docs.txt?_rsc=abc", "/favicon.ico", "/swagger/swagger-ui-bundle.js", "/swagger/swagger-ui.css",
-		"/_next/static/css/app.css", "/_next/static/media/font.woff2"}
-	for i := range 40 {
+	for i := range 24 {
 		name := fmt.Sprintf("_next/static/chunks/c%02d.js", i)
-		fsys[name] = &fstest.MapFile{Data: []byte("chunk")}
-		assets = append(assets, "/"+name)
+		v.fsys[name] = &fstest.MapFile{Data: []byte("chunk")}
+		add("/"+name, false)
 	}
-	return fsys, assets
+	pages := []string{"/", "/activity", "/api-reference", "/docs"}
+	for i := range 15 {
+		add(fmt.Sprintf("%s?_rsc=%d", pages[i%len(pages)], i), true)
+	}
+	add("/web/api/info", false)
+	add("/web/api/session", false)
+	add("/web/api/docs", false)
+	return v
 }
 
-// TestStaticFilesAreUnmetered: under the default limits, a page with its
-// whole asset set loads many times from one address without a 429; each
-// load costs its client one token, for the page itself.
-func TestStaticFilesAreUnmetered(t *testing.T) {
-	pages, assets := assetPages()
+// TestPageViewCostsAboutOneToken: under the default limits, a page view
+// with everything it fetches repeats many times from one address without
+// a 429; each view costs the address two tokens, for the page itself and
+// the anonymous session check.
+func TestPageViewCostsAboutOneToken(t *testing.T) {
+	view := newPageView()
 	rate := func(r config.Rate) ratelimit.Rate { return ratelimit.Rate{PerSecond: r.PerSecond, Burst: r.Burst} }
 	for _, tc := range []struct {
 		name   string
 		client ratelimit.Rate
-		loads  int
+		views  int
 	}{
-		// The defaults: twenty loads are 920 requests, far past the
-		// client burst of 200 had the assets counted.
-		{"defaults", rate(config.DefaultClient), 20},
-		// A burst of 3 and no refill: three loads, one token each.
-		{"one token a load", ratelimit.Rate{PerSecond: 0.001, Burst: 3}, 3},
+		// The defaults: thirty views are 1,500 requests, far past the
+		// client burst of 200 had everything counted.
+		{"defaults", rate(config.DefaultClient), 30},
+		// A burst of 4 and no refill: two views, two tokens each.
+		{"two tokens a view", ratelimit.Rate{PerSecond: 0.001, Burst: 4}, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e := newEnv(t, func(o *Options) { o.Pages = pages })
+			e := newEnv(t, func(o *Options) { o.Pages = view.fsys })
 			in := ratelimit.NewIncoming(ratelimit.IncomingConfig{
 				Global: rate(config.DefaultGlobal), InFlight: config.DefaultInFlight,
 				Client: tc.client, Login: rate(config.DefaultLogin), AuthFailure: rate(config.DefaultAuthFailure),
@@ -119,30 +144,39 @@ func TestStaticFilesAreUnmetered(t *testing.T) {
 				Unmetered: StaticFile, SessionCookie: SessionCookie, SessionPrefix: SessionPrefix,
 			})
 			b := e.browser()
-			requests := 0
-			for load := range tc.loads {
-				for _, p := range append([]string{"/docs"}, assets...) {
-					resp := b.do("GET", p, nil)
-					requests++
+			sent := 0
+			for n := range tc.views {
+				for _, q := range view.requests {
+					var hdr http.Header
+					if q.rsc {
+						hdr = http.Header{"Rsc": {"1"}, "Next-Router-Prefetch": {"1"}}
+					}
+					resp := b.do("GET", q.path, hdr)
+					sent++
 					if resp.StatusCode != http.StatusOK {
-						t.Fatalf("load %d, %s: %d", load+1, p, resp.StatusCode)
+						t.Fatalf("view %d, %s: %d", n+1, q.path, resp.StatusCode)
 					}
 				}
 			}
-			if want := tc.loads * (1 + len(assets)); requests != want || len(assets) < 46 {
-				t.Fatalf("made %d requests (%d assets), want %d", requests, len(assets), want)
+			if want := tc.views * len(view.requests); sent != want || len(view.requests) < 49 {
+				t.Fatalf("sent %d requests (%d a view), want %d", sent, len(view.requests), want)
 			}
 			if n := in.Stats().TotalRefused(); n != 0 {
 				t.Fatalf("%d requests refused", n)
 			}
-			if tc.client.Burst == 3 {
-				// The three page loads spent the burst; the next page
-				// is refused, its assets are not.
+			if tc.client.Burst == 4 {
+				// The two views spent the burst: the next page is refused,
+				// what it would fetch is not.
 				if c := b.do("GET", "/docs", nil).StatusCode; c != http.StatusTooManyRequests {
-					t.Fatalf("fourth page: %d, want 429", c)
+					t.Fatalf("third page: %d, want 429", c)
 				}
-				if c := b.do("GET", assets[6], nil).StatusCode; c != http.StatusOK {
-					t.Fatalf("asset after the page limit: %d", c)
+				for _, q := range view.requests[1:] {
+					if q.path == "/web/api/session" {
+						continue
+					}
+					if c := b.do("GET", q.path, http.Header{"Rsc": {"1"}}).StatusCode; c != http.StatusOK {
+						t.Fatalf("%s after the page limit: %d", q.path, c)
+					}
 				}
 			}
 		})
@@ -170,10 +204,23 @@ func TestStaticFile(t *testing.T) {
 		{"GET", "/login", false},
 		{"GET", "/login/callback", false},
 		{"POST", "/_next/static/chunks/app.js", false},
+		{"GET", "/activity?_rsc=1x2y", true},
+		{"GET", "/web/api/info", true},
+		{"GET", "/web/api/docs", true},
+		{"GET", "/web/api/docs/using/jobs", true},
+		{"GET", "/web/api/session", false},
+		{"GET", "/web/api/docsx", false},
 	} {
 		r := httptest.NewRequest(tc.method, tc.path, nil)
 		if got := StaticFile(r); got != tc.want {
 			t.Errorf("%s %s: %v, want %v", tc.method, tc.path, got, tc.want)
+		}
+	}
+	for _, h := range [][2]string{{"RSC", "1"}, {"Next-Router-Prefetch", "1"}} {
+		r := httptest.NewRequest("GET", "/activity", nil)
+		r.Header.Set(h[0], h[1])
+		if !StaticFile(r) {
+			t.Errorf("a page request with %s: %s is metered", h[0], h[1])
 		}
 	}
 }
