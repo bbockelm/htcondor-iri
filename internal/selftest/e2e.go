@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path"
 	"strings"
@@ -52,8 +53,39 @@ type e2eRun struct {
 
 const e2eGroup = "e2e"
 
+// ErrCleartextURL: the base URL is plain http to another host, so the
+// bearer token would cross the network in the clear.
+var ErrCleartextURL = errors.New("the server's URL is http:// to another host: the token would cross the network in the clear")
+
+// CheckBaseURL refuses a URL the token may not be sent to: anything but
+// https, or http to a loopback address.
+func CheckBaseURL(base string) error {
+	u, err := url.Parse(base)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("%q is not an absolute URL", base)
+	}
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		h := u.Hostname()
+		if h == "localhost" {
+			return nil
+		}
+		if ip, err := netip.ParseAddr(h); err == nil && ip.Unmap().IsLoopback() {
+			return nil
+		}
+		return ErrCleartextURL
+	}
+	return fmt.Errorf("%q is not an http or https URL", base)
+}
+
 // RunE2E runs the end-to-end check, recording results and a timeline in r.
 func RunE2E(ctx context.Context, r *Report, o E2E) {
+	if err := CheckBaseURL(o.BaseURL); err != nil {
+		r.Fail(e2eGroup, "url", "pass -url with the server's https URL, or run on the server's host so IRI_LISTEN is reached over loopback", "%s: %v", o.BaseURL, err)
+		return
+	}
 	if o.Client == nil {
 		o.Client = &http.Client{Timeout: 60 * time.Second}
 	}

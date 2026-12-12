@@ -25,20 +25,42 @@ import (
 )
 
 // registerTestTokenCommand registers the test-token key installation on
-// the daemon's cedar command server. chain is the server's authenticator
-// chain (nil when no provider is configured). The command answers only
-// while IRI_TEST_TOKENS is true, and srv must have an Authorizer.
-func registerTestTokenCommand(srv *cedarserver.Server, cfg *config.Config, chain *auth.Chain, log *slog.Logger) error {
-	var inst testtoken.Installer
-	if chain != nil {
-		inst = chain
-	}
+// the daemon's cedar command server. current returns the server's
+// configuration and authenticator chain as they are now (the chain nil
+// when no provider is configured); it is called for every request, so a
+// reconfiguration applies at once. The command answers only while
+// IRI_TEST_TOKENS is true, and srv must have an Authorizer.
+func registerTestTokenCommand(srv *cedarserver.Server, current func() (*config.Config, *auth.Chain), log *slog.Logger) error {
 	return testtoken.Register(srv, testtoken.Options{
-		Installer: inst,
-		Enabled:   func() bool { return cfg.TestTokens },
-		Logger:    log,
-		Audit:     auditTestKeyInstall(log),
+		Installer: func() testtoken.Installer {
+			if _, chain := current(); chain != nil {
+				return chain
+			}
+			return nil
+		},
+		Enabled: func() bool {
+			cfg, _ := current()
+			return cfg != nil && cfg.TestTokens
+		},
+		LocalOnly: func() bool {
+			cfg, _ := current()
+			return cfg == nil || cfg.TestTokensLocalOnly
+		},
+		Logger: log,
+		Audit:  auditTestKeyInstall(log),
 	})
+}
+
+// applyTestTokenSetting removes every temporary key from chain when
+// IRI_TEST_TOKENS is false in cfg. The daemon calls it after a
+// reconfiguration that keeps its chain.
+func applyTestTokenSetting(cfg *config.Config, chain *auth.Chain, log *slog.Logger) {
+	if cfg.TestTokens || chain == nil {
+		return
+	}
+	if n := chain.DropTemporaryKeys("IRI_TEST_TOKENS is false"); n > 0 {
+		log.Warn("test tokens disabled: temporary verification keys removed", "count", n)
+	}
 }
 
 // auditTestKeyInstall records each test-token request, installed or
@@ -115,13 +137,39 @@ func serverAddress(cfg *config.Config, given string) (string, error) {
 	return "", fmt.Errorf("IRI_ADDRESS_FILE %s is empty", path)
 }
 
+// testTokenSecurity is the client security configuration for the
+// test-token command: authentication, encryption and integrity required.
+func testTokenSecurity(cfg *config.Config) (*security.SecurityConfig, error) {
+	hc, ok := cfg.Params().(*htcconfig.Config)
+	if !ok {
+		return nil, errors.New("the configuration was not read from HTCondor configuration files")
+	}
+	sec, err := htcondor.GetSecurityConfig(hc, testtoken.Command, "CLIENT")
+	if err != nil {
+		return nil, err
+	}
+	sec.Authentication = security.SecurityRequired
+	sec.Encryption = security.SecurityRequired
+	sec.Integrity = security.SecurityRequired
+	return sec, nil
+}
+
+// removeTestKey asks the running server to remove a test key.
+func removeTestKey(ctx context.Context, cfg *config.Config, address, provider, kid string) (testtoken.Reply, error) {
+	addr, err := serverAddress(cfg, address)
+	if err != nil {
+		return testtoken.Reply{}, err
+	}
+	sec, err := testTokenSecurity(cfg)
+	if err != nil {
+		return testtoken.Reply{}, err
+	}
+	return testtoken.Call(ctx, addr, sec, testtoken.RemoveRequest(provider, kid))
+}
+
 // mintTestToken installs a temporary key in the running server and signs
 // a token with it.
 func mintTestToken(ctx context.Context, cfg *config.Config, req tokenRequest) (string, testtoken.Reply, error) {
-	hc, ok := cfg.Params().(*htcconfig.Config)
-	if !ok {
-		return "", testtoken.Reply{}, errors.New("the configuration was not read from HTCondor configuration files")
-	}
 	if req.provider == "" {
 		if len(cfg.AuthProviders) == 0 {
 			return "", testtoken.Reply{}, errors.New("no authentication provider is configured (IRI_AUTH_PROVIDERS)")
@@ -146,13 +194,10 @@ func mintTestToken(ctx context.Context, cfg *config.Config, req tokenRequest) (s
 	if err != nil {
 		return "", testtoken.Reply{}, err
 	}
-	sec, err := htcondor.GetSecurityConfig(hc, testtoken.Command, "CLIENT")
+	sec, err := testTokenSecurity(cfg)
 	if err != nil {
 		return "", testtoken.Reply{}, err
 	}
-	sec.Authentication = security.SecurityRequired
-	sec.Encryption = security.SecurityRequired
-	sec.Integrity = security.SecurityRequired
 
 	info, err := testtoken.Call(ctx, addr, sec, testtoken.QueryRequest(prov.Name))
 	if err != nil {
@@ -188,12 +233,15 @@ func mintTestToken(ctx context.Context, cfg *config.Config, req tokenRequest) (s
 }
 
 const testTokenUsage = `usage: htcondor-iri test-token -provider NAME -sub SUBJECT [-claim NAME=VALUE ...] [-lifetime 10m] [-address SINFUL] [-config FILE]
+       htcondor-iri test-token -provider NAME -remove KID [-address SINFUL] [-config FILE]
 
 Mints a token that the running server accepts as if the provider had
 issued it. A new key pair is made; the server is asked, over its cedar
 command port with ADMINISTRATOR authorization, to trust the public key for
 the provider's issuer until the token expires (at most 1h). The server
-keeps it in memory only. The token is printed on standard output.
+keeps it in memory only, and accepts only tokens for SUBJECT that map to
+an unprivileged account. The token is printed on standard output, the
+key's id on standard error; -remove KID removes the key before it expires.
 
 The server must have IRI_TEST_TOKENS = true. For an amsc_keycard provider,
 pass -claim amsc_project_context=<project>.
@@ -208,10 +256,32 @@ func runTestToken(args []string, stdout, stderr io.Writer) int {
 	sub := fs.String("sub", "", "the token's subject")
 	lifetime := fs.Duration("lifetime", testtoken.DefaultLifetime, "the token's and the key's lifetime (at most 1h)")
 	address := fs.String("address", "", "the server's command address (default: from IRI_ADDRESS_FILE)")
+	remove := fs.String("remove", "", "remove the test key with this id instead of minting a token")
 	claims := claimFlags{}
 	fs.Var(claims, "claim", "an extra claim, NAME=VALUE (repeatable)")
 	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+	quietLibraries()
+	if *remove != "" {
+		if *provider == "" || *sub != "" || len(claims) > 0 {
+			fs.Usage()
+			return 2
+		}
+		cfg, err := loadConfig(*file)
+		if err != nil {
+			fmt.Fprintf(stderr, "htcondor-iri test-token: %v\n", err)
+			return 1
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		rep, err := removeTestKey(ctx, cfg, *address, *provider, *remove)
+		if err != nil {
+			fmt.Fprintf(stderr, "htcondor-iri test-token: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stderr, "key %s removed from provider %s\n", rep.KeyID, rep.Provider)
+		return 0
 	}
 	if *provider == "" || *sub == "" {
 		fs.Usage()
@@ -221,7 +291,6 @@ func runTestToken(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "htcondor-iri test-token: -lifetime must be between 1s and %s\n", testtoken.MaxLifetime)
 		return 2
 	}
-	quietLibraries()
 	cfg, err := loadConfig(*file)
 	if err != nil {
 		fmt.Fprintf(stderr, "htcondor-iri test-token: %v\n", err)

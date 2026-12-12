@@ -19,6 +19,7 @@ import (
 
 	htcconfig "github.com/htcondor/golang-htcondor/config"
 
+	"github.com/bbockelm/htcondor-iri/auth/testtoken"
 	"github.com/bbockelm/htcondor-iri/backend/cecompute"
 	"github.com/bbockelm/htcondor-iri/backend/tasks"
 	"github.com/bbockelm/htcondor-iri/condor"
@@ -174,15 +175,20 @@ func runSelfTestE2E(ctx context.Context, cfg *config.Config, report *selftest.Re
 		report.Fail("e2e", "resources", "configure IRI_COMPUTE_RESOURCES and IRI_FILESYSTEMS", "%v", err)
 		return
 	}
-	token, err := e2eToken(ctx, cfg, report, f)
-	if err != nil {
-		report.Fail("e2e", "token", "pass -token FILE, or set IRI_TEST_TOKENS = true on the server and pass -user NAME", "%v", err)
-		return
-	}
 	baseURL := f.base
 	if baseURL == "" {
 		baseURL = localURL(cfg)
 	}
+	if err := selftest.CheckBaseURL(baseURL); err != nil {
+		report.Fail("e2e", "url", "pass -url with the server's https URL, or run on the server's host so IRI_LISTEN is reached over loopback", "%s: %v", baseURL, err)
+		return
+	}
+	token, remove, err := e2eToken(ctx, cfg, report, f)
+	if err != nil {
+		report.Fail("e2e", "token", "pass -token FILE, or set IRI_TEST_TOKENS = true on the server and pass -user NAME", "%v", err)
+		return
+	}
+	defer remove()
 	selftest.RunE2E(ctx, report, selftest.E2E{
 		BaseURL:    baseURL,
 		Token:      token,
@@ -194,33 +200,50 @@ func runSelfTestE2E(ctx context.Context, cfg *config.Config, report *selftest.Re
 	})
 }
 
-func e2eToken(ctx context.Context, cfg *config.Config, report *selftest.Report, f e2eFlags) (string, error) {
+// e2eToken returns the token for -e2e and a function that, for a minted
+// test token, removes its key from the server.
+func e2eToken(ctx context.Context, cfg *config.Config, report *selftest.Report, f e2eFlags) (string, func(), error) {
+	none := func() {}
 	if f.tokenFile != "" {
 		b, err := os.ReadFile(f.tokenFile)
 		if err != nil {
-			return "", err
+			return "", none, err
 		}
 		tok := strings.TrimSpace(string(b))
 		if tok == "" {
-			return "", fmt.Errorf("%s is empty", f.tokenFile)
+			return "", none, fmt.Errorf("%s is empty", f.tokenFile)
 		}
-		return tok, nil
+		return tok, none, nil
 	}
 	sub := f.sub
 	if sub == "" {
 		sub = f.user
 	}
 	if sub == "" {
-		return "", errors.New("no token: pass -token FILE, -user NAME, or -provider NAME -sub SUBJECT")
+		return "", none, errors.New("no token: pass -token FILE, -user NAME, or -provider NAME -sub SUBJECT")
 	}
 	tctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	tok, rep, err := mintTestToken(tctx, cfg, tokenRequest{address: f.address, provider: f.provider, subject: sub, claims: f.claims, lifetime: 30 * time.Minute})
+	life := f.deadline + 5*time.Minute
+	if life > testtoken.MaxLifetime {
+		life = testtoken.MaxLifetime
+	}
+	tok, rep, err := mintTestToken(tctx, cfg, tokenRequest{address: f.address, provider: f.provider, subject: sub, claims: f.claims, lifetime: life})
 	if err != nil {
-		return "", fmt.Errorf("minting a test token: %w", err)
+		return "", none, fmt.Errorf("minting a test token: %w", err)
 	}
 	report.Pass("e2e", "test-token", "test key %s installed for provider %s until %s", rep.KeyID, rep.Provider, rep.Expires.Format(time.RFC3339))
-	return tok, nil
+	remove := func() {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		if _, err := removeTestKey(rctx, cfg, f.address, rep.Provider, rep.KeyID); err != nil {
+			report.Warn("e2e", "test-token", "it expires at "+rep.Expires.Format(time.RFC3339)+"; `htcondor-iri test-token -provider "+rep.Provider+" -remove "+rep.KeyID+"` removes it now",
+				"test key %s was not removed: %v", rep.KeyID, err)
+			return
+		}
+		report.Pass("e2e", "test-token", "test key %s removed", rep.KeyID)
+	}
+	return tok, remove, nil
 }
 
 // localURL is the server's URL: IRI_PUBLIC_URL, else IRI_LISTEN on this

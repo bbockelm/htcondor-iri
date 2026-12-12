@@ -186,3 +186,31 @@ func TestPickResources(t *testing.T) {
 		t.Errorf("no resources: %v", err)
 	}
 }
+
+func TestCheckBaseURL(t *testing.T) {
+	for u, ok := range map[string]bool{
+		"https://iri.example.org": true,
+		"http://127.0.0.1:8443":   true,
+		"http://localhost:8443":   true,
+		"http://[::1]:8443":       true,
+		"http://iri.example.org":  false,
+		"http://10.0.0.1:8443":    false,
+		"ftp://iri.example.org":   false,
+		"/api/v2":                 false,
+	} {
+		if err := CheckBaseURL(u); (err == nil) != ok {
+			t.Errorf("%s: %v", u, err)
+		}
+	}
+	// RunE2E refuses before sending anything.
+	f := &fakeAPI{jobEnd: "completed"}
+	f.token = "good"
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	r := &Report{}
+	RunE2E(context.Background(), r, E2E{BaseURL: "http://iri.example.org", Token: "good", Client: srv.Client()})
+	want(t, r, "e2e", "url", Fail, "in the clear")
+	if len(r.Results) != 1 || len(f.ops) != 0 {
+		t.Errorf("ran past the URL check:\n%s", text(r))
+	}
+}

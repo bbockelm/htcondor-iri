@@ -240,8 +240,8 @@ func (s *KeySource) candidates(kid, alg string) []jose.JSONWebKey {
 }
 
 // Keys returns the keys that may verify a token with this kid and alg.
-// A kid naming a temporary key (AddTemporaryKey) gets that key alone,
-// without asking the issuer. Otherwise it fetches the key set when the
+// A kid naming a temporary key (AddTemporaryKey) that the issuer's cached
+// key set does not hold gets that key alone, without asking the issuer. Otherwise it fetches the key set when the
 // cache is empty or stale, and once more (rate-limited) when no cached key
 // matches, so a key rotated in at the issuer is picked up without waiting
 // for the TTL.
@@ -250,13 +250,14 @@ func (s *KeySource) Keys(ctx context.Context, kid, alg string) ([]jose.JSONWebKe
 	return keys, err
 }
 
-// keysFor is Keys, also reporting whether the key is a temporary one.
-func (s *KeySource) keysFor(ctx context.Context, kid, alg string) ([]jose.JSONWebKey, bool, error) {
+// keysFor is Keys, also returning the temporary key when the token's kid
+// names one.
+func (s *KeySource) keysFor(ctx context.Context, kid, alg string) ([]jose.JSONWebKey, *TemporaryKey, error) {
 	if k, ok := s.temporaryCandidate(kid, alg); ok {
-		return []jose.JSONWebKey{k}, true, nil
+		return []jose.JSONWebKey{k.Key}, &k, nil
 	}
 	keys, err := s.issuerKeys(ctx, kid, alg)
-	return keys, false, err
+	return keys, nil, err
 }
 
 // issuerKeys returns the issuer's published keys for kid and alg.

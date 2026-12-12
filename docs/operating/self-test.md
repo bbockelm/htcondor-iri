@@ -77,25 +77,34 @@ end-to-end timeline:
   14:25:56.633  +    8.9s  deleted 3 task(s)
 ```
 
-The server is reached at `-url`, or at `IRI_PUBLIC_URL`, or at `IRI_LISTEN` on this host. Its certificate is checked against this host's trust store, `IRI_TLS_CERTIFICATE_FILE` and `-ca FILE`, for the host in `IRI_PUBLIC_URL`. `-timeout` (default `10m`) bounds the job; a job that does not finish in time is canceled.
+The server is reached at `-url`, or at `IRI_PUBLIC_URL`, or at `IRI_LISTEN` on this host. Its certificate is checked against this host's trust store, `IRI_TLS_CERTIFICATE_FILE` and `-ca FILE`, for the host in `IRI_PUBLIC_URL`. `-timeout` (default `10m`) bounds the job; a job that does not finish in time is canceled. The token is sent only over `https`, or `http` to a loopback address.
 
 ## Test tokens
 
-`htcondor-iri test-token` mints a token the running server accepts as if a configured provider had issued it, for a subject the operator names. It makes a new key pair and asks the server, over its HTCondor command port, to trust the public key for that provider's issuer until the token expires. The key is held in memory only, its installation and removal are logged, and a request authenticated with it is logged with `test_key=<kid>`.
+`htcondor-iri test-token` mints a token the running server accepts as if a configured provider had issued it, for a subject the operator names. It makes a new key pair and asks the server, over its HTCondor command port, to trust the public key for that provider's issuer until the token expires. The server holds the key in memory only and logs its installation and removal. A request authenticated with it is logged with `test_key=<kid>`.
 
 ```sh
 sudo htcondor-iri test-token -provider cilogon -sub http://cilogon.org/serverA/users/1234 > token.jwt
 sudo htcondor-iri test-token -provider amsc -sub alice -claim amsc_project_context=proj-a -lifetime 30m > token.jwt
+sudo htcondor-iri test-token -provider cilogon -remove iri-test-0123abcd
 ```
 
 | Flag | Meaning |
 |---|---|
 | `-provider` | The provider, an `IRI_AUTH_PROVIDERS` entry. |
-| `-sub` | The token's subject, mapped to a local user as the provider maps any token. |
+| `-sub` | The token's subject, mapped to a local user as the provider maps any token. The key verifies tokens with this subject only. |
 | `-claim NAME=VALUE` | An extra claim, repeatable; `true`, `false` and integers keep their JSON types. `iss`, `aud`, `exp`, `iat`, `nbf`, `jti` and `sub` are set by the tool. |
 | `-lifetime` | The token's and the key's lifetime; default `10m`, at most `1h`. |
+| `-remove KID` | Remove the key `KID` (printed on standard error when it was installed) before it expires. |
 | `-address` | The server's command address. Default: the first line of `IRI_ADDRESS_FILE`. |
 
-The server answers only while `IRI_TEST_TOKENS = true`, and only to a peer with HTCondor `ADMINISTRATOR` authorization over an authenticated, integrity-protected session. It is off by default: a token minted this way acts as any user the provider maps, which `ADMINISTRATOR` does not otherwise grant. Set it on test deployments, or for the duration of a test, and `condor_reconfig`.
+Limits:
 
-`self-test -e2e -user NAME` uses a test token with subject `NAME` for the first provider; `-provider`, `-sub` and `-claim` choose others.
+- The server answers only while `IRI_TEST_TOKENS = true`, and only to a peer with HTCondor `ADMINISTRATOR` authorization over an authenticated, integrity-protected session.
+- The peer must be on the server's host: authenticated with `FS`, or connected from a loopback address. `IRI_TEST_TOKENS_LOCAL_ONLY = false` lifts this, so any peer with `ADMINISTRATOR` may install keys.
+- A token signed by a test key is refused when it maps to `root`, `condor`, `IRI_SERVICE_USER` or an account in `QUEUE_SUPER_USERS`.
+- A test key's id starts with `iri-test-`. A key id the provider's issuer publishes is never installed, and a key the issuer starts publishing under the same id takes precedence.
+
+`IRI_TEST_TOKENS` is off by default: a token minted this way acts as any unprivileged user the provider maps, which `ADMINISTRATOR` does not otherwise grant. Set it on test deployments, or for the duration of a test, and restart the server; `self-test` warns while it is on. Restarting with it off removes every test key.
+
+`self-test -e2e -user NAME` uses a test token with subject `NAME` for the first provider, and removes its key when it finishes; `-provider`, `-sub` and `-claim` choose others.

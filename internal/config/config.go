@@ -232,6 +232,10 @@ type Config struct {
 	// ADMINISTRATOR authorization install temporary verification keys
 	// for `htcondor-iri test-token`.
 	TestTokens bool
+	// TestTokensLocalOnly (IRI_TEST_TOKENS_LOCAL_ONLY, default true)
+	// requires that peer to be on this host: FS authentication or a
+	// loopback address.
+	TestTokensLocalOnly bool
 
 	// Warnings are problems that do not stop the server.
 	Warnings []string
@@ -455,6 +459,7 @@ func FromParams(p Params) (*Config, error) {
 	c.ServiceUser = r.str("IRI_SERVICE_USER", "htcondor-iri")
 	c.DropPrivileges = r.boolean("IRI_DROP_PRIVILEGES", true)
 	c.TestTokens = r.boolean("IRI_TEST_TOKENS", false)
+	c.TestTokensLocalOnly = r.boolean("IRI_TEST_TOKENS_LOCAL_ONLY", true)
 	c.StatusStore = strings.ToLower(r.str("IRI_STATUS_STORE", StatusStoreHTCondorDB))
 	if c.StatusStore != StatusStoreHTCondorDB && c.StatusStore != StatusStoreMemory {
 		r.errf("IRI_STATUS_STORE", "must be htcondordb or memory, not %q", c.StatusStore)

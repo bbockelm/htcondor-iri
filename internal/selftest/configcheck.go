@@ -51,6 +51,14 @@ func checkConfig(r *Report, e *Env) {
 			r.Pass(g, "project-map", "IRI_ACCOUNT_PROJECT_MAP %s parses", cfg.AccountProjectMap)
 		}
 	}
+	if cfg.TestTokens {
+		where := "a peer on this host"
+		if !cfg.TestTokensLocalOnly {
+			where = "any peer (IRI_TEST_TOKENS_LOCAL_ONLY = false)"
+		}
+		r.Warn(g, "test-tokens", "set IRI_TEST_TOKENS = false outside testing, and restart the server",
+			"IRI_TEST_TOKENS is true: %s with ADMINISTRATOR authorization can mint tokens that act as any unprivileged mapped user", where)
+	}
 	checkKnobNames(r, e)
 }
 

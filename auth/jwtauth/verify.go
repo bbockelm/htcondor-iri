@@ -241,7 +241,10 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (Claims, error) {
 		ID:       jti,
 		Raw:      all,
 	}
-	if temporary {
+	if temporary != nil {
+		if std.Subject != temporary.Subject {
+			return Claims{}, fmt.Errorf("%w: %q", ErrTemporaryKeySubject, std.Subject)
+		}
 		c.TemporaryKey = h.Kid
 	}
 	return c, nil

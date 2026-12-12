@@ -219,6 +219,16 @@ func TestUnknownAndDeprecatedKnobs(t *testing.T) {
 	checkConfig(r, &e)
 	want(t, r, "config", "unknown-knob", Warn, "IRI_SITE_EXTRA")
 
+	// IRI_TEST_TOKENS on draws a warning naming who may mint.
+	r = &Report{}
+	e = Env{Config: load(t, knobs("IRI_TEST_TOKENS", "true"))}
+	checkConfig(r, &e)
+	want(t, r, "config", "test-tokens", Warn, "a peer on this host")
+	r = &Report{}
+	e = Env{Config: load(t, knobs("IRI_TEST_TOKENS", "true", "IRI_TEST_TOKENS_LOCAL_ONLY", "false"))}
+	checkConfig(r, &e)
+	want(t, r, "config", "test-tokens", Warn, "any peer")
+
 	// A clean configuration passes.
 	p = knobs("IRI_LISTEN", ":8443", "IRI_DEBUG", "D_ALWAYS")
 	r = &Report{}

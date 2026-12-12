@@ -25,6 +25,8 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
+
+	"github.com/bbockelm/htcondor-iri/auth/jwtauth"
 )
 
 // Command is the cedar command number of the key installation.
@@ -53,8 +55,9 @@ const (
 var Algorithms = []string{"ES256", "RS256"}
 
 // KeyIDPrefix starts every test key's kid, so the server's log and access
-// lines show at a glance that a request used a test token.
-const KeyIDPrefix = "iri-test-"
+// lines show at a glance that a request used a test token. The key source
+// refuses a temporary key without it.
+const KeyIDPrefix = jwtauth.TemporaryKeyIDPrefix
 
 // GenerateKey returns a new private signing key for alg (ES256 or RS256)
 // with a random kid.

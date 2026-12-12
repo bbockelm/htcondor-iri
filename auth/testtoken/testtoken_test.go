@@ -108,7 +108,8 @@ func startServer(t *testing.T, inst testtoken.Installer) *server {
 		UIDDomain:      "pool",
 		SessionCache:   security.NewSessionCache(),
 	})
-	if err := testtoken.Register(srv, testtoken.Options{Installer: inst}); !errors.Is(err, testtoken.ErrNoAuthorizer) {
+	current := func() testtoken.Installer { return inst }
+	if err := testtoken.Register(srv, testtoken.Options{Installer: current}); !errors.Is(err, testtoken.ErrNoAuthorizer) {
 		t.Fatalf("Register without an Authorizer: %v, want ErrNoAuthorizer", err)
 	}
 	srv.Authorizer = func(perm, _, user string) bool {
@@ -118,7 +119,7 @@ func startServer(t *testing.T, inst testtoken.Installer) *server {
 		return perm != "ADMINISTRATOR" || s.admin.Load()
 	}
 	err := testtoken.Register(srv, testtoken.Options{
-		Installer: inst,
+		Installer: current,
 		Enabled:   s.enabled.Load,
 		Audit: func(e testtoken.Event) {
 			s.mu.Lock()
@@ -213,6 +214,7 @@ func TestInstallOverCedarEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	tok0 := tok
 	p, err := c.Authenticate(ctx, tok)
 	if err != nil {
 		t.Fatalf("the server's chain refused the test token: %v", err)
@@ -260,20 +262,45 @@ func TestInstallOverCedarEndToEnd(t *testing.T) {
 		t.Fatalf("amsc test token: %+v %v", p, err)
 	}
 
-	ev := s.audited()
-	var installs, refusals int
-	for _, e := range ev {
-		if e.Err == "" {
-			installs++
-			if e.Action != testtoken.ActionInstall || e.User == "" || e.Peer == "" || e.KeyID == "" {
-				t.Errorf("install event %+v", e)
-			}
-		} else {
-			refusals++
+	// The key is bound to its subject: the same key signing for another
+	// subject is refused.
+	other, err := testtoken.Mint(*priv2, testtoken.Claims{Issuer: rep.Issuer, Subject: "carol-sub", Audience: rep.Audiences, Expires: rep.Expires,
+		Extra: map[string]any{"amsc_project_context": "proj-a"}}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Authenticate(ctx, other); err == nil || !strings.Contains(err.Error(), "subject") {
+		t.Errorf("another subject with the test key: %v, want a refusal", err)
+	}
+
+	// Removal: the cilogon key's token is refused afterwards; removing it
+	// again, or a kid without the prefix, is refused.
+	if rep, err := testtoken.Call(ctx, s.addr, clientConfig(), testtoken.RemoveRequest("cilogon", priv.KeyID)); err != nil || rep.KeyID != priv.KeyID {
+		t.Fatalf("remove: %+v %v", rep, err)
+	}
+	if _, err := c.Authenticate(ctx, tok0); err == nil {
+		t.Error("the removed key's token still authenticates")
+	}
+	for _, kid := range []string{priv.KeyID, "issuer-key"} {
+		if _, err := testtoken.Call(ctx, s.addr, clientConfig(), testtoken.RemoveRequest("cilogon", kid)); !errors.As(err, &refused) {
+			t.Errorf("remove %s: %v, want a refusal", kid, err)
 		}
 	}
-	if installs != 2 || refusals != 4 {
-		t.Errorf("audit: %d installs and %d refusals, want 2 and 4: %+v", installs, refusals, ev)
+
+	ev := s.audited()
+	counts := map[string]int{}
+	for _, e := range ev {
+		if e.Err == "" {
+			counts[e.Action]++
+			if e.User == "" || e.Peer == "" || e.KeyID == "" {
+				t.Errorf("event %+v", e)
+			}
+		} else {
+			counts["refused"]++
+		}
+	}
+	if counts[testtoken.ActionInstall] != 2 || counts[testtoken.ActionRemove] != 1 || counts["refused"] != 6 {
+		t.Errorf("audit: %v, want 2 installs, 1 removal and 6 refusals: %+v", counts, ev)
 	}
 }
 

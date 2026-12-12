@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,10 +41,17 @@ func (s *syncBuffer) String() string {
 	return s.b.String()
 }
 
-// startCommandServer serves the test-token command for cfg and chain on a
-// loopback port, granting every authenticated (FS) peer every
+// state is what the daemon would hold: its current configuration and
+// chain, swapped on reconfiguration.
+type state struct {
+	cfg   *config.Config
+	chain *auth.Chain
+}
+
+// startCommandServer serves the test-token command for the state in cur
+// on a loopback port, granting every authenticated (FS) peer every
 // permission, and returns its address.
-func startCommandServer(t *testing.T, cfg *config.Config, chain *auth.Chain, log *slog.Logger) string {
+func startCommandServer(t *testing.T, cur *atomic.Pointer[state], log *slog.Logger) string {
 	t.Helper()
 	srv := cedarserver.New(&security.SecurityConfig{
 		AuthMethods:    []security.AuthMethod{security.AuthFS},
@@ -55,7 +63,11 @@ func startCommandServer(t *testing.T, cfg *config.Config, chain *auth.Chain, log
 		SessionCache:   security.NewSessionCache(),
 	})
 	srv.Authorizer = func(_, _, user string) bool { return user != cedarserver.UnauthenticatedFQU }
-	if err := registerTestTokenCommand(srv, cfg, chain, log); err != nil {
+	current := func() (*config.Config, *auth.Chain) {
+		s := cur.Load()
+		return s.cfg, s.chain
+	}
+	if err := registerTestTokenCommand(srv, current, log); err != nil {
 		t.Fatal(err)
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -110,22 +122,30 @@ func TestTestTokenCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	logs := &syncBuffer{}
-	addr := startCommandServer(t, cfg, chain, slog.New(slog.NewTextHandler(logs, nil)))
-
-	var stdout, stderr bytes.Buffer
-	code := runTestToken([]string{"-config", file, "-provider", "cilogon", "-sub", "alice-sub", "-claim", "groups=x", "-lifetime", "5m", "-address", addr}, &stdout, &stderr)
-	if code != 0 {
-		t.Fatalf("test-token exit %d: %s", code, stderr.String())
-	}
-	tok := strings.TrimSpace(stdout.String())
+	log := slog.New(slog.NewTextHandler(logs, nil))
+	var cur atomic.Pointer[state]
+	cur.Store(&state{cfg, chain})
+	addr := startCommandServer(t, &cur, log)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	p, err := chain.Authenticate(ctx, tok)
-	if err != nil || p.LocalUser != "alice" || !strings.HasPrefix(p.TestKey, "iri-test-") {
-		t.Fatalf("the minted token authenticates as %+v, %v", p, err)
+
+	// mint runs test-token for sub and returns the token and its kid.
+	mint := func(sub string) (string, string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		code := runTestToken([]string{"-config", file, "-provider", "cilogon", "-sub", sub, "-claim", "groups=x", "-lifetime", "5m", "-address", addr}, &stdout, &stderr)
+		if code != 0 {
+			t.Fatalf("test-token exit %d: %s", code, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "installed for provider cilogon") {
+			t.Errorf("stderr: %s", stderr.String())
+		}
+		return strings.TrimSpace(stdout.String()), strings.Fields(stderr.String())[1]
 	}
-	if !strings.Contains(stderr.String(), "installed for provider cilogon") {
-		t.Errorf("stderr: %s", stderr.String())
+	tok, kid := mint("alice-sub")
+	p, err := chain.Authenticate(ctx, tok)
+	if err != nil || p.LocalUser != "alice" || p.TestKey != kid || !strings.HasPrefix(kid, "iri-test-") {
+		t.Fatalf("the minted token authenticates as %+v, %v (kid %s)", p, err, kid)
 	}
 	claims := jwtClaims(t, tok)
 	if claims["groups"] != "x" || claims["sub"] != "alice-sub" || claims["aud"] != "https://iri.example.org" {
@@ -134,29 +154,52 @@ func TestTestTokenCommand(t *testing.T) {
 	if _, ok := claims["exp"].(float64); !ok {
 		t.Errorf("no exp: %v", claims)
 	}
-	// Installations and refusals are audited; queries are not.
+	// Installations, removals and refusals are audited; queries are not.
 	if n := strings.Count(logs.String(), "audit: test-token key installation"); n != 1 {
 		t.Errorf("want 1 audit record, got %d:\n%s", n, logs.String())
 	}
 
-	// The same server with IRI_TEST_TOKENS false refuses, naming the knob.
-	off := *cfg
-	off.TestTokens = false
-	addrOff := startCommandServer(t, &off, chain, slog.New(slog.NewTextHandler(logs, nil)))
-	stdout.Reset()
-	stderr.Reset()
-	if code := runTestToken([]string{"-config", file, "-provider", "cilogon", "-sub", "alice-sub", "-address", addrOff}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "IRI_TEST_TOKENS") || stdout.Len() != 0 {
-		t.Errorf("disabled: exit %d, stdout %q, stderr %s", code, stdout.String(), stderr.String())
+	// -remove: the token is refused from then on.
+	var stdout, stderr bytes.Buffer
+	if code := runTestToken([]string{"-config", file, "-provider", "cilogon", "-remove", kid, "-address", addr}, &stdout, &stderr); code != 0 || !strings.Contains(stderr.String(), "removed") {
+		t.Fatalf("-remove: exit %d: %s", code, stderr.String())
 	}
-	if n := strings.Count(logs.String(), "audit: test-token key installation"); n != 2 {
-		t.Errorf("the refusal was not audited: %d records", n)
+	if _, err := chain.Authenticate(ctx, tok); err == nil {
+		t.Error("the removed key's token still authenticates")
+	}
+	stderr.Reset()
+	if code := runTestToken([]string{"-config", file, "-provider", "cilogon", "-remove", kid, "-address", addr}, &stdout, &stderr); code != 1 {
+		t.Errorf("removing it again: exit %d", code)
 	}
 
-	// No chain (no provider configured): refused.
-	addrNone := startCommandServer(t, cfg, nil, slog.New(slog.NewTextHandler(logs, nil)))
+	// Reconfiguration to IRI_TEST_TOKENS = false, keeping the chain: the
+	// installed keys are dropped and new requests refused, naming the knob.
+	tok2, _ := mint("alice-sub")
+	off := *cfg
+	off.TestTokens = false
+	cur.Store(&state{&off, chain})
+	applyTestTokenSetting(&off, chain, log)
+	if _, err := chain.Authenticate(ctx, tok2); err == nil {
+		t.Error("a key installed before IRI_TEST_TOKENS turned off still verifies")
+	}
+	if !strings.Contains(logs.String(), "temporary verification keys removed") {
+		t.Errorf("the drop was not logged:\n%s", logs.String())
+	}
+	stdout.Reset()
 	stderr.Reset()
-	if code := runTestToken([]string{"-config", file, "-provider", "cilogon", "-sub", "alice-sub", "-address", addrNone}, &stdout, &stderr); code != 1 {
+	if code := runTestToken([]string{"-config", file, "-provider", "cilogon", "-sub", "alice-sub", "-address", addr}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "IRI_TEST_TOKENS") || stdout.Len() != 0 {
+		t.Errorf("disabled: exit %d, stdout %q, stderr %s", code, stdout.String(), stderr.String())
+	}
+
+	// Reconfiguration with no provider: refused.
+	cur.Store(&state{cfg, nil})
+	stderr.Reset()
+	if code := runTestToken([]string{"-config", file, "-provider", "cilogon", "-sub", "alice-sub", "-address", addr}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "IRI_AUTH_PROVIDERS") {
 		t.Errorf("no chain: exit %d, %s", code, stderr.String())
+	}
+	// 2 installs, 1 removal, 3 refusals (second removal, disabled, no chain).
+	if n := strings.Count(logs.String(), "audit: test-token key installation"); n != 6 {
+		t.Errorf("want 6 audit records, got %d", n)
 	}
 }
 
@@ -174,6 +217,8 @@ func TestTestTokenArguments(t *testing.T) {
 		msg  string
 	}{
 		{[]string{"-provider", "amsc"}, 2, "usage:"},
+		{[]string{"-remove", "iri-test-1"}, 2, "usage:"},
+		{[]string{"-provider", "amsc", "-sub", "u", "-remove", "iri-test-1"}, 2, "usage:"},
 		{[]string{"-provider", "amsc", "-sub", "u", "-lifetime", "2h"}, 2, "-lifetime must be between"},
 		{[]string{"-provider", "amsc", "-sub", "u", "-claim", "iss=x"}, 2, `claim "iss" is set by the tool`},
 		{[]string{"-provider", "amsc", "-sub", "u", "-config", file}, 1, "pass -claim amsc_project_context=<project>"},
@@ -242,6 +287,12 @@ func TestSelfTestCLI(t *testing.T) {
 	stdout.Reset()
 	if code := runSelfTest([]string{"-config", file, "-e2e"}, &stdout, &stderr); code != 1 || !strings.Contains(stdout.String(), "e2e         token") {
 		t.Errorf("e2e without a token: exit %d:\n%s", code, stdout.String())
+	}
+
+	// -e2e will not send a token over http:// to another host.
+	stdout.Reset()
+	if code := runSelfTest([]string{"-config", file, "-e2e", "-url", "http://iri.example.org", "-token", file}, &stdout, &stderr); code != 1 || !strings.Contains(stdout.String(), "in the clear") {
+		t.Errorf("cleartext URL: exit %d:\n%s", code, stdout.String())
 	}
 
 	if code := runSelfTest([]string{"extra"}, &stdout, &stderr); code != 2 {
