@@ -14,13 +14,17 @@
 #   ce-firsttests-slurm   test/firsttests/ce/run.sh slurm route
 #   ce-compute-slurm      test/integration/ce/run.sh slurm packaged
 #   ce-compute-condor     test/integration/ce/run.sh condor
+#   offhost-ce-condor     test/offhost/ce/run.sh condor
+#   offhost-ce-slurm      test/offhost/ce/run.sh slurm
 #
 # The exit status is the suite's own. Its results and logs are copied to
 # OUT (default .cache/ci/SUITE), leaving out tokens, keys and binaries.
 #
 # Environment:
 #   HTCONDORDB_REPO   htcondordb checkout the images are built from
-#                     (default ~/projects/htcondordb); HTCONDORDB_REF its ref
+#                     (default ~/projects/htcondordb)
+#   HTCONDORDB_REF    its ref (default the tag of the version test/deps/go.mod
+#                     requires)
 set -uo pipefail
 
 suite=${1:?usage: $0 SUITE}
@@ -107,6 +111,12 @@ ce-firsttests-condor | ce-firsttests-slurm | ce-compute-slurm | ce-compute-condo
 	# One JSON object per check on stdout, then the summary line.
 	"${cmd[@]}" | tee "$out/results.jsonl"
 	rc=${PIPESTATUS[0]}
+	;;
+offhost-ce-condor | offhost-ce-slurm)
+	"$root/test/env/ce-common/prepare.sh" || exit 1
+	ce=${suite#offhost-ce-}
+	"$root/test/offhost/ce/run.sh" "$ce" || rc=$?
+	gather "$root/.cache/offhost/ce-$ce"
 	;;
 *)
 	echo "unknown suite $suite" >&2

@@ -1,0 +1,66 @@
+# Weekly version updates. Minor and patch updates of one ecosystem and
+# directory arrive as one grouped pull request; a major update gets its own.
+#
+# labels: [] turns off Dependabot's default labels. Each label it adds is a
+# `labeled` event, whose Integration run would cancel the run the pull
+# request's `opened` event started.
+version: 2
+
+updates:
+  # The server's module and the CI tools (golangci-lint, nfpm, goimports).
+  - package-ecosystem: gomod
+    directories: [ "/", "/.github/tools" ]
+    schedule:
+      interval: weekly
+    labels: []
+    groups:
+      go:
+        update-types: [ minor, patch ]
+
+  # The htcondordb the Docker test images build (test/deps/go.mod); its
+  # indirect requirements are htcondordb's own and follow it.
+  - package-ecosystem: gomod
+    directory: /test/deps
+    schedule:
+      interval: weekly
+    labels: []
+    allow:
+      - dependency-name: github.com/htcondor/htcondordb
+    groups:
+      htcondordb:
+        update-types: [ minor, patch ]
+
+  # Actions stay pinned by commit SHA; Dependabot updates the SHA and the
+  # version comment beside it.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    labels: []
+    groups:
+      actions:
+        update-types: [ minor, patch ]
+
+  # The web UI (web/package-lock.json).
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: weekly
+    labels: []
+    groups:
+      web:
+        update-types: [ minor, patch ]
+
+  # Base images of the Docker test environments.
+  - package-ecosystem: docker
+    directories: [ "/test/env/ap", "/test/env/ce-common", "/test/reference" ]
+    schedule:
+      interval: weekly
+    labels: []
+    ignore:
+      # The CE images install HTCondor's el9 packages.
+      - dependency-name: almalinux
+        update-types: [ "version-update:semver-major" ]
+    groups:
+      images:
+        update-types: [ minor, patch ]

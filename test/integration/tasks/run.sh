@@ -111,7 +111,7 @@ if [[ "${GENERATED:-0}" == 1 ]]; then
 		-d '{"sub":"alice","aud":["https://iri.test"],"lifetime_seconds":3600}' "$issuer/test/mint")
 	grc=0
 	"$repo/test/clients/run_generated_client.sh" "$base" "$token" --fs-dir /home/alice \
-		--allow-not-ok "${GENERATED_ALLOW:-chown}" || grc=$?
+		--unimplemented "$repo/test/contract/unimplemented.txt" ${GENERATED_ALLOW:+--allow-not-ok "$GENERATED_ALLOW"} || grc=$?
 	log "generated client exit $grc"
 	((rc != 0)) || rc=$grc
 fi

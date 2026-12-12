@@ -10,7 +10,6 @@ services:
     build:
       context: .
       args:
-        HTCONDOR_IMAGE: ${HTCONDOR_IMAGE:-htcondor/mini:25.0-el9}
         HTCONDORDB_VERSION: ${HTCONDORDB_VERSION:-dev}
     container_name: iri-ap-ap
     hostname: ap

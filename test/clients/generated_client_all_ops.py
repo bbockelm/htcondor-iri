@@ -3,7 +3,8 @@
   generated_client_all_ops.py --base-url URL --token TOKEN --out RESULTS.json
       [--fs-resource ID] [--compute-resource ID] [--storage-resource ID]
       [--fs-dir DIR] [--job-dir DIR] [--account A] [--queue Q]
-      [--expect-ops 48] [--allow-not-ok OP[,OP...]] [--task-timeout SECONDS]
+      [--expect-ops 48] [--unimplemented FILE|OP,OP,...] [--allow-not-ok OP[,OP...]]
+      [--task-timeout SECONDS]
 
 The client's generated methods run unmodified. A subclass of its ApiClient
 only observes each response (status, headers) before the generated code
@@ -20,9 +21,14 @@ http_error, not_called), the parsed model type or the error, the
 Problem-parsed flag for errors, Idempotency-Key-Reply where relevant, and for
 filesystem operations the task's final status and result shape.
 
+--unimplemented names the operations the server answers 501 for by design
+(a file with one operationId per line, # comments allowed, or a comma-separated
+list): each must answer 501 with a Problem body.
+
 Exit codes: 2 INVALID (fewer than --expect-ops operations reached the
-server), 1 FAILED (an operation not listed in --allow-not-ok is not "ok", or
-a filesystem task did not complete), 0 PASSED.
+server), 1 FAILED (an operation not listed in --unimplemented or
+--allow-not-ok is not "ok", a declared-unimplemented operation did not answer
+501, or a filesystem task did not complete), 0 PASSED.
 """
 import argparse
 import base64
@@ -76,6 +82,7 @@ ap.add_argument("--job-dir", default="/tmp")
 ap.add_argument("--account", default="interactive")
 ap.add_argument("--queue", default="default")
 ap.add_argument("--expect-ops", type=int, default=len(OFFICIAL_OPS))
+ap.add_argument("--unimplemented", default="", help="operationIds that must answer 501: a file (one per line) or a,b,c")
 ap.add_argument("--allow-not-ok", default="", help="comma-separated operationIds allowed to be other than ok")
 ap.add_argument("--task-timeout", type=float, default=120.0)
 args = ap.parse_args()
@@ -273,9 +280,24 @@ call("getStorageAccessEndpoints", ST.get_storage_access_endpoints_with_http_info
 # Verdict
 missing = [op for op in OFFICIAL_OPS if op not in results]
 called = [op for op, r in results.items() if r.get("status") is not None]
+
+
+def op_list(spec: str) -> set[str]:
+    if not spec:
+        return set()
+    f = Path(spec)
+    if f.is_file():
+        return {ln.split("#", 1)[0].strip() for ln in f.read_text().splitlines()} - {""}
+    return {x.strip() for x in spec.split(",") if x.strip()}
+
+
+unimplemented = op_list(args.unimplemented)
 allowed = {x for x in args.allow_not_ok.split(",") if x}
-not_ok = sorted(op for op, r in results.items() if r["outcome"] != "ok" and op not in allowed)
-bad_tasks = sorted(op for op, r in results.items() if "task" in r and r["task"]["status"] != "completed" and op not in allowed)
+not_ok = sorted(op for op, r in results.items() if r["outcome"] != "ok" and op not in allowed | unimplemented)
+not_501 = sorted(op for op in unimplemented
+                 if not (results.get(op, {}).get("status") == 501 and results[op].get("problem_parsed")))
+bad_tasks = sorted(op for op, r in results.items()
+                   if "task" in r and r["task"]["status"] != "completed" and op not in allowed | unimplemented)
 counts = {}
 for r in results.values():
     counts[r["outcome"]] = counts.get(r["outcome"], 0) + 1
@@ -286,7 +308,7 @@ for r in results.values():
 
 if len(called) < args.expect_ops or missing:
     verdict, code = "INVALID", 2
-elif not_ok or bad_tasks:
+elif not_ok or not_501 or bad_tasks:
     verdict, code = "FAILED", 1
 else:
     verdict, code = "PASSED", 0
@@ -294,7 +316,7 @@ summary = {
     "verdict": verdict, "base_url": args.base_url, "client": "amsc-iri-v2",
     "operations_expected": args.expect_ops, "operations_called": len(called), "missing": missing,
     "outcome_counts": counts, "task_counts": task_counts, "not_ok": not_ok, "tasks_not_completed": bad_tasks,
-    "allowed_not_ok": sorted(allowed), "results": results, "extra_calls": extra_calls,
+    "unimplemented": sorted(unimplemented), "unimplemented_not_501": not_501, "allowed_not_ok": sorted(allowed), "results": results, "extra_calls": extra_calls,
 }
 Path(args.out).write_text(json.dumps(summary, indent=2, default=str) + "\n")
 print(f"[generated-client] called {len(called)}/{args.expect_ops} operations; outcomes {counts}; tasks {task_counts}")
@@ -302,6 +324,8 @@ if missing:
     print(f"[generated-client] never called: {missing}")
 if not_ok:
     print(f"[generated-client] not ok: {not_ok}")
+if not_501:
+    print(f"[generated-client] declared unimplemented, but no 501 with a Problem body: {not_501}")
 if bad_tasks:
     print(f"[generated-client] tasks not completed: {bad_tasks}")
 print(f"[generated-client] {verdict}")

@@ -28,13 +28,13 @@ type RouteChecker interface {
 // RouteMatch is the outcome of a route check.
 type RouteMatch struct {
 	// Route is the matching route's name, "" for none.
-	Route string
+	Route string `json:"route"`
 	// Candidates is the number of candidate jobs the router reported.
-	Candidates int
+	Candidates int `json:"candidates"`
 	// Routes lists the CE's routes in match order, when the tool said.
-	Routes []string
+	Routes []string `json:"routes,omitempty"`
 	// Umbrella is the router's umbrella constraint, when the tool said.
-	Umbrella string
+	Umbrella string `json:"umbrella,omitempty"`
 }
 
 var (
