@@ -1,0 +1,256 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"path/filepath"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	htcconfig "github.com/htcondor/golang-htcondor/config"
+
+	"github.com/bbockelm/htcondor-iri/internal/config"
+	"github.com/bbockelm/htcondor-iri/issuer"
+	"github.com/bbockelm/htcondor-iri/store/keystore"
+)
+
+// openKeystore opens the issuer keystore in IRI_STATE_DIR, sealed with the
+// signing keys in this host's SEC_PASSWORD_DIRECTORY.
+func openKeystore(ctx context.Context, cfg *config.Config) (*keystore.Store, error) {
+	hc, ok := cfg.Params().(*htcconfig.Config)
+	if !ok {
+		return nil, errors.New("the configuration was not read from HTCondor configuration files")
+	}
+	keks, err := keystore.SigningKEKs(hc)
+	if err != nil {
+		return nil, err
+	}
+	return keystore.Open(ctx, filepath.Join(cfg.StateDir, keystore.FileName), keystore.Options{KEKs: keks})
+}
+
+func newIssuer(cfg *config.Config, keys issuer.Keys) (*issuer.Issuer, error) {
+	return issuer.New(issuer.Options{
+		URL:         cfg.Issuer.URL,
+		Audience:    cfg.Issuer.Audience,
+		ServiceUser: cfg.Issuer.ServiceUser,
+		Keys:        keys,
+		Lifetime:    cfg.Issuer.TokenLifetime,
+	})
+}
+
+// remoteIssuer sets up the REMOTE topology's SciTokens issuer: it opens
+// the keystore, generates the first key if there is none, and returns the
+// issuer (the condor.Credentials for this topology) and a function that
+// closes the keystore.
+func remoteIssuer(ctx context.Context, cfg *config.Config, log *slog.Logger) (*issuer.Issuer, func(), error) {
+	ks, err := openKeystore(ctx, cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	created, err := ks.Ensure(ctx, cfg.Issuer.Algorithm)
+	if err != nil {
+		_ = ks.Close()
+		return nil, nil, err
+	}
+	if created {
+		log.Info("generated the first SciTokens issuer key", "algorithm", cfg.Issuer.Algorithm)
+	}
+	iss, err := newIssuer(cfg, ks)
+	if err != nil {
+		_ = ks.Close()
+		return nil, nil, err
+	}
+	if _, err := iss.JWKS(ctx); err != nil {
+		_ = ks.Close()
+		return nil, nil, err
+	}
+	if cfg.TLSCertFile == "" {
+		log.Warn("the listener is plain HTTP: the schedd host fetches the issuer's keys over HTTPS, so a TLS proxy must serve " +
+			cfg.Issuer.URL)
+	}
+	log.Info("SciTokens issuer", "issuer", iss.URL(), "audience", iss.Audience(), "jwks", iss.JWKSURL())
+	return iss, func() { _ = ks.Close() }, nil
+}
+
+const issuerUsage = `usage: htcondor-iri issuer <command> [-config FILE] [flags]
+
+The off-host (IRI_TOPOLOGY = REMOTE) SciTokens issuer.
+
+  init            create the keystore and its first key (serve also does this),
+                  then print the schedd host's configuration
+  list            list the keys and their state (pending, active, retiring)
+  rotate [-now]   add a key; it is published at once and starts signing after
+                  IRI_ISSUER_KEY_LEAD (default 15 minutes), so every schedd has
+                  fetched it first. -now signs with it at once: schedds that
+                  cached the key set in the last 10 minutes refuse its tokens
+                  until they refetch it
+  jwks            print the published key set
+  schedd-config   print what the schedd host's administrator adds;
+                  -mapfile-line prints only the CERTIFICATE_MAPFILE line
+`
+
+func runIssuer(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "-help" || args[0] == "--help" || args[0] == "help" {
+		fmt.Fprint(stderr, issuerUsage)
+		if len(args) == 0 {
+			return 2
+		}
+		return 0
+	}
+	sub := args[0]
+	fs := flag.NewFlagSet("issuer "+sub, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	file := fs.String("config", "", "root HTCondor configuration file (default: $CONDOR_CONFIG)")
+	now := fs.Bool("now", false, "rotate: sign with the new key immediately")
+	alg := fs.String("algorithm", "", "rotate: ES256 or RS256 (default IRI_ISSUER_ALGORITHM)")
+	mapLine := fs.Bool("mapfile-line", false, "schedd-config: print only the CERTIFICATE_MAPFILE line")
+	switch sub {
+	case "init", "list", "rotate", "jwks", "schedd-config":
+	default:
+		fmt.Fprintf(stderr, "htcondor-iri issuer: unknown command %q\n\n%s", sub, issuerUsage)
+		return 2
+	}
+	if err := fs.Parse(args[1:]); err != nil {
+		return 2
+	}
+	fail := func(err error) int {
+		fmt.Fprintf(stderr, "htcondor-iri issuer %s: %v\n", sub, err)
+		return 1
+	}
+	cfg, err := loadConfig(*file)
+	if err != nil {
+		return fail(err)
+	}
+	if cfg.Topology != config.TopologyRemote {
+		return fail(fmt.Errorf("IRI_TOPOLOGY is %s: the SciTokens issuer exists only in the REMOTE topology", cfg.Topology))
+	}
+	if sub == "schedd-config" {
+		printScheddConfig(stdout, cfg, *mapLine)
+		return 0
+	}
+
+	ctx := context.Background()
+	ks, err := openKeystore(ctx, cfg)
+	if err != nil {
+		return fail(err)
+	}
+	defer func() { _ = ks.Close() }()
+
+	switch sub {
+	case "init":
+		created, err := ks.Ensure(ctx, cfg.Issuer.Algorithm)
+		if err != nil {
+			return fail(err)
+		}
+		if created {
+			fmt.Fprintf(stdout, "# generated the first %s key in %s\n", cfg.Issuer.Algorithm, filepath.Join(cfg.StateDir, keystore.FileName))
+		} else {
+			fmt.Fprintf(stdout, "# the keystore in %s already holds keys\n", filepath.Join(cfg.StateDir, keystore.FileName))
+		}
+		printScheddConfig(stdout, cfg, false)
+	case "list":
+		keys, err := ks.Keys(ctx)
+		if err != nil {
+			return fail(err)
+		}
+		wraps, err := ks.Wrappings(ctx)
+		if err != nil {
+			return fail(err)
+		}
+		printKeys(stdout, cfg, keys, wraps, time.Now())
+	case "rotate":
+		a := cfg.Issuer.Algorithm
+		if *alg != "" {
+			a = strings.ToUpper(*alg)
+		}
+		lead := cfg.Issuer.KeyLead
+		if *now {
+			lead = 0
+		}
+		k, err := ks.Rotate(ctx, a, lead, cfg.Issuer.KeyRetain())
+		if err != nil {
+			return fail(err)
+		}
+		fmt.Fprintf(stdout, "added %s key %s; it signs from %s\n", k.Algorithm, k.ID, k.ActiveFrom.UTC().Format(time.RFC3339))
+	case "jwks":
+		keys, err := ks.Keys(ctx)
+		if err != nil {
+			return fail(err)
+		}
+		b, err := json.MarshalIndent(issuer.PublicSet(keys, time.Now()), "", "  ")
+		if err != nil {
+			return fail(err)
+		}
+		fmt.Fprintln(stdout, string(b))
+	}
+	return 0
+}
+
+func printKeys(w io.Writer, cfg *config.Config, keys []keystore.Key, wraps []string, now time.Time) {
+	fmt.Fprintf(w, "issuer:    %s\n", cfg.Issuer.URL)
+	fmt.Fprintf(w, "audience:  %s\n", cfg.Issuer.Audience)
+	fmt.Fprintf(w, "sealed by: %s\n\n", strings.Join(wraps, ", "))
+	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "KID\tALG\tSTATE\tSIGNS FROM\tRETIRES")
+	signing, _ := issuer.SigningKey(keys, now)
+	for _, k := range keys {
+		state := k.State(now)
+		if k.ID == signing.ID {
+			state += " (signing)"
+		}
+		retire := "-"
+		if !k.RetireAt.IsZero() {
+			retire = k.RetireAt.UTC().Format(time.RFC3339)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", k.ID, k.Algorithm, state, k.ActiveFrom.UTC().Format(time.RFC3339), retire)
+	}
+	_ = tw.Flush()
+}
+
+func printScheddConfig(w io.Writer, cfg *config.Config, mapfileOnly bool) {
+	line := issuer.MapfileLine(cfg.Issuer.URL)
+	if mapfileOnly {
+		fmt.Fprintln(w, line)
+		return
+	}
+	host := cfg.ScheddName
+	if host == "" {
+		host = cfg.ScheddAddress
+	}
+	fmt.Fprintf(w, `# The schedd host (%s) trusts this server's SciTokens issuer with
+# the configuration below. Apply it there, then run condor_reconfig.
+# Removing the mapfile line revokes the server.
+#
+# 1. HTCondor configuration (e.g. /etc/condor/config.d/60-htcondor-iri.conf).
+#    Skip CERTIFICATE_MAPFILE if it is already set (an HTCondor-CE sets it);
+#    put the line from step 2 in that file instead.
+CERTIFICATE_MAPFILE = /etc/condor/condor_mapfile
+`, host)
+	if cfg.Issuer.Audience != issuer.AnyAudience {
+		fmt.Fprintf(w, "SCITOKENS_SERVER_AUDIENCE = $(SCITOKENS_SERVER_AUDIENCE) %s\n", cfg.Issuer.Audience)
+	}
+	fmt.Fprintf(w, `#
+# 2. The CERTIFICATE_MAPFILE line: tokens from this issuer map to the
+#    local account their subject names. The name field is a regular
+#    expression written without delimiters; if the schedd sets
+#    CERTIFICATE_MAPFILE_ASSUME_HASH_KEYS = true, use this form instead:
+#    %s
+%s
+#
+# 3. The schedd accepts SCITOKENS for READ and WRITE (the default with
+#    "use security:recommended") and presents a host certificate
+#    (AUTH_SSL_SERVER_CERTFILE, AUTH_SSL_SERVER_KEYFILE) that this server
+#    trusts through AUTH_SSL_CLIENT_CAFILE or the system trust store.
+#
+# 4. The schedd host's system trust store trusts this server's HTTPS
+#    certificate: its SciTokens library fetches, over HTTPS only,
+#      %s/.well-known/openid-configuration
+#      %s/jwks
+`, issuer.MapfileLineHashKeys(cfg.Issuer.URL), line, cfg.Issuer.URL, cfg.Issuer.URL)
+}

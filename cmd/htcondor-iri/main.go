@@ -20,7 +20,7 @@ type command struct {
 	run     func(args []string, stdout, stderr io.Writer) int
 }
 
-// commands lists the subcommands. fsop, incident, event and issuer are
+// commands lists the subcommands. fsop, incident and event are
 // placeholders until their packages exist.
 var commands = map[string]command{
 	"serve":    {"run the HTTP service", runServe},
@@ -29,7 +29,7 @@ var commands = map[string]command{
 	"fsop":     {"run one filesystem operation (used by task jobs)", notBuilt("fsop")},
 	"incident": {"open, update, resolve or list incidents", notBuilt("incident")},
 	"event":    {"add or list events", notBuilt("event")},
-	"issuer":   {"list or rotate the SciTokens issuer keys (off-host)", notBuilt("issuer")},
+	"issuer":   {"the off-host SciTokens issuer: init, list, rotate, jwks, schedd-config", runIssuer},
 }
 
 func main() {

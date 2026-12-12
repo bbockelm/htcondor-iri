@@ -194,6 +194,7 @@ func TestValidConfigurations(t *testing.T) {
 		"IRI_PUBLIC_URL", "https://gw.example.org/rig/external/site/",
 		"IRI_AUTH_PROVIDERS", "ci", "IRI_AUTH_ci_TYPE", "OIDC", "IRI_AUTH_ci_ISSUER", "https://cilogon.org", "IRI_AUTH_ci_AUDIENCE", "https://iri.example.org", "IRI_AUTH_ci_MAPFILE", "/m",
 		"IRI_ACCOUNT_SOURCE", "Slurm",
+		"IRI_ISSUER_AUDIENCE", "ce.example.org:9619",
 	)
 	c, err := FromParams(ce)
 	if err != nil {
