@@ -26,8 +26,8 @@ import (
 
 	"github.com/htcondor/golang-htcondor/mapfile"
 
-	"github.com/bbockelm/htcondor-iri/auth/internal/jwtauth"
 	"github.com/bbockelm/htcondor-iri/auth/internal/reload"
+	"github.com/bbockelm/htcondor-iri/auth/jwtauth"
 	"github.com/bbockelm/htcondor-iri/principal"
 )
 

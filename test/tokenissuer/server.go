@@ -95,3 +95,13 @@ func SelfSignedCert(hosts []string) (tls.Certificate, []byte, error) {
 func pemEncode(typ string, der []byte) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: der})
 }
+
+// CertPEM returns the TLS server's certificate in PEM form (nil for a
+// plain HTTP server), for clients configured with a CA file.
+func (s *Server) CertPEM() []byte {
+	c := s.HTTP.Certificate()
+	if c == nil {
+		return nil
+	}
+	return pemEncode("CERTIFICATE", c.Raw)
+}

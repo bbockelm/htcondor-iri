@@ -170,6 +170,13 @@ func (i *Issuer) SetURL(u string) {
 	i.url = strings.TrimRight(u, "/")
 }
 
+// SetDNSBL attaches the list RevokePath adds to.
+func (i *Issuer) SetDNSBL(d *DNSBL) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.dnsbl = d
+}
+
 // PrivateKeys returns the issuer's keys, private parts included, for
 // saving with SaveKeys.
 func (i *Issuer) PrivateKeys() jose.JSONWebKeySet {
@@ -411,7 +418,10 @@ func (i *Issuer) Handler() http.Handler {
 		fmt.Fprintln(w, tok)
 	})
 	mux.HandleFunc("POST "+RevokePath, func(w http.ResponseWriter, r *http.Request) {
-		if i.dnsbl == nil {
+		i.mu.Lock()
+		bl := i.dnsbl
+		i.mu.Unlock()
+		if bl == nil {
 			http.Error(w, "no DNSBL configured", http.StatusNotFound)
 			return
 		}
@@ -423,7 +433,7 @@ func (i *Issuer) Handler() http.Handler {
 			http.Error(w, "jti is required", http.StatusBadRequest)
 			return
 		}
-		name := i.dnsbl.Revoke(iss, jti)
+		name := bl.Revoke(iss, jti)
 		fmt.Fprintln(w, name)
 	})
 	return mux

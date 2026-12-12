@@ -46,7 +46,7 @@ import (
 	"time"
 
 	"github.com/bbockelm/htcondor-iri/auth/amsc"
-	"github.com/bbockelm/htcondor-iri/auth/internal/jwtauth"
+	"github.com/bbockelm/htcondor-iri/auth/jwtauth"
 	"github.com/bbockelm/htcondor-iri/auth/oidc"
 	"github.com/bbockelm/htcondor-iri/principal"
 )
