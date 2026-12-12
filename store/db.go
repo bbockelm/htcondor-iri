@@ -10,18 +10,27 @@ import (
 
 	"github.com/PelicanPlatform/classad/classad"
 	"github.com/htcondor/golang-htcondor/webapi/dbmirror"
+
+	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 )
 
 // Mirror is a DB over htcondordb, reached through a dbmirror Locator whose
 // token source presents the identity that owns the tables.
 type Mirror struct {
 	Locator *dbmirror.Locator
+	// Gate bounds the calls to htcondordb; nil: no bound.
+	Gate *ratelimit.Gate
 }
 
 var _ DB = Mirror{}
 
 // Query implements DB.
 func (m Mirror) Query(ctx context.Context, table, constraint string, limit int) ([]string, error) {
+	done, err := m.Gate.Enter(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	dbc, release, _, err := m.Locator.Client(ctx)
 	if err != nil {
 		return nil, err
@@ -42,6 +51,11 @@ func (m Mirror) Query(ctx context.Context, table, constraint string, limit int) 
 // Put implements DB. Each ad replaces the stored ad under its key: the old
 // ad is destroyed and the new one created in the same transaction.
 func (m Mirror) Put(ctx context.Context, table string, ads map[string]string) error {
+	done, err := m.Gate.Enter(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
 	dbc, release, _, err := m.Locator.Client(ctx)
 	if err != nil {
 		return err

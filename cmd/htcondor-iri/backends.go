@@ -67,7 +67,7 @@ func incidentStore(conn *condor.Conn) (*store.Store, error) {
 	if conn == nil || conn.Mirror() == nil {
 		return nil, errors.New("no htcondordb: set COLLECTOR_HOST or IRI_HTCONDORDB_ADDRESS")
 	}
-	return store.New(store.Mirror{Locator: conn.Mirror()}), nil
+	return store.New(store.Mirror{Locator: conn.Mirror(), Gate: conn.MirrorGate()}), nil
 }
 
 // buildStatus returns the Status backend. With IRI_STATUS_STORE = memory,
@@ -138,7 +138,7 @@ func buildAccount(cfg *config.Config, conn *conditionalConn, log *slog.Logger) (
 			pm = m
 		}
 		return htcacct.New(htcacct.Options{
-			Mirror:             htcacct.LocatorMirror{Locator: conn.c.Mirror()},
+			Mirror:             htcacct.LocatorMirror{Locator: conn.c.Mirror(), Gate: conn.c.MirrorGate()},
 			ProjectMap:         pm,
 			Attribute:          cfg.AccountAttribute,
 			IDNamespace:        cfg.Facility.ID,
