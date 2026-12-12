@@ -112,13 +112,24 @@ Go 1.26 or later. `make help` lists the targets:
 | `make conformance` | Run IRI's validator against `IRI_BASE_URL` (token in `IRI_API_TOKEN`) |
 | `make packages` | RPM and deb with nfpm |
 | `make demo` | `htcondor-iri demo`: a throwaway Access Point, the server and demo users ([Demo mode](docs/using/demo.md)); `make test-demo` tests it |
+| `make test-integration` | Tier-1 integration tests against a personal HTCondor (below) |
 
 To try the server, the web interface and IRI clients on your own machine, with HTCondor on `PATH`: `make build htcondordb && bin/htcondor-iri demo -seed` ([Demo mode](docs/using/demo.md)).
 
-Integration tests run real HTCondor daemons in Docker:
+Tier-1 integration tests run under `go test` against a personal HTCondor: `condor_master` with a collector, negotiator, schedd, startd, htcondordb and the server, all as you, started once per test package. They need HTCondor's `sbin` and `bin` directories on `PATH` and an htcondordb binary (`IRI_TEST_HTCONDORDB`, else `htcondordb` on `PATH`, else `bin/htcondordb`), and Python 3:
+
+```sh
+export PATH=/path/to/htcondor/sbin:/path/to/htcondor/bin:$PATH
+export IRI_TEST_HTCONDORDB=/path/to/htcondordb
+make test-integration
+```
+
+The packages are listed in `test/tier1/packages`. Without HTCondor on `PATH`, `go test` skips them and says why; `IRI_REQUIRE_CONDOR=1` (which `make test-integration` sets) makes that a failure. `IRI_TEST_KEEP=1` keeps the environment's directory, and `IRI_TEST_LOG_DIR` receives its logs. `make test-integration-linux` (`test/tier1/run.sh`) runs them on Linux in the AP test image as an ordinary user, with htcondordb's release binary, as CI does.
+
+Tests that need root, several OS users, Slurm or an HTCondor-CE run real HTCondor daemons in Docker:
 
 - `test/env/ap/env.sh up`: an Access Point with htcondordb ([test/env/ap/README.md](test/env/ap/README.md)).
-- `test/integration/compute/run.sh`, `test/integration/tasks/run.sh`: the server co-located on that AP.
+- `test/integration/tasks/run.sh`: the server co-located on that AP.
 - `test/integration/clients/run.sh`: the unmodified IRI clients and the validator against it ([test/RESULTS.md](test/RESULTS.md)).
 - `test/offhost/ap/run.sh`: the off-host topology with its SciTokens issuer; `test/offhost/ce/run.sh condor|slurm`, the same in front of an HTCondor-CE.
 - `test/integration/ce/run.sh`: HTCondor-CE with Slurm and with an HTCondor pool.

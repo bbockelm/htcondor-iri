@@ -308,7 +308,7 @@ func start(o Options, bins binaries) (*Env, error) {
 	if len(users) == 0 {
 		users = []string{"alice", "bob"}
 	}
-	var out io.Writer = io.Discard
+	out := io.Discard
 	if testing.Verbose() {
 		out = prefixWriter{w: os.Stderr, prefix: "condortest: "}
 	}

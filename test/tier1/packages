@@ -1,0 +1,5 @@
+# Tier-1 integration test packages: each runs against a personal HTCondor
+# under `go test`, as an ordinary user, without Docker. make test-integration
+# and test/tier1/run.sh run these.
+./internal/demo
+./test/integration/compute
