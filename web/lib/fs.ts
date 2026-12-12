@@ -54,8 +54,13 @@ export async function runOp(fs: string, op: string, body: unknown, progress?: Pr
   return t.output;
 }
 
-export async function ls(fs: string, path: string, progress?: Progress): Promise<FileEntry[]> {
-  return (await runOp(fs, 'ls', { path }, progress)) as FileEntry[];
+/**
+ * Lists path. With dereference, a symbolic link that leads to a file or
+ * directory inside the filesystem is described as what it leads to; one
+ * that leads elsewhere stays a link.
+ */
+export async function ls(fs: string, path: string, progress?: Progress, opts: { dereference?: boolean; showHidden?: boolean } = {}): Promise<FileEntry[]> {
+  return (await runOp(fs, 'ls', { path, ...opts }, progress)) as FileEntry[];
 }
 
 /**

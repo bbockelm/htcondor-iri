@@ -39,6 +39,7 @@ For the administrators of an AP or CE.
 - [Design](design_notes/DESIGN.md): architecture, behavior and the test plan.
 - [Allocations in htcondordb](design_notes/allocations.md): the ledger, the reconciler and the policy.
 - [The web interface and the API](design_notes/web-interface.md): session tokens, live updates, test jobs, submit and files.
+- [Web interface layout and components](design_notes/web-ux.md): the page layouts, the form and table components, basic and advanced inputs.
 
 ## Example values
 

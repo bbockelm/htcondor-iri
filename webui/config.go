@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/bbockelm/htcondor-iri/auth"
@@ -43,14 +44,6 @@ func FromConfig(cfg *config.Config, chain *auth.Chain) (Options, error) {
 			return Options{}, errors.New("IRI_WEB_CLIENT_SECRET_FILE is empty")
 		}
 	}
-	var resources []Resource
-	for _, r := range cfg.Resources() {
-		res := Resource{ID: r.ID, Name: r.Name, Kind: r.Kind}
-		// Only an HTCondor-CE's routes may pass multi-node jobs to a batch
-		// system; with IRI_CE_MULTINODE = auto the API decides per job.
-		res.MultiNode = r.Kind == config.KindCompute && cfg.Backend == config.BackendCE && cfg.CE.MultiNode != config.CEMultiNodeNo
-		resources = append(resources, res)
-	}
 	return Options{
 		PublicURL: cfg.PublicURL,
 		Facility:  cfg.Facility.Name,
@@ -67,9 +60,44 @@ func FromConfig(cfg *config.Config, chain *auth.Chain) (Options, error) {
 		SessionFile:     filepath.Join(cfg.StateDir, SessionFileName),
 		Limits:          Limits{Upload: cfg.Tasks.UploadLimit, Download: cfg.Tasks.DownloadLimit, View: cfg.Tasks.ViewLimit},
 		ActivityWindow:  w.ActivityWindow,
-		Resources:       resources,
+		Resources:       resourcesOf(cfg),
 		Docs:            &Docs{FS: docs.FS, Values: DocsValues(cfg)},
 	}, nil
+}
+
+// resourcesOf is cfg's resources as the pages show them: the queues a job
+// may name on each compute resource and each filesystem's root.
+func resourcesOf(cfg *config.Config) []Resource {
+	var resources []Resource
+	for _, r := range cfg.Resources() {
+		res := Resource{ID: r.ID, Name: r.Name, Kind: r.Kind}
+		// Only an HTCondor-CE's routes may pass multi-node jobs to a batch
+		// system; with IRI_CE_MULTINODE = auto the API decides per job.
+		res.MultiNode = r.Kind == config.KindCompute && cfg.Backend == config.BackendCE && cfg.CE.MultiNode != config.CEMultiNodeNo
+		if r.Kind == config.KindFilesystem {
+			res.Root = r.Detail
+		}
+		resources = append(resources, res)
+	}
+	for _, cr := range cfg.Compute {
+		i := slices.IndexFunc(resources, func(r Resource) bool { return r.ID == cr.ID })
+		if i < 0 {
+			continue
+		}
+		if cfg.Backend == config.BackendCE {
+			// The resource is the batch queue; a job names none.
+			resources[i].BatchQueue = cr.Queue
+			continue
+		}
+		for _, q := range cr.QueueNames() {
+			if q == "*" {
+				resources[i].AnyQueue = true
+				continue
+			}
+			resources[i].Queues = append(resources[i].Queues, q)
+		}
+	}
+	return resources
 }
 
 // SessionFileName is the session file's name in IRI_STATE_DIR.

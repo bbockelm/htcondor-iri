@@ -39,6 +39,8 @@ export interface Row {
   in_queue: boolean;
   /** A test job submitted from the web interface. */
   test?: boolean;
+  /** Left the queue; its history record has not been read yet (set by the page). */
+  leaving?: boolean;
 }
 
 export interface ActivityResponse {
@@ -107,6 +109,29 @@ export async function logout(csrf: string): Promise<void> {
 export function fmtTime(t?: number): string {
   if (!t) return '';
   return new Date(t * 1000).toLocaleString();
+}
+
+/** A compact time: the time of day for today, else the date and time. */
+export function fmtShort(t?: number): string {
+  if (!t) return '';
+  const d = new Date(t * 1000);
+  const now = new Date();
+  const time = d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  if (d.toDateString() === now.toDateString()) return time;
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' ' + time;
+}
+
+/** A duration in seconds as "1h 5m", "4m 10s" or "12s". */
+export function fmtDuration(s: number): string {
+  if (!Number.isFinite(s) || s < 0) return '';
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = Math.floor(s % 60);
+  if (d) return `${d}d ${h}h`;
+  if (h) return `${h}h ${m}m`;
+  if (m) return `${m}m ${sec}s`;
+  return `${sec}s`;
 }
 
 /** The current path, for the login redirect back. */

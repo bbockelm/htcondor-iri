@@ -13,8 +13,13 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en">
       <body>
-        <Nav />
-        <main>{children}</main>
+        <div className="shell">
+          <Nav />
+          <div className="content">
+            {/* Site-wide notices, such as the site's mode, go here, above every page. */}
+            <main>{children}</main>
+          </div>
+        </div>
       </body>
     </html>
   );

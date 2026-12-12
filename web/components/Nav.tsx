@@ -2,54 +2,87 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { useEffect, useState } from 'react';
 
 import { loginHref, logout, useJSON, useSession, type Info } from '@/lib/api';
 import { forgetToken } from '@/lib/token';
 
+// The sidebar: the facility, the pages, and who is logged in. Below
+// 900 px wide it is a drawer behind the top bar's menu button.
 export function Nav() {
   const path = usePathname();
   const info = useJSON<Info>('/web/api/info');
   const { loading, session } = useSession();
+  const [open, setOpen] = useState(false);
+  // A navigation closes the drawer.
+  useEffect(() => setOpen(false), [path]);
   const facility = info.state === 'ok' ? info.data.facility : '';
+  const title = facility || 'IRI Facility API';
   const link = (href: string, label: string) => (
     <Link href={href} className={path === href || (href !== '/' && path.startsWith(href + '/')) ? 'active' : ''}>
       {label}
     </Link>
   );
   return (
-    <header className="nav">
-      <span className="brand">{facility ? `${facility} IRI API` : 'IRI API'}</span>
-      <nav>
-        {link('/', 'Home')}
-        {session && link('/activity', 'My activity')}
-        {session && link('/submit', 'Submit a job')}
-        {session && link('/files', 'Files')}
-        {session?.admin && link('/admin', 'Admin')}
-        {link('/docs', 'Documentation')}
-        {link('/api-reference', 'API reference')}
-      </nav>
-      <span className="who">
-        {loading ? null : session ? (
-          <>
-            <span id="whoami">{session.user}</span>
-            <button
-              id="logout"
-              onClick={() =>
-                (forgetToken(), logout(session.csrf_token)).then(
-                  () => window.location.assign('/'),
-                  () => window.location.assign('/'),
-                )
-              }
-            >
-              Log out
-            </button>
-          </>
-        ) : (
-          <a id="login" className="button" href={loginHref('/activity')}>
-            Log in
-          </a>
-        )}
-      </span>
-    </header>
+    <>
+      <div className="topbar">
+        <button type="button" aria-label="Open menu" id="menu" onClick={() => setOpen(true)}>
+          ☰
+        </button>
+        <span className="name">{title}</span>
+      </div>
+      <div className={'backdrop' + (open ? ' open' : '')} aria-hidden="true" onClick={() => setOpen(false)} />
+      <header className={'sidebar' + (open ? ' open' : '')}>
+        <div className="brand">
+          <div className="name" title={title}>
+            {title}
+          </div>
+          <div className="tagline">IRI Facility API</div>
+          <button type="button" className="close" aria-label="Close menu" onClick={() => setOpen(false)}>
+            ✕
+          </button>
+        </div>
+        <nav>
+          {link('/', 'Home')}
+          {session && link('/activity', 'My activity')}
+          {session && link('/submit', 'Submit a job')}
+          {session && link('/files', 'Files')}
+          <div className="group">Reference</div>
+          {link('/docs', 'Documentation')}
+          {link('/api-reference', 'API reference')}
+          {session?.admin && (
+            <>
+              <div className="group">Administration</div>
+              {link('/admin', 'Admin')}
+            </>
+          )}
+        </nav>
+        <div className="who">
+          {loading ? null : session ? (
+            <>
+              <span id="whoami" title={session.user}>
+                {session.user}
+              </span>
+              <button
+                id="logout"
+                type="button"
+                onClick={() =>
+                  (forgetToken(), logout(session.csrf_token)).then(
+                    () => window.location.assign('/'),
+                    () => window.location.assign('/'),
+                  )
+                }
+              >
+                Log out
+              </button>
+            </>
+          ) : (
+            <a id="login" className="button primary" href={loginHref('/activity')}>
+              Log in
+            </a>
+          )}
+        </div>
+      </header>
+    </>
   );
 }

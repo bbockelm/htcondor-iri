@@ -1,98 +1,134 @@
 'use client';
 
 import Link from 'next/link';
+import { useMemo } from 'react';
 
-import { fmtTime, type Row } from '@/lib/api';
+import { DataTable, type Column } from '@/components/DataTable';
+import { fmtShort, fmtTime, type Row } from '@/lib/api';
 
 export function StateBadge({ state }: { state: string }) {
   return <span className={`state state-${state}`}>{state}</span>;
 }
 
-/** IRI jobs and filesystem tasks, newest first. */
+/** A task id without its random suffix, for display. */
+export function shortID(r: Row): string {
+  return r.kind === 'task' ? r.id.split('-')[0] : r.id;
+}
+
+function what(r: Row): string {
+  return r.kind === 'task' ? `${r.operation ?? ''} ${r.path ?? ''}` : r.name || '';
+}
+
+function When({ t }: { t?: number }) {
+  if (!t) return null;
+  return (
+    <span className="num nowrap" title={fmtTime(t)}>
+      {fmtShort(t)}
+    </span>
+  );
+}
+
+/**
+ * IRI jobs and filesystem tasks, newest first, sortable by any column and
+ * narrowed by filter.
+ */
 export function ActivityTable({
   rows,
   showOwner,
   details,
   id,
+  filter,
+  empty,
 }: {
   rows: Row[];
   showOwner?: boolean;
   details?: boolean;
   id?: string;
+  filter?: string;
+  empty?: string;
 }) {
-  if (rows.length === 0)
-    return (
-      <p className="empty" id={id}>
-        None.
-      </p>
+  const columns = useMemo(() => {
+    const cols: Column<Row>[] = [
+      {
+        key: 'id',
+        label: 'ID',
+        width: '7.5rem',
+        sort: (r) => r.id,
+        text: (r) => r.id,
+        render: (r) => (
+          <span className="mono">
+            {details ? <Link href={`/activity/${r.kind}/${encodeURIComponent(r.id)}`}>{shortID(r)}</Link> : shortID(r)}
+          </span>
+        ),
+      },
+    ];
+    if (showOwner) {
+      cols.push({ key: 'kind', label: 'Kind', width: '4.5rem', sort: (r) => r.kind, render: (r) => r.kind });
+      cols.push({ key: 'owner', label: 'User', width: '7rem', sort: (r) => r.owner, render: (r) => r.owner });
+    }
+    cols.push(
+      {
+        key: 'what',
+        label: 'What',
+        sort: what,
+        text: (r) => `${what(r)} ${r.resource ?? ''} ${r.test ? 'test' : ''}`,
+        render: (r) => (
+          <>
+            {r.kind === 'task' ? (
+              <>
+                <code>{r.operation}</code> {r.path && <span className="mono">{r.path}</span>}
+              </>
+            ) : (
+              r.name || <span className="muted">(no name)</span>
+            )}
+            {r.resource && <span className="muted"> on {r.resource}</span>}
+            {r.test && (
+              <span className="state test-mark" title="A test job submitted from the web interface">
+                test
+              </span>
+            )}
+          </>
+        ),
+      },
+      {
+        key: 'state',
+        label: 'State',
+        width: '7.5rem',
+        sort: (r) => r.state,
+        render: (r) => <StateBadge state={r.state} />,
+      },
+      { key: 'exit', label: 'Exit', width: '4rem', sort: (r) => r.exit_code, render: (r) => <span className="num">{r.exit_code ?? ''}</span> },
+      { key: 'submitted', label: 'Submitted', width: '8.5rem', sort: (r) => r.submitted, text: (r) => fmtShort(r.submitted), render: (r) => <When t={r.submitted} /> },
+      { key: 'started', label: 'Started', width: '8.5rem', wideOnly: true, sort: (r) => r.started, text: (r) => fmtShort(r.started), render: (r) => <When t={r.started} /> },
+      {
+        key: 'finished',
+        label: 'Finished',
+        width: '8.5rem',
+        sort: (r) => r.finished,
+        text: (r) => fmtShort(r.finished),
+        render: (r) => (r.leaving ? <span className="muted small-text">leaving the queue</span> : <When t={r.finished} />),
+      },
+      {
+        key: 'details',
+        label: 'Details',
+        width: '24%',
+        wideOnly: true,
+        sort: (r) => (r.kind === 'task' ? r.result : r.message),
+        className: 'details',
+        render: (r) => (r.kind === 'task' ? r.result : r.message),
+      },
     );
+    return cols;
+  }, [showOwner, details]);
   return (
-    <table className="activity" id={id}>
-      <thead>
-        <tr>
-          <th>Kind</th>
-          <th>ID</th>
-          {showOwner && <th>User</th>}
-          <th>What</th>
-          <th>State</th>
-          <th>Exit</th>
-          <th>Submitted</th>
-          <th>Started</th>
-          <th>Finished</th>
-          <th>Details</th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((r) => (
-          <tr key={r.kind + r.id} data-kind={r.kind} data-owner={r.owner}>
-            <td>{r.kind}</td>
-            <td className="mono">
-              {details ? (
-                <Link href={`/activity/${r.kind}/${encodeURIComponent(r.id)}`}>{shortID(r)}</Link>
-              ) : (
-                shortID(r)
-              )}
-            </td>
-            {showOwner && <td>{r.owner}</td>}
-            <td>
-              {r.kind === 'task' ? (
-                <>
-                  <code>{r.operation}</code> {r.path && <span className="mono">{r.path}</span>}
-                  {r.resource && <span className="muted"> on {r.resource}</span>}
-                  {r.test && (
-                    <span className="state test-mark" title="A test job submitted from the web interface">
-                      test
-                    </span>
-                  )}
-                </>
-              ) : (
-                <>
-                  {r.name || <span className="muted">(no name)</span>}
-                  {r.resource && <span className="muted"> on {r.resource}</span>}
-                  {r.test && (
-                    <span className="state test-mark" title="A test job submitted from the web interface">
-                      test
-                    </span>
-                  )}
-                </>
-              )}
-            </td>
-            <td>
-              <StateBadge state={r.state} />
-            </td>
-            <td>{r.exit_code ?? ''}</td>
-            <td>{fmtTime(r.submitted)}</td>
-            <td>{fmtTime(r.started)}</td>
-            <td>{fmtTime(r.finished)}</td>
-            <td className="details">{r.kind === 'task' ? r.result : r.message}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
+    <DataTable
+      id={id}
+      rows={rows}
+      columns={columns}
+      rowKey={(r) => r.kind + ' ' + r.id}
+      rowAttrs={(r) => ({ 'data-kind': r.kind, 'data-owner': r.owner, 'data-id': r.id })}
+      filter={filter}
+      empty={empty ?? 'None.'}
+    />
   );
-}
-
-/** A task id without its random suffix, for display. */
-export function shortID(r: Row): string {
-  return r.kind === 'task' ? r.id.split('-')[0] : r.id;
 }

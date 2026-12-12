@@ -1,33 +1,19 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 
 import { ActivityTable } from '@/components/ActivityTable';
-import { loginHref, useJSON, useSession, type ActivityResponse, type Row } from '@/lib/api';
-import { applyEvents, recordEvent, useEvents } from '@/lib/events';
+import { PageHead } from '@/components/ui';
+import { loginHref, useSession, type Row } from '@/lib/api';
+import { useLiveActivity } from '@/lib/events';
 
 export default function Activity() {
-  const [version, setVersion] = useState(0);
-  const act = useJSON<ActivityResponse>('/web/api/activity', version);
-  const { session } = useSession();
-  // Live changes since the list was read; cleared when it is read again.
-  const [overlay, setOverlay] = useState(() => new Map<string, Row | null>());
-  useEffect(() => setOverlay(new Map()), [act]);
-  const live = useEvents(
-    (e) => {
-      if (e.type === 'reset') setVersion((v) => v + 1);
-      else
-        setOverlay((prev) => {
-          const next = new Map(prev);
-          recordEvent(next, e);
-          return next;
-        });
-    },
-    !!session,
-  );
-  if (act.state === 'loading') return <p>Loading…</p>;
-  if (act.state === 'error') {
-    if (act.error.status === 401)
+  const { session, loading } = useSession();
+  const { list, rows, live } = useLiveActivity('/web/api/activity', !!session);
+  const [filter, setFilter] = useState('');
+  if (list.state === 'loading' || loading) return <p className="muted">Loading…</p>;
+  if (list.state === 'error') {
+    if (list.error.status === 401)
       return (
         <p>
           <a className="button" href={loginHref('/activity')}>
@@ -38,39 +24,55 @@ export default function Activity() {
       );
     return (
       <section>
-        <h1>Activity of {session?.user}</h1>
-        <p className="error" id="activity-error">
-          {act.error.message}
+        <PageHead title={`Activity of ${session?.user ?? ''}`} />
+        <p className="notice bad" id="activity-error">
+          {list.error.message}
         </p>
       </section>
     );
   }
-  const { user, window_days, truncated } = act.data;
-  const rows = applyEvents(act.data.rows, overlay);
-  const pick = (kind: string, inQueue: boolean) => rows.filter((r) => r.kind === kind && r.in_queue === inQueue);
+  const { user, window_days, truncated } = list.data;
+  const pick = (kind: string, inQueue: boolean) => rows.filter((r: Row) => r.kind === kind && r.in_queue === inQueue);
+  const section = (id: string, title: string, items: Row[], empty: string) => (
+    <>
+      <div className="section-head">
+        <h2>{title}</h2>
+        <span className="count">{items.length}</span>
+      </div>
+      <ActivityTable id={id} rows={items} details filter={filter} empty={empty} />
+    </>
+  );
   return (
     <section>
-      <h1>Activity of {user}</h1>
-      <p className="muted">
-        Jobs and filesystem tasks you submitted through the IRI API: those in the queue now, and those that finished in the
-        last {window_days} days. Select an id for details.{' '}
-        <span className="muted" id="live" data-live={live ? 'on' : 'off'}>
-          {live ? 'Updates live.' : ''}
+      <PageHead
+        title={`Activity of ${user}`}
+        lede={`Jobs and filesystem tasks you submitted through the IRI API: those in the queue now, and those that finished in the last ${window_days} days. Select an ID for details.`}
+      >
+        <span className="live" id="live" data-live={live ? 'on' : 'off'}>
+          {live ? 'Updates live' : 'Not live'}
         </span>
-      </p>
+      </PageHead>
+      <div className="toolbar">
+        <input
+          id="activity-filter"
+          className="search"
+          type="search"
+          placeholder="Filter by ID, name, state, path…"
+          aria-label="Filter the tables"
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+        />
+        <span className="muted small-text">Select a column heading to sort.</span>
+      </div>
       {truncated && (
         <p className="notice" id="truncated">
           There are more than this page can show; these are the newest.
         </p>
       )}
-      <h2>Jobs in the queue</h2>
-      <ActivityTable id="jobs-current" rows={pick('job', true)} details />
-      <h2>Job history</h2>
-      <ActivityTable id="jobs-history" rows={pick('job', false)} details />
-      <h2>Filesystem tasks in the queue</h2>
-      <ActivityTable id="tasks-current" rows={pick('task', true)} details />
-      <h2>Filesystem task history</h2>
-      <ActivityTable id="tasks-history" rows={pick('task', false)} details />
+      {section('jobs-current', 'Jobs in the queue', pick('job', true), 'No jobs in the queue.')}
+      {section('jobs-history', 'Job history', pick('job', false), `No jobs finished in the last ${window_days} days.`)}
+      {section('tasks-current', 'Filesystem tasks in the queue', pick('task', true), 'No tasks in the queue.')}
+      {section('tasks-history', 'Filesystem task history', pick('task', false), `No tasks finished in the last ${window_days} days.`)}
     </section>
   );
 }

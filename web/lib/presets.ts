@@ -17,6 +17,10 @@ export interface JobSpec {
 export interface Preset {
   id: string;
   title: string;
+  /** One line on what it shows. */
+  blurb: string;
+  /** The command it runs, for display. */
+  command: string;
   /** The integer parameter's name, with its bounds and default. */
   param?: string;
   min?: number;
@@ -43,10 +47,18 @@ function base(name: string, exe: string, args: string[], seconds: number, nodes 
 }
 
 export const presets: Preset[] = [
-  { id: 'hello', title: 'Hello world: print a greeting', spec: (_, f) => base('hello', '/bin/echo', [`Hello from ${f}!`], 0) },
+  {
+    id: 'hello',
+    title: 'Hello world',
+    blurb: 'Print a greeting: checks that a job runs and its output comes back.',
+    command: '/bin/echo Hello',
+    spec: (_, f) => base('hello', '/bin/echo', [`Hello from ${f}!`], 0),
+  },
   {
     id: 'sleep',
-    title: 'Sleep for a number of seconds',
+    title: 'Sleep',
+    blurb: 'Run for a number of seconds: watch a job go from queued to running to done.',
+    command: '/bin/sleep N',
     param: 'seconds',
     min: 1,
     max: 600,
@@ -56,6 +68,8 @@ export const presets: Preset[] = [
   {
     id: 'exit',
     title: 'Exit with a code',
+    blurb: 'End with an exit code: see how a failed job is reported.',
+    command: '/bin/sh -c "exit N"',
     param: 'code',
     min: 0,
     max: 255,
@@ -64,7 +78,9 @@ export const presets: Preset[] = [
   },
   {
     id: 'multinode',
-    title: "Print each node's host name, on two nodes",
+    title: 'Two nodes',
+    blurb: "Print each node's host name, on two nodes.",
+    command: '/bin/hostname',
     multinode: true,
     spec: () => base('multinode', '/bin/hostname', [], 0, 2),
   },

@@ -4,13 +4,18 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 
 import { StateBadge, shortID } from '@/components/ActivityTable';
-import { fmtTime, loginHref, useJSON, useSession, type Row } from '@/lib/api';
+import { JobSpecView } from '@/components/JobSpecView';
+import { Disclosure, PageHead, Panel, Spinner } from '@/components/ui';
+import { fmtDuration, fmtTime, loginHref, useJSON, useSession, type Row } from '@/lib/api';
 import { useEvents } from '@/lib/events';
 import { useFacility } from '@/lib/facility';
 import { usePathParams } from '@/lib/path';
 import { apiJSON } from '@/lib/token';
 
 const cancellable = new Set(['new', 'queued', 'active', 'held']);
+
+/** How long a job just submitted may take to reach the activity list. */
+const appearWithin = 3 * 60_000;
 
 /** The job or task as the IRI API answers it, as the user. */
 function useFromAPI(kind: string, id: string, version: number): { path: string; data: unknown; problem: string } | null {
@@ -49,6 +54,21 @@ interface Detail extends Row {
   output?: unknown;
 }
 
+/** Whether this page was opened right after a submit (?submitted=<ms>), and still within the wait. */
+function useJustSubmitted(): boolean {
+  const [v, setV] = useState(false);
+  useEffect(() => {
+    const at = Number(new URLSearchParams(window.location.search).get('submitted'));
+    if (!at) return;
+    const left = at + appearWithin - Date.now();
+    if (left <= 0) return;
+    setV(true);
+    const t = setTimeout(() => setV(false), left);
+    return () => clearTimeout(t);
+  }, []);
+  return v;
+}
+
 export default function DetailPage() {
   const where = usePathParams('activity');
   const path = where && where[0] ? `/web/api/activity/${encodeURIComponent(where[0])}/${encodeURIComponent(where[1])}` : null;
@@ -57,6 +77,7 @@ export default function DetailPage() {
   const { session } = useSession();
   const kind = where?.[0] ?? '';
   const id = where?.[1] ?? '';
+  const justSubmitted = useJustSubmitted();
   // Read again when the stream says this job or task changed.
   const live = useEvents(
     (e) => {
@@ -67,8 +88,47 @@ export default function DetailPage() {
   );
   const api = useFromAPI(kind, id, version);
   const [problem, setProblem] = useState('');
+  const waiting = justSubmitted && d.state === 'error' && d.error.status === 404;
+  // A job just submitted reaches the activity list a moment later: read
+  // again every 1.5 s until it is there, besides what the stream says.
+  useEffect(() => {
+    if (!waiting) return;
+    const t = setTimeout(() => setVersion((v) => v + 1), 1_500);
+    return () => clearTimeout(t);
+  }, [waiting, d]);
+
   if (where && !where[0]) return <p className="error">No such page.</p>;
-  if (!where || d.state === 'loading') return <p>Loading…</p>;
+  const noun = kind === 'task' ? 'Task' : 'Job';
+  const crumbs = (
+    <>
+      <Link href="/activity">Activity</Link> / {kind || '…'}
+    </>
+  );
+  const liveMark = (
+    <span className="live" id="live" data-live={live ? 'on' : 'off'}>
+      {live ? 'Updates live' : 'Not live'}
+    </span>
+  );
+  if (!where || d.state === 'loading' || waiting) {
+    if (!waiting) return <p className="muted">Loading…</p>;
+    return (
+      <section>
+        <PageHead crumbs={crumbs} title={`${noun} ${id}`}>
+          <span className="state state-submitting">submitted</span>
+          {liveMark}
+        </PageHead>
+        <Panel id="detail-pending">
+          <div className="statusline">
+            <Spinner label="waiting" />
+            <span>
+              Submitted. Waiting for {kind} <span className="mono">{id}</span> to appear in your activity; this page fills in
+              when it does.
+            </span>
+          </div>
+        </Panel>
+      </section>
+    );
+  }
   if (d.state === 'error') {
     if (d.error.status === 401)
       return (
@@ -79,17 +139,13 @@ export default function DetailPage() {
           to see this.
         </p>
       );
-    // A job just submitted reaches the activity a moment later: the
-    // stream says when.
     return (
       <section>
-        <p className="error" id="detail-error">
+        <PageHead crumbs={crumbs} title={`${noun} ${id}`}>
+          {liveMark}
+        </PageHead>
+        <p className="notice bad" id="detail-error">
           {d.error.message}
-        </p>
-        <p className="muted">
-          <span id="live" data-live={live ? 'on' : 'off'}>
-            {live ? 'Updates live.' : ''}
-          </span>
         </p>
         <Link href="/activity">Back to your activity</Link>
       </section>
@@ -103,78 +159,145 @@ export default function DetailPage() {
     if (!a.ok) setProblem(a.problem);
     else setVersion((v) => v + 1);
   };
+  const ran = r.started && (r.finished || Date.now() / 1000) - r.started;
   return (
     <section>
-      <p className="muted">
-        <Link href="/activity">Activity</Link> / {r.kind}
-      </p>
-      <h1 id="detail-title">
-        {r.kind === 'job' ? 'Job' : 'Task'} {shortID(r)} <StateBadge state={r.state} />
-      </h1>
-      <p className="muted">
-        <span id="live" data-live={live ? 'on' : 'off'}>
-          {live ? 'Updates live.' : ''}
-        </span>
+      <PageHead
+        crumbs={crumbs}
+        title={
+          <span id="detail-title">
+            {noun} {shortID(r)} <StateBadge state={r.state} />
+          </span>
+        }
+      >
         {r.test && <span className="state test-mark">test</span>}
+        {liveMark}
         {r.kind === 'job' && cancellable.has(r.state) && api?.data != null && (
-          <>
-            {' '}
-            <button id="cancel" type="button" onClick={() => void cancel()}>
-              Cancel job
-            </button>
-          </>
+          <button id="cancel" type="button" className="danger" onClick={() => void cancel()}>
+            Cancel job
+          </button>
         )}
-      </p>
+      </PageHead>
       {problem && (
-        <p className="error" id="detail-problem">
+        <p className="notice bad" id="detail-problem">
           {problem}
         </p>
       )}
-      <table className="small" id="detail">
-        <tbody>
-          <tr><th>ID</th><td className="mono">{r.id}</td></tr>
-          {r.name && <tr><th>Name</th><td>{r.name}</td></tr>}
-          {r.operation && <tr><th>Operation</th><td><code>{r.operation}</code></td></tr>}
-          {r.path && <tr><th>Path</th><td className="mono">{r.path}</td></tr>}
-          {r.resource && <tr><th>Resource</th><td>{r.resource}</td></tr>}
-          <tr><th>State</th><td>{r.state}{r.message ? ` — ${r.message}` : ''}</td></tr>
-          {r.exit_code !== undefined && <tr><th>Exit code</th><td>{r.exit_code}</td></tr>}
-          {r.hold_reason && <tr><th>Hold reason</th><td>{r.hold_reason}</td></tr>}
-          <tr><th>Submitted</th><td>{fmtTime(r.submitted)}</td></tr>
-          <tr><th>Started</th><td>{fmtTime(r.started)}</td></tr>
-          <tr><th>Finished</th><td>{fmtTime(r.finished)}</td></tr>
-          <tr><th>Where</th><td>{r.in_queue ? 'in the queue' : 'history'}</td></tr>
-          {r.notes && <tr><th>Notes</th><td>{r.notes.join('; ')}</td></tr>}
-        </tbody>
-      </table>
+      {r.hold_reason && (
+        <p className="notice" id="hold-reason">
+          Held: {r.hold_reason}
+        </p>
+      )}
+      <div className="grid cols-2">
+        <Panel title="Summary">
+          <dl className="facts" id="detail">
+            <div>
+              <dt>ID</dt>
+              <dd className="mono">{r.id}</dd>
+            </div>
+            {r.name && (
+              <div>
+                <dt>Name</dt>
+                <dd>{r.name}</dd>
+              </div>
+            )}
+            {r.operation && (
+              <div>
+                <dt>Operation</dt>
+                <dd>
+                  <code>{r.operation}</code>
+                </dd>
+              </div>
+            )}
+            {r.path && (
+              <div>
+                <dt>Path</dt>
+                <dd className="mono">{r.path}</dd>
+              </div>
+            )}
+            {r.resource && (
+              <div>
+                <dt>Resource</dt>
+                <dd>{r.resource}</dd>
+              </div>
+            )}
+            <div>
+              <dt>State</dt>
+              <dd>
+                {r.state}
+                {r.message ? ` — ${r.message}` : ''}
+              </dd>
+            </div>
+            {r.exit_code !== undefined && (
+              <div>
+                <dt>Exit code</dt>
+                <dd className="num">{r.exit_code}</dd>
+              </div>
+            )}
+            <div>
+              <dt>Submitted</dt>
+              <dd>{fmtTime(r.submitted) || '—'}</dd>
+            </div>
+            <div>
+              <dt>Started</dt>
+              <dd>{fmtTime(r.started) || '—'}</dd>
+            </div>
+            <div>
+              <dt>Finished</dt>
+              <dd>{fmtTime(r.finished) || '—'}</dd>
+            </div>
+            {ran ? (
+              <div>
+                <dt>Ran for</dt>
+                <dd>{fmtDuration(ran)}</dd>
+              </div>
+            ) : null}
+            <div>
+              <dt>Where</dt>
+              <dd>{r.in_queue ? 'in the queue' : 'history'}</dd>
+            </div>
+            {r.notes && (
+              <div>
+                <dt>Notes</dt>
+                <dd>
+                  <ul>
+                    {r.notes.map((n, i) => (
+                      <li key={i}>{n}</li>
+                    ))}
+                  </ul>
+                </dd>
+              </div>
+            )}
+          </dl>
+        </Panel>
+        {r.job_spec !== undefined && (
+          <Panel title="Job specification">
+            <JobSpecView spec={r.job_spec} id="job-spec-view" />
+          </Panel>
+        )}
+        {r.kind === 'task' && (
+          <Panel title="Result">
+            {r.output === undefined ? (
+              <p className="empty">{r.result || 'No result yet.'}</p>
+            ) : (
+              <pre id="task-output">{typeof r.output === 'string' ? r.output : JSON.stringify(r.output, null, 2)}</pre>
+            )}
+          </Panel>
+        )}
+      </div>
       {r.job_spec !== undefined && (
-        <>
-          <h2>Job specification</h2>
+        <Disclosure summary="Job specification as JSON" id="job-spec-json">
           <pre id="job-spec">{JSON.stringify(r.job_spec, null, 2)}</pre>
-        </>
+        </Disclosure>
       )}
       {r.request !== undefined && (
-        <>
-          <h2>Request</h2>
+        <Disclosure summary="Request as JSON" id="task-request-json">
           <pre id="task-request">{JSON.stringify(r.request, null, 2)}</pre>
-        </>
+        </Disclosure>
       )}
-      {r.kind === 'task' && (
-        <>
-          <h2>Result</h2>
-          {r.output === undefined ? (
-            <p className="empty">{r.result || 'No result yet.'}</p>
-          ) : (
-            <pre id="task-output">{typeof r.output === 'string' ? r.output : JSON.stringify(r.output, null, 2)}</pre>
-          )}
-        </>
-      )}
-      <details id="api-answer">
-        <summary>
-          From the IRI API: <code>GET {api?.path ?? '…'}</code>
-        </summary>
+      <Disclosure summary="From the IRI API" aside={<code>GET {api?.path ?? '…'}</code>} id="api-answer">
         {api == null ? <p>Loading…</p> : api.problem ? <p className="error">{api.problem}</p> : <pre>{JSON.stringify(api.data, null, 2)}</pre>}
-      </details>
+      </Disclosure>
     </section>
   );
 }
