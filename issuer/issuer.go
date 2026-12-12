@@ -265,8 +265,13 @@ func SigningKey(keys []keystore.Key, t time.Time) (keystore.Key, error) {
 		if !k.Signing(t) {
 			continue
 		}
+		// Times have one-second resolution, so a key rotate adds with
+		// -now can tie with the one it retires; the key not retiring
+		// wins a tie.
+		tie := k.ActiveFrom.Equal(best.ActiveFrom) && k.Created.Equal(best.Created)
 		if !found || k.ActiveFrom.After(best.ActiveFrom) ||
-			(k.ActiveFrom.Equal(best.ActiveFrom) && k.Created.After(best.Created)) {
+			(k.ActiveFrom.Equal(best.ActiveFrom) && k.Created.After(best.Created)) ||
+			(tie && k.RetireAt.IsZero() && !best.RetireAt.IsZero()) {
 			best, found = k, true
 		}
 	}
