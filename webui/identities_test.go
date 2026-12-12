@@ -524,6 +524,14 @@ func TestBrowserProof(t *testing.T) {
 		t.Fatalf("links %+v", list.Links)
 	}
 
+	// An ID token carrying another nonce is refused.
+	u, _ := url.Parse(start())
+	q := u.Query()
+	q.Set("nonce", "not-the-links")
+	u.RawQuery = q.Encode()
+	if loc := b.callback(b.authorize(u.String(), "cilogon-nonce", "allow")); loc != "/identities?link_error=verification" {
+		t.Errorf("another nonce went to %s", loc)
+	}
 	// A login at the issuer from before the link began is stale.
 	le.iss.SetSubjectClaims("cilogon-old", map[string]any{"auth_time": time.Now().Add(-time.Hour).Unix()})
 	cb = b.authorize(start(), "cilogon-old", "allow")
