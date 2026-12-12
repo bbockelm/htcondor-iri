@@ -24,8 +24,16 @@ var (
 	base     = flag.String("base", "http://127.0.0.1:8443", "server root URL")
 	aliceTok = flag.String("alice-token", "", "file holding alice's bearer token")
 	bobTok   = flag.String("bob-token", "", "file holding bob's bearer token")
-	workDir  = flag.String("dir", "/home/alice/iri-compute", "alice's working directory for the jobs")
-	deadline = flag.Duration("deadline", 4*time.Minute, "how long a job may take to reach its final state")
+	// Tokens the mapfile does not map: the mapping service maps the first
+	// to alice and the second to no one.
+	calloutTok  = flag.String("callout-token", "", "file holding a token only the mapping service maps (to alice)")
+	unmappedTok = flag.String("unmapped-token", "", "file holding a token neither the mapfile nor the mapping service maps")
+	// AmSC Keycards from a provider with no project map: the mapping
+	// service maps the first to alice and the second to no one.
+	keycardTok         = flag.String("keycard-token", "", "file holding a Keycard the mapping service maps (to alice)")
+	keycardUnmappedTok = flag.String("keycard-unmapped-token", "", "file holding a Keycard the mapping service does not map")
+	workDir            = flag.String("dir", "/home/alice/iri-compute", "alice's working directory for the jobs")
+	deadline           = flag.Duration("deadline", 4*time.Minute, "how long a job may take to reach its final state")
 )
 
 type caller struct {
@@ -283,6 +291,34 @@ func main() {
 	result("foreign-404", rg.status == 404 && rc.status == 404 && rl.status == 200 && !sawAlice && sawOwn,
 		"get=%d cancel=%d list=%d (%d jobs, alice's listed=%v, bob's own just-submitted job listed=%v)",
 		rg.status, rc.status, rl.status, len(bobList), sawAlice, sawOwn)
+
+	// A token only the mapping service maps acts as alice: it sees her job.
+	// One neither maps is refused.
+	if *calloutTok != "" {
+		viaService := caller{"alice via the mapping service", readToken(*calloutTok)}
+		rv, err := viaService.do("GET", statusPath(okID), nil, nil)
+		result("mapping-service", err == nil && rv.status == 200 && str(rv.json(), "id") == okID,
+			"GET alice's job %s with a token the mapping service maps: %d %v", okID, rv.status, err)
+	}
+	if *unmappedTok != "" {
+		nobody := caller{"unmapped", readToken(*unmappedTok)}
+		ru, err := nobody.do("GET", statusPath(okID), nil, nil)
+		result("mapping-service-unmapped", err == nil && ru.status == 401,
+			"GET alice's job with a token neither the mapfile nor the mapping service maps: %d %v", ru.status, err)
+	}
+
+	if *keycardTok != "" {
+		kc := caller{"alice's Keycard via the mapping service", readToken(*keycardTok)}
+		rv, err := kc.do("GET", statusPath(okID), nil, nil)
+		result("mapping-service-keycard", err == nil && rv.status == 200 && str(rv.json(), "id") == okID,
+			"GET alice's job %s with a Keycard the mapping service maps: %d %v", okID, rv.status, err)
+	}
+	if *keycardUnmappedTok != "" {
+		kc := caller{"unmapped Keycard", readToken(*keycardUnmappedTok)}
+		ru, err := kc.do("GET", statusPath(okID), nil, nil)
+		result("mapping-service-keycard-unmapped", err == nil && ru.status == 401,
+			"GET alice's job with a Keycard the mapping service does not map: %d %v", ru.status, err)
+	}
 
 	// A failing job and a long one.
 	r = submit(alice, shJob("fail", "echo failing >&2; exit 3"), "")

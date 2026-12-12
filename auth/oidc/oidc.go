@@ -1,13 +1,17 @@
 // Package oidc authenticates bearer JWTs from any OIDC issuer and maps
-// them to local users with an HTCondor mapfile.
+// them to local users with an HTCondor mapfile, a mapping service
+// (package mapcallout), or both.
 //
 // A token is accepted when its signature verifies against the issuer's
 // JWKS with an asymmetric algorithm from an allow-list, iss is the
 // configured issuer, aud is an exact match (non-empty, and every value in
 // it is a configured audience), exp is present and not past, nbf and iat
 // are not in the future (with a small leeway), sub is present, and the
-// mapfile maps "<iss>,<sub>" under the configured method (SCITOKENS by
-// default, the form HTCondor uses for SciTokens) to a non-empty user.
+// identity maps to a non-empty user: the mapfile is looked up first, under
+// the configured method (SCITOKENS by default, the form HTCondor uses for
+// SciTokens) with the principal "<iss>,<sub>"; when it has no match, or
+// there is no mapfile, the mapping service is asked. An unreadable
+// mapfile or a failed mapping request refuses the token.
 //
 // A mapfile line looks like
 //
@@ -28,6 +32,7 @@ import (
 	"github.com/htcondor/golang-htcondor/mapfile"
 
 	"github.com/bbockelm/htcondor-iri/auth/jwtauth"
+	"github.com/bbockelm/htcondor-iri/auth/mapcallout"
 	"github.com/bbockelm/htcondor-iri/internal/reload"
 	"github.com/bbockelm/htcondor-iri/principal"
 )
@@ -64,6 +69,9 @@ type Config struct {
 	Mapfile string
 	// MapfileMethod is the method column to look up (default SCITOKENS).
 	MapfileMethod string
+	// Callout is the mapping service, asked when the mapfile has no
+	// match. At least one of Mapfile and Callout is required.
+	Callout *mapcallout.Client
 
 	HTTPClient *http.Client
 	Logger     *slog.Logger
@@ -75,11 +83,12 @@ type Authenticator struct {
 	cfg      Config
 	keys     *jwtauth.KeySource
 	verifier *jwtauth.Verifier
-	mapfile  *reload.File[*mapfile.MapFile]
+	mapfile  *reload.File[*mapfile.MapFile] // nil: no mapfile
 }
 
 // New returns an Authenticator. It reads the mapfile now and fails if it
-// is missing or invalid; it does not contact the issuer.
+// is missing or invalid; it contacts neither the issuer nor the mapping
+// service.
 func New(cfg Config) (*Authenticator, error) {
 	if cfg.Issuer == "" {
 		return nil, errors.New("oidc: issuer is required")
@@ -87,8 +96,8 @@ func New(cfg Config) (*Authenticator, error) {
 	if len(cfg.Audiences) == 0 {
 		return nil, errors.New("oidc: at least one audience is required")
 	}
-	if cfg.Mapfile == "" {
-		return nil, errors.New("oidc: a mapfile is required")
+	if cfg.Mapfile == "" && cfg.Callout == nil {
+		return nil, errors.New("oidc: a mapfile or a mapping URL is required")
 	}
 	if cfg.MapfileMethod == "" {
 		cfg.MapfileMethod = DefaultMapfileMethod
@@ -125,11 +134,13 @@ func New(cfg Config) (*Authenticator, error) {
 	if err != nil {
 		return nil, fmt.Errorf("oidc: %w", err)
 	}
-	mf, err := reload.New(cfg.Mapfile, mapfile.Load)
-	if err != nil {
-		return nil, fmt.Errorf("oidc: mapfile: %w", err)
+	a := &Authenticator{cfg: cfg, keys: keys, verifier: v}
+	if cfg.Mapfile != "" {
+		if a.mapfile, err = reload.New(cfg.Mapfile, mapfile.Load); err != nil {
+			return nil, fmt.Errorf("oidc: mapfile: %w", err)
+		}
 	}
-	return &Authenticator{cfg: cfg, keys: keys, verifier: v, mapfile: mf}, nil
+	return a, nil
 }
 
 // Issuer returns the configured issuer.
@@ -141,23 +152,19 @@ func (a *Authenticator) Authenticate(ctx context.Context, bearer string) (princi
 	if err != nil {
 		return principal.Principal{}, err
 	}
-	return a.mapClaims(claims)
+	return a.mapClaims(ctx, claims)
 }
 
-// mapClaims maps verified claims to a local user with the mapfile.
-func (a *Authenticator) mapClaims(claims jwtauth.Claims) (principal.Principal, error) {
+// mapClaims maps verified claims to a local user: the mapfile, then the
+// mapping service.
+func (a *Authenticator) mapClaims(ctx context.Context, claims jwtauth.Claims) (principal.Principal, error) {
 	sub, _ := claims.String("sub")
 	if sub == "" {
 		return principal.Principal{}, ErrMissingSubject
 	}
-	mf, err := a.mapfile.Get()
+	user, err := a.mapUser(ctx, claims, sub)
 	if err != nil {
-		a.cfg.Logger.Error("oidc: mapfile unusable", "provider", a.cfg.Name, "error", err)
-		return principal.Principal{}, fmt.Errorf("oidc: mapfile: %w", err)
-	}
-	user, ok := mf.Map(a.cfg.MapfileMethod, claims.Issuer+","+sub)
-	if !ok || user == "" {
-		return principal.Principal{}, fmt.Errorf("%w: %s,%s", ErrUnmapped, claims.Issuer, sub)
+		return principal.Principal{}, err
 	}
 	return principal.Principal{
 		LocalUser: user,
@@ -232,5 +239,30 @@ func (t *IDTokens) Verify(ctx context.Context, raw, nonce string) (principal.Pri
 	if nonce == "" || subtle.ConstantTimeCompare([]byte(got), []byte(nonce)) != 1 {
 		return principal.Principal{}, ErrNonce
 	}
-	return t.a.mapClaims(claims)
+	return t.a.mapClaims(ctx, claims)
+}
+
+// mapUser looks the identity up in the mapfile, then asks the mapping
+// service.
+func (a *Authenticator) mapUser(ctx context.Context, claims jwtauth.Claims, sub string) (string, error) {
+	if a.mapfile != nil {
+		mf, err := a.mapfile.Get()
+		if err != nil {
+			a.cfg.Logger.Error("oidc: mapfile unusable", "provider", a.cfg.Name, "error", err)
+			return "", fmt.Errorf("oidc: mapfile: %w", err)
+		}
+		if user, ok := mf.Map(a.cfg.MapfileMethod, claims.Issuer+","+sub); ok && user != "" {
+			return user, nil
+		}
+	}
+	if a.cfg.Callout != nil {
+		user, ok, err := a.cfg.Callout.Map(ctx, claims.Issuer, sub, claims.Raw)
+		if err != nil {
+			return "", fmt.Errorf("oidc: %w", err)
+		}
+		if ok {
+			return user, nil
+		}
+	}
+	return "", fmt.Errorf("%w: %s,%s", ErrUnmapped, claims.Issuer, sub)
 }

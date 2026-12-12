@@ -16,10 +16,11 @@ import (
 // What needed root has been read before: the signing key, the TLS key
 // pair, IRI_LOG, the listener; off-host, the issuer keystore has been
 // given to IRI_SERVICE_USER. After the drop, files the server re-reads
-// while running (the OIDC mapfile, the AmSC project map, both reloaded
-// when they change) must be readable by IRI_SERVICE_USER, and a replaced
-// signing key or TLS key takes effect only on restart; condor_reconfig
-// changes nothing, since the configuration is read at start only.
+// while running (the OIDC mapfile, the mapping service's token file, the
+// AmSC project map, all reloaded when they change) must be readable by
+// IRI_SERVICE_USER, and a replaced signing key or TLS key takes effect
+// only on restart; condor_reconfig changes nothing, since the
+// configuration is read at start only.
 func dropPrivileges(cfg *config.Config, log *slog.Logger) error {
 	if !privdrop.Applies(cfg.DropPrivileges) {
 		if os.Geteuid() == 0 {

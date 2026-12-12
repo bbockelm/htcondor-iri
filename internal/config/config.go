@@ -126,9 +126,10 @@ type AuthProvider struct {
 	Name       string
 	Type       AuthType // IRI_AUTH_<name>_TYPE
 	Audience   string   // IRI_AUTH_<name>_AUDIENCE (required)
-	ProjectMap string   // IRI_AUTH_<name>_PROJECT_MAP (amsc_keycard: required)
+	ProjectMap string   // IRI_AUTH_<name>_PROJECT_MAP (amsc_keycard: this or MappingURL)
 	Issuer     string   // IRI_AUTH_<name>_ISSUER (required)
-	Mapfile    string   // IRI_AUTH_<name>_MAPFILE (oidc: required)
+	Mapfile    string   // IRI_AUTH_<name>_MAPFILE (oidc: this or MappingURL)
+	MappingURL string   // IRI_AUTH_<name>_MAPPING_URL
 }
 
 // Knob returns the name of the provider's knob with the given suffix,
@@ -395,6 +396,7 @@ func FromParams(p Params) (*Config, error) {
 		ap.ProjectMap = r.str(ap.Knob("PROJECT_MAP"), "")
 		ap.Issuer = r.str(ap.Knob("ISSUER"), "")
 		ap.Mapfile = r.str(ap.Knob("MAPFILE"), "")
+		ap.MappingURL = r.str(ap.Knob("MAPPING_URL"), "")
 		if ap.Type == AuthAmscKeycard || ap.Type == AuthOIDC {
 			r.required(ap.Knob("ISSUER"), ap.Issuer)
 			if ap.Issuer != "" {
@@ -404,9 +406,13 @@ func FromParams(p Params) (*Config, error) {
 		}
 		switch ap.Type {
 		case AuthAmscKeycard:
-			r.required(ap.Knob("PROJECT_MAP"), ap.ProjectMap)
+			if ap.ProjectMap == "" && ap.MappingURL == "" {
+				r.errf(ap.Knob("PROJECT_MAP"), "is required unless %s is set", ap.Knob("MAPPING_URL"))
+			}
 		case AuthOIDC:
-			r.required(ap.Knob("MAPFILE"), ap.Mapfile)
+			if ap.Mapfile == "" && ap.MappingURL == "" {
+				r.errf(ap.Knob("MAPFILE"), "is required unless %s is set", ap.Knob("MAPPING_URL"))
+			}
 		case "":
 			r.errf(ap.Knob("TYPE"), "is required (amsc_keycard or oidc)")
 		default:
