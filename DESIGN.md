@@ -23,7 +23,7 @@ The repository is separate from golang-htcondor and imports golang-htcondor as a
 - Run unmodified IRI clients against it: the AmSC toolkit (`amscrot-py`), the generated `amsc-iri-v2` client, and the IRI example scripts.
 - Pass IRI's own validator (`verification/site-validation.py`) with only the operations we declare unimplemented failing.
 - Accept AmSC Keycard tokens, the identity that IRI clients already carry across facilities.
-- Keep state in HTCondor wherever HTCondor already holds it: jobs, tasks and idempotency keys live in the schedd.
+- Keep state in HTCondor wherever HTCondor already holds it: jobs, tasks and idempotency keys live in the schedd, and reads come from its htcondordb mirror.
 
 ### Non-goals
 
@@ -65,9 +65,9 @@ Practice at the existing facilities: ALCF answers `501` for `ResourceSpec` field
 │        │                                                     │
 │   Compute (AP | CE)   Tasks   Account   Status   Storage      │
 │        │                │                  │                 │
-│        │                │                  └── SQLite        │
-│        │                │                    (incidents,     │
-│        │                │                     events, keys)  │
+│        │                │                  └── htcondordb    │
+│        │                │                    (mirror reads,  │
+│        │                │                     incidents)     │
 └────────┼────────────────┼────────────────────────────────────┘
          │ cedar, authenticated as the mapped user
          ▼
@@ -89,7 +89,7 @@ Practice at the existing facilities: ALCF answers `501` for `ResourceSpec` field
 - `fsop`: the filesystem operations themselves, on `os.Root`. Runs inside a task job, never in the server.
 - `account/htcondor`, `account/slurm`: `Account` sources. The choice is a config setting, not tied to mode.
 - `auth/amsc`, `auth/oidc`: `Authenticator` implementations.
-- `store`: the SQLite store and its envelope encryption (section 3.5).
+- `store`: incidents and events as htcondordb tables, and the off-host issuer keystore with its envelope encryption (section 3.5).
 - `cmd/htcondor-iri`: the single binary, with the subcommands in section 3.6.
 
 If htcondor-api later wants to serve IRI, it mounts the `iri` handler with its own `Authenticator` and nothing else moves.
@@ -106,12 +106,13 @@ The served `/api/v2/openapi.json` is the official document plus a deployment ove
 - `github.com/htcondor/golang-htcondor/webapi/idempotency`: the submission idempotency guard (section 4.10).
 - `github.com/PelicanPlatform/classad/collections/crypt`: envelope encryption (section 3.5).
 - golang-cedar `security`: IDTOKEN minting and client security configuration.
+- `github.com/PelicanPlatform/classad/dbrpc`: the htcondordb client.
 - Not `webapi/httpserver`. Its auth is built for browser sessions and API keys, and importing it pulls in the whole webapp.
 
-Two small upstream changes in golang-htcondor come first:
+Two small upstream changes come first:
 
-- export the master-key helpers that `webapi/httpserver/masterkey.go` keeps unexported (`signingKEKs`, `openOrCreateMaster`), so htcondor-iri uses them instead of a third copy;
-- if the history half of `idempotency.Lookups` needs a schedd-history implementation, add it beside the htcondordb one.
+- export the master-key helpers that `webapi/httpserver/masterkey.go` keeps unexported (`signingKEKs`, `openOrCreateMaster`), so the off-host keystore uses them instead of a third copy;
+- in htcondordb: configured owner identities for tables written by an external client, so only htcondor-iri can write its tables (section 3.5).
 
 ### 3.4 Configuration
 
@@ -155,16 +156,18 @@ IRI_AUTH_cilogon_MAPFILE = /etc/htcondor-iri/cilogon.map
 IRI_ACCOUNT_SOURCE = htcondor           # htcondor, slurm or none
 IRI_ACCOUNT_ATTRIBUTE = ProjectName
 
+# htcondordb on the schedd host (ScheddSync mode); empty = locate it through the collector
+IRI_HTCONDORDB_ADDRESS =
+
 # Idempotency (section 4.10)
-IRI_IDEMPOTENCY = AUTO                  # NONE, QUEUE, FULL or AUTO
 IRI_IDEMPOTENCY_HISTORY_WINDOW = 86400  # seconds
 
-IRI_STATE_DIR = /var/lib/htcondor-iri
+IRI_STATE_DIR = /var/lib/htcondor-iri   # off-host only: the issuer keystore
 ```
 
 Resource ids are UUIDv5 values derived from the facility short name and the resource's configured name, so they survive restarts and reinstalls. `htcondor-iri config check` prints them.
 
-Static facts come from configuration. Facts that operators change while the service runs (incidents and events) live in SQLite and are managed with the CLI.
+Static facts come from configuration. Facts that operators change while the service runs (incidents and events) live in htcondordb and are managed with the CLI.
 
 ### 3.5 State
 
@@ -173,14 +176,18 @@ Static facts come from configuration. Facts that operators change while the serv
 | Facility, sites, resources, roots, auth, policy | HTCondor configuration | Static, admin-owned. |
 | Jobs | Schedd queue and history | They are HTCondor jobs. |
 | Filesystem tasks | Schedd queue and history (local-universe jobs, section 4.9) | Durable, run as the user, no second task store. |
-| Idempotency keys | `IdempotencyKey` job attribute; queue, plus history from htcondordb if present | The guard golang-htcondor already ships (section 4.10). |
-| Incidents, events | SQLite in `IRI_STATE_DIR` | Changed at runtime by operators. |
-| SciTokens issuer keys (off-host) | SQLite, sealed | A secret that must survive restarts. |
-| Master key wrappings | SQLite | The envelope below. |
+| Idempotency keys | `IdempotencyKey` job attribute; the live queue, and history from htcondordb | The guard golang-htcondor already ships (section 4.10). |
+| Job and task reads (status, history, listings, usage) | htcondordb mirror | No schedd load from polling clients. |
+| Incidents, events | htcondordb tables `iri_incidents`, `iri_events` | Changed at runtime by operators. |
+| SciTokens issuer keys (off-host) | Local keystore on the IRI host, sealed | A secret that must survive restarts and must not be readable through htcondordb. |
 
-**Why SQLite and not htcondordb.** htcondordb is optional here. When an AP runs it in ScheddSync mode, the idempotency guard uses it as its history source. CEs normally don't run it, and the rows above (a few incidents, events and keys) don't justify making it a requirement.
+**htcondordb is required.** Every deployment's schedd host runs htcondordb in ScheddSync mode, as APs already do. On a CE it mirrors the CE schedd's queue and history; that is unverified and is a first test (section 6.2).
 
-**Encryption.** The only secrets in SQLite are the SciTokens issuer's private keys, which exist only off-host (section 3.7). They are sealed with the envelope scheme golang-htcondor already uses:
+- The mirror lags the schedd by seconds. Client polling tolerates that; the idempotency guard does not, so it reads the live queue from the schedd and only history from the mirror.
+- The `iri_*` tables need write protection. htcondordb's owned-table gate covers only writers inside the htcondordb process and sessions it grants. The upstream change in section 3.3 adds configured owner identities, so only htcondor-iri can write them. Without it, any peer able to write unowned tables could change the incidents shown on the public status page.
+- Secrets never go in htcondordb. Its encryption at rest protects stored data, but a peer that can READ a table gets values back decrypted, and some APs allow READ without authentication.
+
+**Encryption.** The only secrets htcondor-iri keeps are the SciTokens issuer's private keys, which exist only off-host (section 3.7). They live in a small keystore (SQLite in `IRI_STATE_DIR`) on the IRI host, sealed with the envelope scheme golang-htcondor already uses:
 
 - a random master key, wrapped once with each signing key `LoadSigningKeys` finds in the server's HTCondor configuration, one `master_keys` row per signing key. Off-host, that is the IRI host's own `SEC_PASSWORD_DIRECTORY`, not a copy of the AP's or CE's;
 - issuer keys sealed under `crypt.Subkey(master, "htcondor-iri scitokens issuer")`.
@@ -202,7 +209,7 @@ htcondor-iri issuer list|rotate         # off-host: issuer keys, published in th
 htcondor-iri fsop <op>                  # run by task jobs; not for interactive use
 ```
 
-The administrative subcommands write SQLite directly; SQLite in WAL mode handles the server and the CLI together. `config check` also warns about filesystem roots that `os.Root` cannot confine (section 4.9).
+The incident and event subcommands write the htcondordb tables over dbrpc, authenticated as the `htcondor-iri` identity that owns them. `issuer` writes the local keystore. `config check` also warns about filesystem roots that `os.Root` cannot confine (section 4.9).
 
 ### 3.7 Deployment topologies
 
@@ -323,10 +330,10 @@ In CE mode, local submission with paths on the shared filesystem has not been tr
 `time` is `EnteredCurrentStatus`. `meta_data` carries the cluster and proc ids, the schedd name, `HoldReasonCode` and `HoldReasonSubCode`, and in CE mode the batch system job id from the routed job.
 
 - **Job id:** `<cluster>.<proc>`, unique within one deployment's schedd.
-- **Lookup:** a job is looked up in the queue first, then in the schedd's history, so a finished job stays visible after it leaves the queue.
+- **Lookup:** a job is read from the htcondordb mirror, which holds both the queue and the history, so a finished job stays visible after it leaves the queue. A job submitted in the last few seconds that the mirror has not yet seen is read from the schedd.
 - **Listing:** only jobs with `IriJob = true` owned by the caller. A user's own `condor_submit` jobs, task jobs and a CE's pilot jobs never appear.
 
-Status reads come from a per-deployment cache, refreshed by one schedd query per interval (default 5 s) for all `IriJob` and `IriTask` jobs. A client polling every few seconds then costs no schedd queries. A cache miss (an id older than the cache) goes to the schedd directly.
+Status, listing and history reads go to the htcondordb mirror, not the schedd, so clients polling every few seconds put no load on the schedd.
 
 ### 4.5 Update and cancel
 
@@ -345,8 +352,8 @@ Status reads come from a per-deployment cache, refreshed by one schedd query per
 
 - `facility` and `sites` come from the `IRI_FACILITY_*` and `IRI_SITE_*` knobs.
 - `status/resources`: the compute resource's status is derived from the schedd's ad and its collector (schedd reachable, pool has slots). Filesystem resources are up when their root is mounted (co-located) or when recent tasks on the root succeed (off-host).
-- Incidents and events come from SQLite (`htcondor-iri incident ...`), plus one generated incident while the schedd is unreachable.
-- `account/htcondor`: projects are the values of `IRI_ACCOUNT_ATTRIBUTE` the user may charge, from a mapfile or the AP's existing project list. The project allocation lists are empty: HTCondor uses fair share, and an `AllocationEntry` requires a numeric limit in node-hours or bytes.
+- Incidents and events come from htcondordb (`htcondor-iri incident ...`), plus one generated incident while the schedd is unreachable.
+- `account/htcondor`: projects are the values of `IRI_ACCOUNT_ATTRIBUTE` the user may charge, from a mapfile or the AP's existing project list. Usage is aggregated from the history in htcondordb. The project allocation lists are empty: HTCondor uses fair share, and an `AllocationEntry` requires a numeric limit in node-hours or bytes.
 
 The `status` group is public. It reports resource state only and never names users, projects or jobs.
 
@@ -404,8 +411,8 @@ htcondor-iri uses golang-htcondor's `webapi/idempotency` guard, the same one htc
 
 - The key is stored in the `IdempotencyKey` job attribute, scoped to the submitting user.
 - A new key is checked against three places, in order: this process's claims, the live queue (read from the schedd), and completed-job history.
-- History comes from htcondordb over dbrpc when an htcondordb in ScheddSync mode is configured, and otherwise from the schedd's history. `IRI_IDEMPOTENCY_HISTORY_WINDOW` bounds the history check, default 86400 seconds; an unbounded scan is too slow to answer a retry.
-- `AUTO` is `FULL` when a history source is configured and `QUEUE` otherwise. `FULL` refuses a submission whose history check cannot complete.
+- History comes from htcondordb over dbrpc. `IRI_IDEMPOTENCY_HISTORY_WINDOW` bounds the history check, default 86400 seconds; an unbounded scan is too slow to answer a retry.
+- The guard always runs in `FULL` mode: a submission whose history check cannot complete is refused.
 
 Mapping the guard's answers to IRI's semantics:
 
@@ -463,9 +470,8 @@ Docker Compose environments, built in CI, each with two Unix users (`alice`, `bo
 
 | Environment | Contents | What it proves |
 |---|---|---|
-| `ap` | HTCondor mini (central manager + schedd + startd) and `htcondor-iri` in AP mode | AP translation, local submit, output delivery to `stdout_path`, task jobs, history fallback, identity |
-| `ap-db` | `ap` plus htcondordb in ScheddSync mode | Idempotency with history from htcondordb |
-| `ce-condor` | htcondor-ce's `entrypoint` development image (a CE routing to a pool in the same container) and `htcondor-iri` in CE mode | Route check, source/routed job handling, SciTokens mapping, task jobs on a CE |
+| `ap` | HTCondor mini (central manager + schedd + startd), htcondordb in ScheddSync mode, and `htcondor-iri` in AP mode | AP translation, local submit, output delivery to `stdout_path`, task jobs, mirror reads, idempotency, identity |
+| `ce-condor` | htcondor-ce's `entrypoint` development image (a CE routing to a pool in the same container), htcondordb in ScheddSync mode on the CE schedd, and `htcondor-iri` in CE mode | Route check, source/routed job handling, SciTokens mapping, task jobs on a CE |
 | `ce-slurm` | An HTCondor-CE with a BLAHP Slurm route, plus single-node Slurm (`slurmctld`, `slurmd`, `munge`) and a shared `/home` | Everything specific to the batch system |
 
 In `ap`, `ce-condor` and `ce-slurm`, `htcondor-iri` runs co-located, started by the schedd host's `condor_master`. Each environment also has a `-remote` variant (`ap-remote`, `ce-condor-remote`, `ce-slurm-remote`) in which `htcondor-iri` runs in its own container with its own HTCondor configuration and signing key, and the schedd host carries only the SciTokens mapfile line.
@@ -475,6 +481,7 @@ First tests, before anything is built on them:
 - **Task jobs:** a local-universe job submitted with `SubmitRemote` runs as the user, and its `result.json` can be fetched from the spool over cedar. In `ce-condor`, with `START_LOCAL_UNIVERSE = IriTask =?= true`.
 - **Task latency:** 100 sequential `ls` tasks. Report the median and p95 from submit to result readable. Compare with the 2 s threshold in section 4.9.
 - **CE output delivery (`ce-slurm`):** a locally submitted source job with `output` on the shared `/home` puts its output there. If it doesn't, switch to the fallback in section 4.3.
+- **ScheddSync on a CE (`ce-condor`):** htcondordb mirrors the CE schedd's queue and history, including routed jobs, and an IRI job's source and routed ads both appear with the attributes section 4.6 reads.
 - **Remote non-spooled submit (`ap-remote`):** the AP's schedd accepts a job submitted from the IRI container without spooling, runs it, and its shadow writes `output` to the AP path.
 - **Supervision (`ap`):** `condor_master` starts `htcondor-iri`, restarts it after `kill -9`, and `condor_restart -daemon IRI` restarts it.
 
@@ -494,14 +501,16 @@ Scenarios, each asserting at every hop:
   - A file readable only by alice is unreadable by bob through a `filesystem` task.
   - A task job's process runs with alice's uid (the task records `id -u` in a test-only operation).
 - **Refusals:** no matching CE route → `422` at submit, and no job appears in the queue, in both topologies (off-host, the route check runs as a task job). An unknown custom attribute → `422`. `node_count: 2` in AP mode → `501`.
-- **Idempotency, in `ap` (queue only) and `ap-db` (full):**
+- **Idempotency:**
   - the same key and body twice → one job, the second response carries `hit`;
   - the same key with a different body → `422`;
   - two concurrent requests with one key → one job and one `409`;
   - the server is killed after the schedd commit and before its reply → a replay returns the job with `hit` and nothing is submitted twice;
-  - the key of a job that has left the queue → `hit` in `ap-db`; in `ap`, the documented narrower guarantee.
+  - the key of a job that has left the queue → `hit`, from the history in htcondordb;
+  - htcondordb stopped → keyed submissions are refused with `503`, unkeyed ones still succeed.
 - **Resilience:** restart the schedd while jobs and tasks are running. Status reads keep answering (from cache, then from the schedd), and no job or task changes state spuriously. Restart the server; pending tasks complete and stay readable.
-- **Load:** 200 simulated clients polling job and task status every 5 s for 10 minutes. Assert the schedd sees one query per cache interval, not one per client request.
+- **Load:** 200 simulated clients polling job and task status every 5 s for 10 minutes. Assert from the schedd's log that it receives no job queries from htcondor-iri beyond submits and the guard's queue checks.
+- **Mirror lag:** a status read immediately after submit returns the new job (from the schedd fallback), never `404`.
 
 ### 6.3 Layer 2: contract conformance
 
@@ -561,10 +570,10 @@ So:
 
 | Milestone | Scope | Exit criterion |
 |---|---|---|
-| M0 | Repo, Makefile, spec pin and code generation, served OpenAPI with overlay, `IRI_*` config and `config check`, `facility` and `status`, SQLite store, incident and event CLI | Validator compliance run: only declared-unimplemented operations missing |
-| M1 | AP mode, co-located: the first tests in section 6.2 (task jobs, task latency, remote non-spooled submit, supervision), then compute, filesystem tasks, `oidc` and `amsc_keycard` auth, idempotency, status cache | Layers 0–3 green on `ap` and `ap-db` |
-| M2 | CE mode, co-located, on `ce-condor` then `ce-slurm`: `IDTOKENS` drop-in, route check, CE output-delivery test, htcondor-ce route PR | Layers 0–3 green on both CE environments |
-| M3 | Off-host: SciTokens issuer, envelope (upstream: export the golang-htcondor master-key helpers), route check and Slurm accounting as task jobs | Layers 0–3 green on the three `-remote` environments |
+| M0 | Repo, Makefile, spec pin and code generation, served OpenAPI with overlay, `IRI_*` config and `config check`, `facility` and `status`, incident and event tables in htcondordb with the CLI. Upstream: htcondordb owner identities for external writers. | Validator compliance run: only declared-unimplemented operations missing |
+| M1 | AP mode, co-located: the first tests in section 6.2 (task jobs, task latency, remote non-spooled submit, supervision), then compute, filesystem tasks, `oidc` and `amsc_keycard` auth, idempotency, mirror reads | Layers 0–3 green on `ap` |
+| M2 | CE mode, co-located, on `ce-condor` then `ce-slurm`: ScheddSync on a CE first, `IDTOKENS` drop-in, route check, CE output-delivery test, htcondor-ce route PR | Layers 0–3 green on both CE environments |
+| M3 | Off-host: SciTokens issuer, keystore with envelope (upstream: export the golang-htcondor master-key helpers), route check and Slurm accounting as task jobs | Layers 0–3 green on the three `-remote` environments |
 | M4 | `account/htcondor` and `account/slurm`, update, write filesystem operations | Full Layer 1 scenario list green in both topologies |
 | M5 | Staging deployments, AmSC onboarding, RIG listing | Layer 4 nightly green for two weeks |
 
