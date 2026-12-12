@@ -1,0 +1,22 @@
+# htcondor-iri's own HTCondor configuration, for the off-host topology:
+# htcondor-iri.service starts the server with CONDOR_CONFIG set to this file.
+# A server started by the schedd host's condor_master (the co-located
+# topology) reads that host's configuration instead.
+#
+# Put the IRI_* settings in /etc/htcondor-iri/config.d/, then check them with
+#   sudo -u htcondor-iri env CONDOR_CONFIG=/etc/htcondor-iri/condor_config htcondor-iri config check
+
+LOCAL_DIR = /var/lib/htcondor-iri
+LOCAL_CONFIG_FILE =
+LOCAL_CONFIG_DIR = /etc/htcondor-iri/config.d
+use security:recommended
+
+# The issuer keystore's key-encryption keys: this host's own signing keys,
+# readable by the htcondor-iri account.
+SEC_PASSWORD_DIRECTORY = /etc/htcondor-iri/passwords.d
+
+IRI_TOPOLOGY = REMOTE
+# The schedd to serve: its name, located through COLLECTOR_HOST, or its
+# address in IRI_SCHEDD_ADDRESS.
+#IRI_SCHEDD_NAME = ap.example.org
+#COLLECTOR_HOST = ap.example.org

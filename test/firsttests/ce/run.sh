@@ -19,8 +19,7 @@
 #
 # Environment:
 #   CE_ROUTER_DEFAULTS  01-ce-router-defaults.conf under test (route phase).
-#                       Default: the iri-route-attrs htcondor-ce worktree beside
-#                       this one.
+#                       Default: test/env/ce-slurm/config/router-defaults.route-attrs.
 #   FT_KEEP_ENVS=1      leave the environments running afterwards.
 
 set -uo pipefail
@@ -28,7 +27,7 @@ set -uo pipefail
 
 CACHE=$FT_DIR/../../../.cache/firsttests-ce
 mkdir -p "$CACHE"
-: "${CE_ROUTER_DEFAULTS:=$(cd "$FT_DIR/../../../.." 2>/dev/null && pwd)/htcondor-ce-iri-route-attrs/config/01-ce-router-defaults.conf}"
+: "${CE_ROUTER_DEFAULTS:=$ENV_DIR/ce-slurm/config/router-defaults.route-attrs}"
 
 # Checks each phase runs (INFO lines are not counted).
 expected_checks() { case $1 in condor) echo 29 ;; slurm) echo 25 ;; route) echo 10 ;; esac; }

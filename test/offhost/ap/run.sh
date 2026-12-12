@@ -59,10 +59,11 @@ poll() { # seconds description command...
     done
 }
 
-echo "== building htcondor-iri and iri-offhost-client (linux/arm64)"
+goarch=${IRI_TEST_GOARCH:-$(docker version -f '{{.Server.Arch}}')}  # the Docker host's, as GOARCH
+echo "== building htcondor-iri and iri-offhost-client (linux/$goarch)"
 export PATH="$HOME/sdk/go1.26.8/bin:$PATH"
-(cd "$root" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$IRI_SLOT_DIR/htcondor-iri" ./cmd/htcondor-iri)
-(cd "$root" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$OFFHOST_DIR/iri-offhost-client" ./test/offhost/ap/client)
+(cd "$root" && GOOS=linux GOARCH=$goarch CGO_ENABLED=0 go build -o "$IRI_SLOT_DIR/htcondor-iri" ./cmd/htcondor-iri)
+(cd "$root" && GOOS=linux GOARCH=$goarch CGO_ENABLED=0 go build -o "$OFFHOST_DIR/iri-offhost-client" ./test/offhost/ap/client)
 cp "$here/ap.conf" "$IRI_SLOT_DIR/config.d/offhost.conf"
 cp "$here/remote.conf" "$OFFHOST_DIR/remote.conf"
 

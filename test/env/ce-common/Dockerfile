@@ -11,14 +11,16 @@
 # in .cache/ first.
 
 # --- htcondordb, from a snapshot of origin/main --------------------------------
-FROM golang:1.27-alpine AS htcondordb
+# Runs on the build host and cross-compiles for the image's platform.
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS htcondordb
+ARG TARGETOS TARGETARCH
 RUN apk --no-cache add ca-certificates git
 WORKDIR /src
 ADD .cache/htcondordb.tar.gz /src/
 ENV GOWORK=off CGO_ENABLED=0 GOFLAGS=-mod=mod
 RUN --mount=type=cache,target=/root/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    go build -trimpath -ldflags "-s -w" -o /out/ ./cmd/htcondordb ./cmd/htcondordb-cli
+    GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags "-s -w" -o /out/ ./cmd/htcondordb ./cmd/htcondordb-cli
 
 # --- common CE base -------------------------------------------------------------
 FROM almalinux:9 AS base

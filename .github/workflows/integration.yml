@@ -1,0 +1,130 @@
+name: Integration
+
+# The Docker-based suites, one job per suite (test/ci/run_suite.sh SUITE).
+#
+#   AP suites (every run, pull requests included): the AP first tests,
+#   status/account/storage, compute, tasks and the off-host topology, each
+#   against its own copy of test/env/ap.
+#
+#   Full suites (push to main, nightly, manual, and pull requests labelled
+#   full-integration): every real client and contract runner against the
+#   co-located server, with the differential against the reference
+#   implementation; and the HTCondor-CE first tests and CE compute tests on
+#   ce-condor and ce-slurm.
+#
+# Each job uploads its suite's results and logs as an artifact and fails when
+# the suite's own verdict does. The test images build htcondordb from
+# github.com/htcondor/htcondordb at HTCONDORDB_REF.
+
+on:
+  pull_request:
+    types: [ opened, synchronize, reopened, labeled ]
+  push:
+    branches: [ main ]
+  schedule:
+    - cron: '41 6 * * *'
+  workflow_dispatch:
+    inputs:
+      htcondordb_ref:
+        description: htcondordb ref the test images are built from
+        default: origin/main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  HTCONDORDB_URL: https://github.com/htcondor/htcondordb
+  HTCONDORDB_REF: ${{ inputs.htcondordb_ref || 'origin/main' }}
+
+jobs:
+  ap:
+    name: AP / ${{ matrix.suite }}
+    # A label adds the full suites; it does not need the AP suites again.
+    if: github.event.action != 'labeled'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [ firsttests, status-account, compute, tasks, offhost ]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          check-latest: true
+          go-version-file: .go-version
+          cache: true
+
+      - name: Clone htcondordb
+        run: git clone --quiet --filter=blob:none "$HTCONDORDB_URL" "$RUNNER_TEMP/htcondordb"
+
+      - name: Run ${{ matrix.suite }}
+        env:
+          HTCONDORDB_REPO: ${{ runner.temp }}/htcondordb
+          OUT: ${{ runner.temp }}/results/${{ matrix.suite }}
+          # The first tests' task latency samples: fewer on a pull request.
+          LATENCY_N: ${{ github.event_name == 'pull_request' && '20' || '100' }}
+          NORESCHED_N: ${{ github.event_name == 'pull_request' && '5' || '10' }}
+          NOINPUT_N: ${{ github.event_name == 'pull_request' && '5' || '20' }}
+        run: test/ci/run_suite.sh "${{ matrix.suite }}"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: integration-${{ matrix.suite }}
+          path: ${{ runner.temp }}/results/${{ matrix.suite }}
+          if-no-files-found: warn
+          retention-days: 14
+
+  full:
+    name: Full / ${{ matrix.suite }}
+    if: >-
+      github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'full-integration')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        suite:
+          - clients
+          - ce-firsttests-condor
+          - ce-firsttests-slurm
+          - ce-compute-slurm
+          - ce-compute-condor
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          check-latest: true
+          go-version-file: .go-version
+          cache: true
+
+      - name: Clone htcondordb
+        run: git clone --quiet --filter=blob:none "$HTCONDORDB_URL" "$RUNNER_TEMP/htcondordb"
+
+      - name: Run ${{ matrix.suite }}
+        env:
+          HTCONDORDB_REPO: ${{ runner.temp }}/htcondordb
+          OUT: ${{ runner.temp }}/results/${{ matrix.suite }}
+        run: test/ci/run_suite.sh "${{ matrix.suite }}"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: integration-${{ matrix.suite }}
+          path: ${{ runner.temp }}/results/${{ matrix.suite }}
+          if-no-files-found: warn
+          retention-days: 14
