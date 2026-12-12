@@ -3,6 +3,7 @@ package issuer
 import (
 	"context"
 	"crypto"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -43,16 +44,27 @@ func (f *fakeKeys) set(keys ...keystore.Key) {
 
 func newKey(t *testing.T, activeFrom time.Time) keystore.Key {
 	t.Helper()
-	s, err := keystore.Generate()
+	return newKeyAlg(t, keystore.RS256, activeFrom)
+}
+
+func newKeyAlg(t *testing.T, alg string, activeFrom time.Time) keystore.Key {
+	t.Helper()
+	s, err := keystore.Generate(alg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	jwk := jose.JSONWebKey{Key: s.Public()}
-	tp, err := jwk.Thumbprint(crypto.SHA256)
-	if err != nil {
-		t.Fatal(err)
+	id := make([]byte, 32)
+	if keystore.IsMLDSA(alg) {
+		if _, err := rand.Read(id); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		jwk := jose.JSONWebKey{Key: s.Public()}
+		if id, err = jwk.Thumbprint(crypto.SHA256); err != nil {
+			t.Fatal(err)
+		}
 	}
-	return keystore.Key{ID: base64.RawURLEncoding.EncodeToString(tp), Algorithm: keystore.RS256, Signer: s,
+	return keystore.Key{ID: base64.RawURLEncoding.EncodeToString(id), Algorithm: alg, Signer: s,
 		Created: activeFrom, ActiveFrom: activeFrom}
 }
 
@@ -120,13 +132,13 @@ func payload(t *testing.T, tok string) (header, claims map[string]any) {
 // cedar's verifier (which follows scitokens-cpp) accepts it after fetching
 // the issuer metadata and key set from the issuer's own routes.
 func TestUserTokenVerifiesLikeHTCondor(t *testing.T) {
-	for _, alg := range []string{keystore.RS256} {
+	for _, alg := range []string{keystore.RS256, keystore.ES256} {
 		t.Run(alg, func(t *testing.T) {
 			now := time.Now().Truncate(time.Second)
 			keys := &fakeKeys{}
-			k := newKey(t, now.Add(-time.Hour))
+			k := newKeyAlg(t, alg, now.Add(-time.Hour))
 			keys.set(k)
-			srv := newServer(t, keys, func() time.Time { return now }, nil)
+			srv := newServer(t, keys, func() time.Time { return now }, func(o *Options) { o.Algorithm = alg })
 
 			tok, err := srv.iss.UserToken(context.Background(), "alice")
 			if err != nil {
@@ -311,10 +323,14 @@ func mustToken(t *testing.T, i *Issuer, user string) string {
 	return tok
 }
 
-func kids(set jose.JSONWebKeySet) []string {
+func kids(set JWKS) []string {
 	var out []string
-	for _, k := range set.Keys {
-		out = append(out, k.KeyID)
+	for _, raw := range set.Keys {
+		var k struct{ Kid string }
+		if err := json.Unmarshal(raw, &k); err != nil {
+			panic(err)
+		}
+		out = append(out, k.Kid)
 	}
 	return out
 }
@@ -483,10 +499,10 @@ func TestAuthMethods(t *testing.T) {
 // ties on both times; the one not scheduled to retire signs.
 func TestSigningKeySameSecond(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
-	old := keystore.Key{ID: "old", Created: now, ActiveFrom: now, RetireAt: now.Add(time.Hour)}
-	fresh := keystore.Key{ID: "new", Created: now, ActiveFrom: now}
+	old := keystore.Key{ID: "old", Algorithm: keystore.RS256, Created: now, ActiveFrom: now, RetireAt: now.Add(time.Hour)}
+	fresh := keystore.Key{ID: "new", Algorithm: keystore.RS256, Created: now, ActiveFrom: now}
 	for _, keys := range [][]keystore.Key{{old, fresh}, {fresh, old}} {
-		k, err := SigningKey(keys, now)
+		k, err := SigningKey(keys, now, keystore.RS256)
 		if err != nil || k.ID != "new" {
 			t.Errorf("order %s,%s: signing %q %v", keys[0].ID, keys[1].ID, k.ID, err)
 		}

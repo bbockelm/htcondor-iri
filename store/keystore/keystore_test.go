@@ -3,11 +3,9 @@ package keystore
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
+	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -78,10 +76,10 @@ func TestSealUnsealWithEachWrappingKey(t *testing.T) {
 	a, b := kek(t, "POOL"), kek(t, "SECOND")
 
 	s := open(t, path, nil, a, b)
-	if created, err := s.Ensure(ctx); err != nil || !created {
+	if created, err := s.Ensure(ctx, []string{RS256}); err != nil || len(created) != 1 {
 		t.Fatalf("Ensure = %v, %v", created, err)
 	}
-	if _, err := s.Add(ctx, time.Now()); err != nil {
+	if _, err := s.Add(ctx, MLDSA44, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	want := keyIDs(t, s)
@@ -99,7 +97,7 @@ func TestSealUnsealWithEachWrappingKey(t *testing.T) {
 		if got := keyIDs(t, s); !slices.Equal(got, want) {
 			t.Errorf("with %s: keys = %v, want %v", k.ID, got, want)
 		}
-		if created, err := s.Ensure(ctx); err != nil || created {
+		if created, err := s.Ensure(ctx, []string{RS256, MLDSA44}); err != nil || len(created) != 0 {
 			t.Errorf("with %s: Ensure on a populated store = %v, %v", k.ID, created, err)
 		}
 		_ = s.Close()
@@ -117,7 +115,7 @@ func TestSealUnsealWithEachWrappingKey(t *testing.T) {
 	keys, _ := s.Keys(ctx)
 	raw := readAll(t, filepath.Dir(path))
 	for _, k := range keys {
-		der, err := x509.MarshalPKCS8PrivateKey(k.Signer)
+		der, err := marshalPrivate(k.Signer)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -164,7 +162,7 @@ func TestAddedSigningKeyGetsAWrapping(t *testing.T) {
 	path := filepath.Join(t.TempDir(), FileName)
 	a, c := kek(t, "POOL"), kek(t, "NEW")
 	s := open(t, path, nil, a)
-	if _, err := s.Ensure(ctx); err != nil {
+	if _, err := s.Ensure(ctx, []string{RS256}); err != nil {
 		t.Fatal(err)
 	}
 	want := keyIDs(t, s)
@@ -189,7 +187,7 @@ func TestUnopenableMasterIsNeverReplaced(t *testing.T) {
 	path := filepath.Join(t.TempDir(), FileName)
 	a := kek(t, "POOL")
 	s := open(t, path, nil, a)
-	if _, err := s.Ensure(ctx); err != nil {
+	if _, err := s.Ensure(ctx, []string{RS256}); err != nil {
 		t.Fatal(err)
 	}
 	want := keyIDs(t, s)
@@ -231,7 +229,7 @@ func TestConcurrentFirstOpen(t *testing.T) {
 		}
 		defer func() { _ = stores[i].Close() }()
 	}
-	if _, err := stores[0].Ensure(ctx); err != nil {
+	if _, err := stores[0].Ensure(ctx, []string{RS256}); err != nil {
 		t.Fatal(err)
 	}
 	want := keyIDs(t, stores[0])
@@ -248,7 +246,7 @@ func TestRotation(t *testing.T) {
 	clock := func() time.Time { return now }
 	s := open(t, filepath.Join(t.TempDir(), FileName), clock, kek(t, "POOL"))
 
-	if _, err := s.Ensure(ctx); err != nil {
+	if _, err := s.Ensure(ctx, []string{RS256}); err != nil {
 		t.Fatal(err)
 	}
 	keys, _ := s.Keys(ctx)
@@ -258,7 +256,7 @@ func TestRotation(t *testing.T) {
 	}
 
 	lead, retain := 15*time.Minute, 25*time.Minute
-	k2, err := s.Rotate(ctx, lead, retain)
+	k2, err := s.Rotate(ctx, RS256, lead, retain)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +292,7 @@ func TestRotation(t *testing.T) {
 	// A rotation after the old key's retirement deletes it, and leaves
 	// k2 retiring and k3 pending.
 	now = switchAt.Add(retain)
-	k3, err := s.Rotate(ctx, lead, retain)
+	k3, err := s.Rotate(ctx, RS256, lead, retain)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,10 +311,10 @@ func TestSwappedEntryRefused(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), FileName)
 	s := open(t, path, nil, kek(t, "POOL"))
-	if _, err := s.Add(ctx, time.Now()); err != nil {
+	if _, err := s.Add(ctx, RS256, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Add(ctx, time.Now()); err != nil {
+	if _, err := s.Add(ctx, RS256, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	edit(t, path, func(d *document) {
@@ -328,48 +326,209 @@ func TestSwappedEntryRefused(t *testing.T) {
 	}
 }
 
-// A stored key that is not RSA, such as a P-256 key sealed correctly under
-// its own thumbprint, is refused.
-func TestNonRSAKeyRefused(t *testing.T) {
+// An entry whose algorithm does not match its sealed key, or names no
+// supported algorithm, is refused.
+func TestMislabelledKeyRefused(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), FileName)
 	s := open(t, path, nil, kek(t, "POOL"))
-	ec, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	kid, err := thumbprint(ec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	der, err := x509.MarshalPKCS8PrivateKey(ec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	nonce, sealed, err := s.aead.Seal(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, alg := range []string{"ES256", RS256} {
+	for _, c := range []struct{ real, label string }{
+		{ES256, RS256}, {RS256, ES256}, {MLDSA44, MLDSA65}, {MLDSA44, ES256}, {ES256, "HS256"},
+	} {
+		signer, err := Generate(c.real)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kid, err := thumbprint(signer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := marshalPrivate(signer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nonce, sealed, err := s.aead.Seal(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
 		edit(t, path, func(d *document) {
-			d.IssuerKeys = []issuerKey{{KID: kid, Alg: alg, Nonce: nonce, Sealed: sealed, Created: seconds(time.Now()), ActiveFrom: seconds(time.Now())}}
+			d.IssuerKeys = []issuerKey{{KID: kid, Alg: c.label, Nonce: nonce, Sealed: sealed, Created: seconds(time.Now()), ActiveFrom: seconds(time.Now())}}
 		})
-		if _, err := s.Keys(ctx); err == nil || !strings.Contains(err.Error(), "is not an RS256 key") {
-			t.Errorf("alg %s: Keys err = %v", alg, err)
+		if _, err := s.Keys(ctx); err == nil {
+			t.Errorf("a %s key labelled %s was accepted", c.real, c.label)
 		}
 	}
 }
 
-// New keys are RSABits-bit RSA.
-func TestGenerateIsRSA(t *testing.T) {
-	k, err := Generate()
+// Every algorithm's key survives sealing, comes back as the same key, and
+// publishes the JWK its type calls for.
+func TestEachAlgorithmRoundTrips(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), FileName)
+	a := kek(t, "POOL")
+	s := open(t, path, nil, a)
+	want := map[string]string{RS256: "RSA", ES256: "EC", MLDSA44: "AKP", MLDSA65: "AKP", MLDSA87: "AKP"}
+	added := map[string]Key{}
+	for _, alg := range Algorithms {
+		k, err := s.Add(ctx, alg, time.Now())
+		if err != nil {
+			t.Fatalf("%s: %v", alg, err)
+		}
+		added[k.ID] = k
+	}
+	keys := open(t, path, nil, a).mustKeys(t)
+	if len(keys) != len(Algorithms) {
+		t.Fatalf("keys = %d, want %d", len(keys), len(Algorithms))
+	}
+	for _, k := range keys {
+		orig, ok := added[k.ID]
+		if !ok || orig.Algorithm != k.Algorithm || algorithmOf(k.Signer) != k.Algorithm {
+			t.Errorf("key %s (%s) did not come back as added", k.ID, k.Algorithm)
+			continue
+		}
+		if eq, ok := k.Signer.(interface{ Equal(crypto.PrivateKey) bool }); !ok || !eq.Equal(orig.Signer) {
+			t.Errorf("%s: unsealed key differs from the generated one", k.Algorithm)
+		}
+		raw, err := k.PublicJWK()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var jwk map[string]any
+		if err := json.Unmarshal(raw, &jwk); err != nil {
+			t.Fatal(err)
+		}
+		if jwk["kty"] != want[k.Algorithm] || jwk["alg"] != k.Algorithm || jwk["kid"] != k.ID || jwk["use"] != "sig" {
+			t.Errorf("%s JWK = %v", k.Algorithm, jwk)
+		}
+		for _, private := range []string{"d", "p", "q", "priv"} {
+			if _, ok := jwk[private]; ok {
+				t.Errorf("%s JWK carries private member %q", k.Algorithm, private)
+			}
+		}
+	}
+	if algorithmOf(mustGenerate(t, RS256)) != RS256 || mustGenerate(t, RS256).(*rsa.PrivateKey).N.BitLen() != RSABits {
+		t.Errorf("new RSA keys are not %d bits", RSABits)
+	}
+	if _, err := Generate("HS256"); err == nil {
+		t.Error("Generate(HS256) succeeded")
+	}
+}
+
+// Ensure adds a key only for the algorithms without a published one.
+func TestEnsurePerAlgorithm(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(1_800_000_000, 0)
+	s := open(t, filepath.Join(t.TempDir(), FileName), func() time.Time { return now }, kek(t, "POOL"))
+	created, err := s.Ensure(ctx, []string{RS256, MLDSA44})
+	if err != nil || len(created) != 2 {
+		t.Fatalf("first Ensure = %d keys, %v", len(created), err)
+	}
+	created, err = s.Ensure(ctx, []string{RS256, MLDSA44, ES256})
+	if err != nil || len(created) != 1 || created[0].Algorithm != ES256 {
+		t.Fatalf("second Ensure = %v, %v", created, err)
+	}
+	// Once every RS256 key is past retirement, Ensure makes a new one.
+	if _, err := s.Rotate(ctx, RS256, 0, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Minute)
+	if _, err := s.Rotate(ctx, MLDSA44, 0, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	created, err = s.Ensure(ctx, []string{RS256})
+	if err != nil || len(created) != 0 {
+		t.Fatalf("Ensure with a live RS256 key = %v, %v", created, err)
+	}
+}
+
+// A rotation retires only keys of its own algorithm.
+func TestRotateRetiresOnlyItsAlgorithm(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(1_800_000_000, 0)
+	s := open(t, filepath.Join(t.TempDir(), FileName), func() time.Time { return now }, kek(t, "POOL"))
+	if _, err := s.Ensure(ctx, []string{RS256, MLDSA44}); err != nil {
+		t.Fatal(err)
+	}
+	k, err := s.Rotate(ctx, RS256, 15*time.Minute, 25*time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, ok := k.(*rsa.PrivateKey)
-	if !ok || r.N.BitLen() != RSABits {
-		t.Fatalf("Generate = %T", k)
+	for _, key := range s.mustKeys(t) {
+		retiring := !key.RetireAt.IsZero()
+		switch {
+		case key.ID == k.ID && retiring:
+			t.Error("the new key is retiring")
+		case key.ID != k.ID && key.Algorithm == RS256 && !retiring:
+			t.Error("the old RS256 key is not retiring")
+		case key.Algorithm == MLDSA44 && retiring:
+			t.Error("rotating RS256 retired the ML-DSA-44 key")
+		}
 	}
+}
+
+// The RFC 9964 Appendix A.1 example: the all-zero seed gives the published
+// public key and kid, and the example JWS verifies.
+func TestMLDSAKnownAnswer(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "rfc9964-a1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ex struct {
+		JWK struct{ Kid, Kty, Alg, Pub string } `json:"jwk"`
+		JWS string                              `json:"jws"`
+	}
+	if err := json.Unmarshal(raw, &ex); err != nil {
+		t.Fatal(err)
+	}
+	signer, err := mldsaFromSeed(MLDSA44, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := base64.RawURLEncoding.EncodeToString(mldsaPublic(signer)); got != ex.JWK.Pub {
+		t.Fatal("public key from the zero seed differs from the RFC's")
+	}
+	kid, err := thumbprint(signer)
+	if err != nil || kid != ex.JWK.Kid {
+		t.Fatalf("thumbprint = %s, %v; RFC kid %s", kid, err, ex.JWK.Kid)
+	}
+	parts := strings.Split(ex.JWS, ".")
+	if len(parts) != 3 {
+		t.Fatalf("RFC JWS has %d parts", len(parts))
+	}
+	pub, _ := base64.RawURLEncoding.DecodeString(ex.JWK.Pub)
+	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !VerifyMLDSA(MLDSA44, pub, []byte(parts[0]+"."+parts[1]), sig) {
+		t.Error("the RFC's example JWS does not verify")
+	}
+	if VerifyMLDSA(MLDSA44, pub, []byte(parts[0]+"."+parts[1]+"x"), sig) {
+		t.Error("a changed JWS verifies")
+	}
+	// What we sign verifies the same way.
+	mine, err := SignMLDSA(signer, []byte("input"))
+	if err != nil || !VerifyMLDSA(MLDSA44, pub, []byte("input"), mine) {
+		t.Errorf("our signature does not verify: %v", err)
+	}
+}
+
+func mustGenerate(t *testing.T, alg string) crypto.Signer {
+	t.Helper()
+	k, err := Generate(alg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func (s *Store) mustKeys(t *testing.T) []Key {
+	t.Helper()
+	keys, err := s.Keys(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return keys
 }
 
 // A file that does not parse, or has another format version, stops Open

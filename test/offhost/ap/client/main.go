@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	htcondor "github.com/htcondor/golang-htcondor"
@@ -55,7 +57,7 @@ func errString(err error) string {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: iri-offhost-client submit|refused [flags]")
+		fmt.Fprintln(os.Stderr, "usage: iri-offhost-client submit|refused|token [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -64,6 +66,8 @@ func main() {
 		err = cmdSubmit(os.Args[2:])
 	case "refused":
 		err = cmdRefused(os.Args[2:])
+	case "token":
+		err = cmdToken(os.Args[2:])
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}
@@ -93,7 +97,8 @@ func setup(ctx context.Context) (*condor.Conn, *issuer.Issuer, func(), error) {
 		return nil, nil, nil, err
 	}
 	iss, err := issuer.New(issuer.Options{URL: cfg.Issuer.URL, Audience: cfg.Issuer.Audience,
-		ServiceUser: cfg.Issuer.ServiceUser, Keys: ks, Lifetime: cfg.Issuer.TokenLifetime})
+		ServiceUser: cfg.Issuer.ServiceUser, Keys: ks, Lifetime: cfg.Issuer.TokenLifetime,
+		Algorithm: cfg.Issuer.Algorithm, Standby: cfg.Issuer.Standby})
 	if err != nil {
 		_ = ks.Close()
 		return nil, nil, nil, err
@@ -290,5 +295,48 @@ func cmdRefused(args []string) error {
 	emit(result{Test: "refused", Status: verdict(serr != nil),
 		Summary: "with the mapfile line removed, the submit is refused",
 		Details: map[string]any{"error": errString(serr), "methods": methods(actx)}})
+	return nil
+}
+
+// cmdToken submits a held job as the user with the issuer's current token
+// and reports the algorithm that signed it; -test names the result and
+// -alg is the algorithm the token must carry.
+func cmdToken(args []string) error {
+	fs := flag.NewFlagSet("token", flag.ExitOnError)
+	name := fs.String("test", "token", "result name")
+	want := fs.String("alg", "", "algorithm the token must be signed with")
+	marker := fs.String("marker", "", "marker the held job carries")
+	_ = fs.Parse(args)
+	ctx := context.Background()
+	conn, iss, done, err := setup(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+	tok, err := iss.UserToken(ctx, "alice")
+	if err != nil {
+		return err
+	}
+	var header struct{ Alg, Kid string }
+	if raw, derr := base64.RawURLEncoding.DecodeString(strings.SplitN(tok, ".", 2)[0]); derr == nil {
+		_ = json.Unmarshal(raw, &header)
+	}
+	schedd, err := conn.Schedd(ctx)
+	if err != nil {
+		return err
+	}
+	actx, err := conn.AsUser(ctx, "alice")
+	if err != nil {
+		return err
+	}
+	cluster, serr := schedd.Submit(actx, submitDescription("/home/alice/iri-offhost", *marker, true))
+	if serr == nil {
+		if c, cerr := strconv.Atoi(cluster); cerr == nil {
+			_, _ = schedd.RemoveJobs(actx, fmt.Sprintf("ClusterId == %d", c), "iri offhost token test")
+		}
+	}
+	emit(result{Test: *name, Status: verdict(serr == nil && header.Alg == *want),
+		Summary: fmt.Sprintf("the schedd accepts alice's %s-signed token", *want),
+		Details: map[string]any{"alg": header.Alg, "kid": header.Kid, "error": errString(serr)}})
 	return nil
 }

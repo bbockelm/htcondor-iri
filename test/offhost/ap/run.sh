@@ -142,8 +142,10 @@ echo "$meta" > "$out/metadata.json"
 echo "$jwks" > "$out/jwks.json"
 if python3 -c 'import json,sys; m=json.loads(sys.argv[1]); k=json.loads(sys.argv[2])
 assert m["issuer"]==sys.argv[3] and m["jwks_uri"]==sys.argv[3]+"/jwks"
-assert len(k["keys"])==1 and k["keys"][0]["alg"]=="RS256" and "d" not in k["keys"][0]' "$meta" "$jwks" "$ISSUER"; then
-    result issuer-https PASS "the AP fetches the issuer metadata and JWKS over HTTPS"
+assert [x["alg"] for x in k["keys"]]==["ES256","RS256","ML-DSA-44"], k
+assert k["keys"][2]["kty"]=="AKP" and all("d" not in x and "priv" not in x for x in k["keys"])
+assert m["id_token_signing_alg_values_supported"]==["ES256","RS256","ML-DSA-44"]' "$meta" "$jwks" "$ISSUER"; then
+    result issuer-https PASS "the AP fetches the issuer metadata and JWKS (ES256 signing; RS256 and ML-DSA-44 standby) over HTTPS"
 else
     result issuer-https FAIL "issuer metadata or JWKS wrong: $out/metadata.json $out/jwks.json"
 fi
@@ -187,6 +189,28 @@ else
     result no-fallback FAIL "unexpected identities from the remote host: $ids"
 fi
 
+echo "== drop P-256: the server signs with the standby RS256 key at once"
+docker exec -u htcondor-iri $REMOTE /opt/offhost/iri-offhost-client token -test sign-es256 -alg ES256 -marker "$marker-es256" \
+    >"$out/token-es256.out" 2>"$out/token-es256.log" || true
+grep '^RESULT ' "$out/token-es256.out" | sed 's/^RESULT //' | tee -a "$out/results.jsonl" || true
+sed -i.bak '/^IRI_ISSUER_ALGORITHM/d' "$OFFHOST_DIR/remote.conf"
+docker exec -u 0 $REMOTE pkill -x htcondor-iri || true
+poll 30 "server stopped" docker exec $REMOTE bash -c '! pgrep -x htcondor-iri'
+docker exec -d -u htcondor-iri $REMOTE bash -c 'exec /usr/sbin/htcondor-iri serve > /tmp/iri-serve-rs256.log 2>&1'
+poll 30 "server answering after the switch" docker exec $AP curl -sf "$ISSUER/jwks"
+docker exec -u htcondor-iri $REMOTE /opt/offhost/iri-offhost-client token -test drop-p256 -alg RS256 -marker "$marker-rs256" \
+    >"$out/token-rs256.out" 2>"$out/token-rs256.log" || true
+grep '^RESULT ' "$out/token-rs256.out" | sed 's/^RESULT //' | tee -a "$out/results.jsonl" || true
+jwks=$(docker exec $AP curl -sf "$ISSUER/jwks")
+echo "$jwks" > "$out/jwks-after-drop.json"
+if python3 -c 'import json,sys; k=json.loads(sys.argv[1])
+assert [x["alg"] for x in k["keys"]]==["RS256","ML-DSA-44"], k' "$jwks"; then
+    result p256-unpublished PASS "after the switch the JWKS holds only the RS256 and ML-DSA-44 keys"
+else
+    result p256-unpublished FAIL "JWKS after the switch: $out/jwks-after-drop.json"
+fi
+docker exec $REMOTE cat /tmp/iri-serve-rs256.log > "$out/serve-rs256.log" || true
+
 echo "== the AP's administrator removes the mapfile line"
 docker exec -u 0 $AP bash -c ': > /etc/condor/offhost/condor_mapfile'
 reconfig_ap
@@ -224,17 +248,17 @@ else
         rootstart=FAIL why="server uids are $uids, not $svc"
     elif [[ "$owners" != "htcondor-iri " ]]; then
         rootstart=FAIL why="keystore owned by $owners"
-    elif ! poll 150 "rotation visible in the JWKS" bash -c "[[ \$(docker exec $AP curl -sf '$ISSUER/jwks' | python3 -c 'import json,sys; print(len(json.load(sys.stdin)[\"keys\"]))') == $((before + 1)) ]]"; then
-        rootstart=FAIL why="the JWKS kept $before keys after a rotation"
+    elif ! poll 150 "rotation visible in the JWKS" bash -c "[[ \$(docker exec $AP curl -sf '$ISSUER/jwks' | python3 -c 'import json,sys; print(len(json.load(sys.stdin)[\"keys\"]))') == $((before + 2)) ]]"; then
+        rootstart=FAIL why="the JWKS kept $before keys after rotating both algorithms"
     else
-        why="uids $uids; keystore owned by htcondor-iri after two root rotations; JWKS went from $before to $((before + 1)) keys"
+        why="uids $uids; keystore owned by htcondor-iri after two root rotations; JWKS went from $before to $((before + 2)) keys (RS256 and ML-DSA-44 rotated)"
     fi
 fi
 result root-start $rootstart "$why"
 docker exec $REMOTE cat /tmp/iri-serve-root.log > "$out/serve-root.log" || true
 
 # Verdict: every expected result present and PASS.
-expected=(issuer-https locate submit cross-user service-scope complete output-file schedd-log no-fallback refused refused-nothing-queued root-start)
+expected=(issuer-https locate submit cross-user service-scope complete output-file schedd-log no-fallback sign-es256 drop-p256 p256-unpublished refused refused-nothing-queued root-start)
 rc=0
 for t in "${expected[@]}"; do
     s=$(python3 -c 'import json,sys

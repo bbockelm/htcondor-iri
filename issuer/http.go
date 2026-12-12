@@ -28,7 +28,7 @@ func (i *Issuer) Metadata() Metadata {
 		JWKSURI:                          i.JWKSURL(),
 		ScopesSupported:                  strings.Fields(UserScope),
 		ClaimsSupported:                  []string{"iss", "sub", "aud", "exp", "nbf", "iat", "jti", "scope", "ver"},
-		IDTokenSigningAlgValuesSupported: []string{"RS256"},
+		IDTokenSigningAlgValuesSupported: i.Algorithms(),
 		ResponseTypesSupported:           []string{"token"},
 		SubjectTypesSupported:            []string{"public"},
 	}
