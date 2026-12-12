@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/bbockelm/htcondor-iri/auth"
-	"github.com/bbockelm/htcondor-iri/backend/memstatus"
 	"github.com/bbockelm/htcondor-iri/condor"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/iri"
@@ -37,6 +36,13 @@ func runServe(args []string, _, stderr io.Writer) int {
 		level = slog.LevelDebug
 	}
 	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: level}))
+	// The HTCondor client libraries log every connection at INFO through
+	// slog's default logger; keep that to warnings unless debugging.
+	libLevel := slog.LevelWarn
+	if *debug {
+		libLevel = slog.LevelDebug
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: libLevel})))
 
 	cfg, err := loadConfig(*file)
 	if err != nil {
@@ -57,9 +63,10 @@ func runServe(args []string, _, stderr io.Writer) int {
 	}
 	// Off-host, the SciTokens issuer is how the server acts as a user
 	// toward the schedd, and its metadata and JWKS are served beside the
-	// API for the schedd host to fetch.
+	// API for the schedd host to fetch. It exists before the schedd
+	// connection, which presents its tokens.
 	var iss *issuer.Issuer
-	var creds condor.Credentials
+	var remote condor.Credentials
 	if cfg.Topology == config.TopologyRemote {
 		var closeIssuer func()
 		iss, closeIssuer, err = remoteIssuer(context.Background(), cfg, log)
@@ -68,9 +75,19 @@ func runServe(args []string, _, stderr io.Writer) int {
 			return 1
 		}
 		defer closeIssuer()
-		creds = iss
+		remote = iss
 	}
-	compute, err := buildCompute(cfg, creds, log)
+
+	conn := newConditionalConn(cfg, remote)
+	if conn.err != nil {
+		log.Warn("no schedd connection", "error", conn.err)
+	}
+	account, err := buildAccount(cfg, conn, log)
+	if err != nil {
+		log.Error("account setup failed", "error", err)
+		return 1
+	}
+	compute, err := buildCompute(cfg, conn, log)
 	if err != nil {
 		log.Error("compute setup failed", "error", err)
 		return 1
@@ -80,7 +97,9 @@ func runServe(args []string, _, stderr io.Writer) int {
 		Catalog:        cfg.Catalog(time.Now()),
 		PublicURL:      cfg.PublicURL,
 		Authenticators: auths,
-		Status:         memstatus.New(),
+		Status:         buildStatus(cfg, conn, log),
+		Account:        account,
+		Storage:        buildStorage(cfg),
 		Compute:        compute,
 		Logger:         log,
 	}

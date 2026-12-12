@@ -16,9 +16,6 @@ func TestJobsDefaults(t *testing.T) {
 	if c.Jobs.APExclusive != ExclusiveIgnore || c.Jobs.RecentWindow != 24*time.Hour || c.Jobs.CustomAttributes != nil {
 		t.Errorf("jobs defaults = %+v", c.Jobs)
 	}
-	if c.ServiceUser != "" {
-		t.Errorf("service user = %q", c.ServiceUser)
-	}
 }
 
 func TestJobsKnobs(t *testing.T) {
@@ -26,7 +23,6 @@ func TestJobsKnobs(t *testing.T) {
 		"IRI_AP_EXCLUSIVE", "Reject",
 		"IRI_JOB_RECENT_WINDOW", "600",
 		"IRI_CUSTOM_ATTRIBUTES", "constraint=IriConstraint, gpu.kind=WantGPUKind",
-		"IRI_SERVICE_USER", "htcondor-iri",
 	))
 	if err != nil {
 		t.Fatal(err)
@@ -34,9 +30,6 @@ func TestJobsKnobs(t *testing.T) {
 	want := map[string]string{"constraint": "IriConstraint", "gpu.kind": "WantGPUKind"}
 	if c.Jobs.APExclusive != ExclusiveReject || c.Jobs.RecentWindow != 10*time.Minute || !reflect.DeepEqual(c.Jobs.CustomAttributes, want) {
 		t.Errorf("jobs = %+v", c.Jobs)
-	}
-	if c.ServiceUser != "htcondor-iri" {
-		t.Errorf("service user = %q", c.ServiceUser)
 	}
 }
 

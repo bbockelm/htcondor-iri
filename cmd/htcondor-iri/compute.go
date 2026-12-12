@@ -1,12 +1,8 @@
 package main
 
 import (
-	"errors"
-	"fmt"
 	"log/slog"
 	"os/user"
-
-	htcconfig "github.com/htcondor/golang-htcondor/config"
 
 	"github.com/bbockelm/htcondor-iri/backend/apcompute"
 	"github.com/bbockelm/htcondor-iri/backend/jobspec"
@@ -15,11 +11,11 @@ import (
 	"github.com/bbockelm/htcondor-iri/iri"
 )
 
-// buildCompute returns the deployment's iri.Compute, or nil when it
-// serves none (no compute resource, or a backend built elsewhere). creds
-// are the REMOTE topology's (the SciTokens issuer); co-located, they are
-// built here.
-func buildCompute(cfg *config.Config, creds condor.Credentials, log *slog.Logger) (iri.Compute, error) {
+// buildCompute returns the deployment's iri.Compute over the shared
+// schedd connection, or nil when it serves none (no compute resource, or
+// a mode whose backend is not built yet). An AP with a compute resource
+// and no schedd connection does not start.
+func buildCompute(cfg *config.Config, conn *conditionalConn, log *slog.Logger) (iri.Compute, error) {
 	if len(cfg.Compute) == 0 {
 		return nil, nil
 	}
@@ -27,30 +23,10 @@ func buildCompute(cfg *config.Config, creds condor.Credentials, log *slog.Logger
 		log.Warn("no compute backend for this mode yet; compute operations answer 501", "backend", cfg.Backend)
 		return nil, nil
 	}
-	htc, ok := cfg.Params().(*htcconfig.Config)
-	if !ok {
-		return nil, errors.New("compute needs the HTCondor configuration")
+	if conn.err != nil {
+		return nil, conn.err
 	}
-	if creds == nil {
-		if cfg.Topology == config.TopologyRemote {
-			return nil, errors.New("the REMOTE topology needs the SciTokens issuer's credentials")
-		}
-		var err error
-		if creds, err = idTokens(cfg, htc); err != nil {
-			return nil, err
-		}
-	}
-	conn, err := condor.New(condor.Options{
-		Config:            htc,
-		Credentials:       creds,
-		ScheddName:        cfg.ScheddName,
-		ScheddAddress:     cfg.ScheddAddress,
-		HTCondorDBAddress: cfg.HTCondorDBAddress,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return newAPCompute(cfg, conn, log)
+	return newAPCompute(cfg, conn.c, log)
 }
 
 // newAPCompute is the AP backend over conn.
@@ -93,19 +69,4 @@ func newAPCompute(cfg *config.Config, conn *condor.Conn, log *slog.Logger) (iri.
 		RecentWindow:             cfg.Jobs.RecentWindow,
 		Logger:                   log,
 	})
-}
-
-// idTokens are the co-located server's credentials: IDTOKENs signed with
-// this host's pool key, for the mapped user and for IRI_SERVICE_USER
-// (default: the process's own account).
-func idTokens(cfg *config.Config, htc *htcconfig.Config) (condor.Credentials, error) {
-	svc := cfg.ServiceUser
-	if svc == "" {
-		u, err := user.Current()
-		if err != nil {
-			return nil, fmt.Errorf("IRI_SERVICE_USER is not set and the process's account is unknown: %w", err)
-		}
-		svc = u.Username
-	}
-	return condor.IDTokensFromConfig(htc, svc)
 }

@@ -20,15 +20,15 @@ type command struct {
 	run     func(args []string, stdout, stderr io.Writer) int
 }
 
-// commands lists the subcommands. fsop, incident and event are
-// placeholders until their packages exist.
+// commands lists the subcommands. fsop is a placeholder until its package
+// exists.
 var commands = map[string]command{
 	"serve":    {"run the HTTP service", runServe},
 	"config":   {"configuration tools (config check)", runConfig},
 	"version":  {"print the version", runVersion},
 	"fsop":     {"run one filesystem operation (used by task jobs)", notBuilt("fsop")},
-	"incident": {"open, update, resolve or list incidents", notBuilt("incident")},
-	"event":    {"add or list events", notBuilt("event")},
+	"incident": {"open, update, resolve or list incidents", runIncident},
+	"event":    {"add or list events", runEvent},
 	"issuer":   {"the off-host SciTokens issuer: init, list, rotate, jwks, schedd-config", runIssuer},
 }
 

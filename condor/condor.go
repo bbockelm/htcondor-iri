@@ -125,6 +125,10 @@ func (c *Conn) Schedd(ctx context.Context) (*htcondor.Schedd, error) {
 	return c.schedd, nil
 }
 
+// Collector returns the collector the schedd and htcondordb are located
+// through, or nil when the schedd is reached by address alone.
+func (c *Conn) Collector() *htcondor.Collector { return c.coll }
+
 // Mirror returns the htcondordb locator, or nil when none is configured.
 func (c *Conn) Mirror() *dbmirror.Locator { return c.mirror }
 
