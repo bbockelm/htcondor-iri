@@ -64,6 +64,65 @@ test('a job with an uploaded input runs to completion, followed live, and its ou
   expect(file.suggestedFilename()).toBe(`out-${stamp}.txt`);
   const got = fs.readFileSync(await file.path());
   expect(got.toString()).toBe('hello input\nhello input\n');
+
+  // The same input again: the page asks before replacing it.
+  await page.goto('/submit');
+  await expect(page.locator('#js-directory')).not.toHaveValue('');
+  await page.locator('#js-executable').fill('/bin/true');
+  await page.locator('#js-inputs').setInputFiles({ name: `input-${stamp}.txt`, mimeType: 'text/plain', buffer: Buffer.from('other\n') });
+  await page.locator('#js-submit').click();
+  await expect(page.locator('#js-overwrite')).toContainText(`input-${stamp}.txt`, { timeout: 60_000 });
+  await page.locator('#js-overwrite-no').click();
+  await expect(page).toHaveURL(/\/submit$/);
+  expect(problems).toEqual([]);
+});
+
+test('a directory downloads as an archive that touches nothing beside it; an upload asks before replacing', async ({ page }) => {
+  const problems = watch(page);
+  await login(page, alice);
+  await page.goto('/files');
+  await listed(page);
+  const d = 'dl-' + stamp;
+  // A file beside the directory with the name its archive would have.
+  await page.locator('#fb-upload-files').setInputFiles({ name: `${d}.tar.gz`, mimeType: 'application/octet-stream', buffer: Buffer.from('keep me\n') });
+  await expect(page.locator(`#fb-uploads li[data-path="${d}.tar.gz"] .upload-status`)).toHaveText('uploaded', { timeout: 60_000 });
+  await page.locator('#fb-mkdir-name').fill(d);
+  await page.locator('#fb-mkdir').click();
+  await listed(page);
+  await page.locator(`#fb-list tr[data-name="${d}"] a`).click();
+  await listed(page);
+  await page.locator('#fb-upload-files').setInputFiles({ name: 'inside.txt', mimeType: 'text/plain', buffer: Buffer.from('inside\n') });
+  await expect(page.locator('#fb-uploads li[data-path="inside.txt"] .upload-status')).toHaveText('uploaded', { timeout: 60_000 });
+  await page.locator('#fb-up').click();
+  await listed(page);
+  const dl = page.waitForEvent('download', { timeout: 120_000 });
+  await page.locator(`#fb-list tr[data-name="${d}"] .fb-download`).click();
+  const file = await dl;
+  expect(file.suggestedFilename()).toBe(`${d}.tar.gz`);
+  expect(fs.statSync(await file.path()).size).toBeGreaterThan(20);
+  await listed(page);
+  // The sibling is untouched, and no archive is left behind.
+  const tok = await mintToken(page.request);
+  const info = await (await page.request.get('/web/api/info')).json();
+  const fsID = info.resources.find((r: { kind: string }) => r.kind === 'filesystem').id;
+  const home = await homeDir(page);
+  const t = await page.request.post(`/api/v2/filesystem/ls/${fsID}`, { headers: { Authorization: 'Bearer ' + tok }, data: { path: home, showHidden: true } });
+  const task = (await t.json()).task_id;
+  let names: { name: string; size: string }[] = [];
+  await expect(async () => {
+    const g = await (await page.request.get(`/api/v2/task/${task}`, { headers: { Authorization: 'Bearer ' + tok } })).json();
+    expect(g.status).toBe('completed');
+    names = g.result.output;
+  }).toPass({ timeout: 60_000 });
+  expect(names.find((n) => n.name === `${d}.tar.gz`)?.size).toBe('8');
+  expect(names.filter((n) => n.name.startsWith('.iri-download-'))).toEqual([]);
+
+  // Uploading over the sibling asks first; Cancel sends nothing.
+  await page.locator('#fb-upload-files').setInputFiles({ name: `${d}.tar.gz`, mimeType: 'application/octet-stream', buffer: Buffer.from('replaced\n') });
+  await expect(page.locator('#fb-overwrite')).toContainText(`${d}.tar.gz`);
+  await shot(page, 'files-06-overwrite');
+  await page.locator('#fb-overwrite-no').click();
+  await expect(page.locator('#fb-overwrite')).toHaveCount(0);
   expect(problems).toEqual([]);
 });
 

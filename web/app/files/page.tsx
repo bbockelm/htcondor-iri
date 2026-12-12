@@ -60,6 +60,8 @@ export default function Files() {
   const [mkdirName, setMkdirName] = useState('');
   const [uploads, setUploads] = useState<Upload[]>([]);
   const [over, setOver] = useState(false);
+  // Uploads waiting for a confirmation that they may replace files.
+  const [replace, setReplace] = useState<{ items: Pending[]; names: string[] } | null>(null);
   const [version, setVersion] = useState(0);
 
   const current = fs || filesystems[0]?.id || '';
@@ -114,6 +116,22 @@ export default function Files() {
     },
     [],
   );
+
+  /** Uploads items, first asking before replacing what is already here. */
+  const offer = (items: Pending[]) => {
+    const here = new Map((entries ?? []).map((e) => [e.name, e.type]));
+    const names = [
+      ...new Set(
+        items.flatMap((p) => {
+          const top = p.rel.split('/')[0];
+          if (!here.has(top)) return [];
+          return [here.get(top) === 'directory' && p.rel.includes('/') ? top + '/' : top];
+        }),
+      ),
+    ];
+    if (names.length) setReplace({ items, names });
+    else void sendAll(items);
+  };
 
   const sendAll = useCallback(
     async (items: Pending[]) => {
@@ -171,15 +189,20 @@ export default function Files() {
           throw new Error(`${fmtBytes(Number(e.size))} is over the download limit of ${fmtBytes(limits.download)}`);
         return download(current, path, e.name, (st) => setStatus(`download ${e.name}: ${st}`));
       }
-      // A directory: archived beside it, downloaded if it fits, then removed.
-      const archive = path + '.tar.gz';
-      await runOp(current, 'compress', { path, target_path: archive }, (st) => setStatus(`archive ${e.name}: ${st}`));
-      const [a] = await ls(current, archive);
-      if (limits?.download && Number(a.size) > limits.download) {
-        throw new Error(`the archive ${archive} is ${fmtBytes(Number(a.size))}, over the download limit of ${fmtBytes(limits.download)}; it is left there`);
+      // A directory: archived under a hidden name of its own beside it,
+      // downloaded if it fits, and removed in any case.
+      const nonce = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
+      const archive = join(dir, `.iri-download-${nonce}.tar.gz`);
+      try {
+        await runOp(current, 'compress', { path, target_path: archive }, (st) => setStatus(`archive ${e.name}: ${st}`));
+        const [a] = await ls(current, archive);
+        if (limits?.download && Number(a.size) > limits.download) {
+          throw new Error(`its archive is ${fmtBytes(Number(a.size))}, over the download limit of ${fmtBytes(limits.download)}`);
+        }
+        await download(current, archive, e.name + '.tar.gz', (st) => setStatus(`download ${e.name}.tar.gz: ${st}`));
+      } finally {
+        await runOp(current, 'rm', { path: archive }).catch(() => undefined);
       }
-      await download(current, archive, e.name + '.tar.gz', (st) => setStatus(`download ${e.name}.tar.gz: ${st}`));
-      await runOp(current, 'rm', { path: archive });
     });
 
   const viewEntry = (e: FileEntry) =>
@@ -254,18 +277,18 @@ export default function Files() {
         onDrop={(e) => {
           e.preventDefault();
           setOver(false);
-          void dropped(e.dataTransfer).then(sendAll);
+          void dropped(e.dataTransfer).then(offer);
         }}
       >
         Drop files or directories here, or choose{' '}
-        <input id="fb-upload-files" type="file" multiple onChange={(e) => void sendAll(Array.from(e.target.files ?? []).map((file) => ({ file, rel: file.name })))} />{' '}
+        <input id="fb-upload-files" type="file" multiple onChange={(e) => offer(Array.from(e.target.files ?? []).map((file) => ({ file, rel: file.name })))} />{' '}
         or a directory{' '}
         <input
           id="fb-upload-dir"
           type="file"
           multiple
           {...({ webkitdirectory: '' } as Record<string, string>)}
-          onChange={(e) => void sendAll(Array.from(e.target.files ?? []).map((file) => ({ file, rel: file.webkitRelativePath || file.name })))}
+          onChange={(e) => offer(Array.from(e.target.files ?? []).map((file) => ({ file, rel: file.webkitRelativePath || file.name })))}
         />
         <span className="muted"> Up to {fmtBytes(limits?.upload ?? 0)} a file.</span>
         {uploads.length > 0 && (
@@ -278,6 +301,26 @@ export default function Files() {
           </ul>
         )}
       </div>
+      {replace && (
+        <div className="notice" id="fb-overwrite">
+          Already here: <span className="mono">{replace.names.join(', ')}</span>. Uploading replaces these files, and files of the
+          same name inside these directories.{' '}
+          <button
+            id="fb-overwrite-yes"
+            type="button"
+            onClick={() => {
+              const items = replace.items;
+              setReplace(null);
+              void sendAll(items);
+            }}
+          >
+            Replace
+          </button>{' '}
+          <button id="fb-overwrite-no" type="button" onClick={() => setReplace(null)}>
+            Cancel
+          </button>
+        </div>
+      )}
       {confirm && (
         <div className="notice" id="fb-confirm">
           Delete <span className="mono">{confirm}</span>? It cannot be undone.{' '}

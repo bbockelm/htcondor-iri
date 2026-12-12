@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from 'react';
 
 import { loginHref, useSession } from '@/lib/api';
 import { fmtBytes, useFacility, useHome, useProjects } from '@/lib/facility';
-import { join, upload } from '@/lib/fs';
+import { join, ls, upload } from '@/lib/fs';
 import { presets as allPresets, testJobHeader, type JobSpec } from '@/lib/presets';
 import { apiJSON, jsonBody } from '@/lib/token';
 
@@ -111,6 +111,8 @@ export default function Submit() {
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
   const [apiRes, setApiRes] = useState<APIResource[]>([]);
+  // Input files already in the directory, waiting for leave to replace them.
+  const [replace, setReplace] = useState<string[] | null>(null);
 
   const res = computes.find((r) => r.id === resource) ?? computes[0];
   const presets = allPresets.filter((p) => !p.multinode || res?.multinode);
@@ -149,9 +151,10 @@ export default function Submit() {
   if (info.state !== 'ok') return <p>Loading…</p>;
   const limit = facility!.limits.upload;
 
-  const submit = async () => {
+  const submit = async (replaceOK = false) => {
     if (!res) return;
     setProblem('');
+    setReplace(null);
     const big = inputs.find((f) => limit && f.size > limit);
     if (big) {
       setProblem(`${big.name} is ${fmtBytes(big.size)}, over the upload limit of ${fmtBytes(limit)}.`);
@@ -163,6 +166,15 @@ export default function Submit() {
     }
     setBusy(true);
     try {
+      if (inputs.length && !replaceOK) {
+        const there = new Set((await ls(fsID, form.directory).catch(() => [])).map((e) => e.name));
+        const clash = inputs.map((f) => f.name).filter((n) => there.has(n));
+        if (clash.length) {
+          setReplace(clash);
+          setBusy(false);
+          return;
+        }
+      }
       for (const f of inputs) {
         setProgress((pr) => ({ ...pr, [f.name]: 'sending' }));
         await upload(fsID, join(form.directory, f.name), f, (x) => setProgress((pr) => ({ ...pr, [f.name]: `sending ${Math.round(x * 100)}%` })), (st) =>
@@ -315,6 +327,17 @@ export default function Submit() {
             </button>
           </div>
         </form>
+      )}
+      {replace && (
+        <div className="notice" id="js-overwrite">
+          Already in {form.directory}: <span className="mono">{replace.join(', ')}</span>. Uploading replaces them.{' '}
+          <button id="js-overwrite-yes" type="button" onClick={() => void submit(true)}>
+            Replace and submit
+          </button>{' '}
+          <button id="js-overwrite-no" type="button" onClick={() => setReplace(null)}>
+            Cancel
+          </button>
+        </div>
       )}
       {problem && (
         <p className="error" id="js-error">
