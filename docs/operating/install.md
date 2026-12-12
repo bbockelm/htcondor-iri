@@ -76,7 +76,7 @@ On macOS, `shasum -a 256 --check --ignore-missing SHA256SUMS` checks the checksu
 
 Each tarball's SBOM is `htcondor-iri_<version>_<os>_<arch>.spdx.json` (SPDX): the binary's Go modules and the npm packages of the web interface built into it.
 
-The images, `ghcr.io/bbockelm/htcondor-iri` and `ghcr.io/bbockelm/htcondor-iri-demo`, are signed the same way, and carry their SBOMs as attestations:
+The images, `ghcr.io/bbockelm/htcondor-iri` and `ghcr.io/bbockelm/htcondor-iri-demo`, are signed the same way. The server image carries its SBOMs as attestations; the demo image's SBOMs are too large for the transparency log and are published only as signed release assets:
 
 ```sh
 IMAGE=ghcr.io/bbockelm/htcondor-iri:$VERSION
