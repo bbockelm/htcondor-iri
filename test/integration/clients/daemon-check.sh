@@ -77,6 +77,53 @@ echo "daemon: verify: $verify"
 [[ $verify == *" 0 breaks"* ]] || fail "the journal's hash chain is broken"
 echo "daemon: submit and cancel of $job by alice in the journal, read over AUDIT_READ from $addr"
 
+# Test tokens: turned on and off by condor_reconfig. A test token works
+# for alice until its key is removed; one that maps to root is refused;
+# turning IRI_TEST_TOKENS off drops the keys left.
+TT=/etc/condor/config.d/81-daemon-check-test-tokens.conf
+mint() { # project: prints the token; the key id goes to /tmp/daemon-check-tt.err
+	x bash -c "htcondor-iri test-token -provider amsc -sub alice-amsc-sub -claim amsc_project_context=$1 2>/tmp/daemon-check-tt.err"
+}
+kid_of() { x grep -o 'iri-test-[A-Za-z0-9_-]*' /tmp/daemon-check-tt.err | head -1; }
+whoami_code() { curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $1" "$BASE_URL/api/v2/account/whoami"; }
+x bash -c "echo 'IRI_TEST_TOKENS = true' > $TT"
+x condor_reconfig >/dev/null
+minted() { ttok=$(mint interactive) && [[ -n $ttok ]]; }
+poll 30 "a test token minted after condor_reconfig" minted
+kid=$(kid_of)
+body=$(curl -sf -H "Authorization: Bearer $ttok" "$BASE_URL/api/v2/account/whoami") || fail "the test token does not work"
+[[ $body == *alice* ]] || fail "the test token does not act as alice: $body"
+x htcondor-iri test-token -provider amsc -remove "$kid" >/dev/null 2>&1 || fail "test-token -remove $kid failed"
+[[ $(whoami_code "$ttok") == 401 ]] || fail "the test token still works after -remove"
+echo "daemon: test token $kid worked for alice, refused after -remove"
+if [[ -n ${IRI_SLOT_DIR:-} && -f $IRI_SLOT_DIR/etc/amsc_projects.json ]]; then
+	map=$IRI_SLOT_DIR/etc/amsc_projects.json
+	cp "$map" "$map.daemon-check"
+	jq '.project_mapping["daemon-check-root"] = {"local_user": "root"}' "$map.daemon-check" >"$map"
+	rtok=$(mint daemon-check-root) || fail "no test token for the root project"
+	rkid=$(kid_of)
+	code=$(whoami_code "$rtok")
+	mv "$map.daemon-check" "$map"
+	x htcondor-iri test-token -provider amsc -remove "$rkid" >/dev/null 2>&1 || true
+	[[ $code == 401 ]] || fail "a test token mapped to root answered $code"
+	echo "daemon: a test token mapped to root is refused"
+fi
+ttok=$(mint interactive) || fail "no second test token"
+[[ $(whoami_code "$ttok") == 200 ]] || fail "the second test token does not work"
+x rm -f "$TT"
+x condor_reconfig >/dev/null
+dropped() { [[ $(whoami_code "$ttok") == 401 ]]; }
+poll 30 "the test key dropped once IRI_TEST_TOKENS is off" dropped
+echo "daemon: IRI_TEST_TOKENS off by condor_reconfig dropped the key left"
+testkeys() {
+	local n
+	recs=$(x timeout 30 "$AUDIT" cat -remote "$addr" 2>/dev/null) || return 1
+	n=$(grep -F 'Type = "app.iri.testkey"' <<<"$recs" | grep -cF 'Action = "remove"' || true)
+	((n >= 1))
+}
+poll 30 "app.iri.testkey records" testkeys
+echo "daemon: test-key installs and removals are in the journal"
+
 # condor_restart -daemon IRI: a new process, marked ready again.
 n=$(readies)
 x condor_restart -daemon IRI >/dev/null
