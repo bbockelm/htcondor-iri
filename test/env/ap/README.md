@@ -16,6 +16,7 @@ What the AP is configured with:
 - Authentication is the shipped `security:recommended` default (`FS,IDTOKENS,KERBEROS,SCITOKENS,SSL`, FS first). Nothing reorders it.
 - `SCHEDD_DEBUG = D_COMMAND`: every command the schedd handles is logged with the authenticated identity (`Calling HandleReq <...> for command N (NAME) from <user> <peer>`).
 - htcondordb is built from a snapshot of `~/projects/htcondordb` (`origin/main` by default; `HTCONDORDB_REF` to change) and runs as `HTCONDORDB` in `DAEMON_LIST`/`DC_DAEMON_LIST` with `HTCONDORDB_SYNC_SCHEDD = true`, using the package's own `50-htcondordb.conf`.
+- The htcondordb tables `iri_incidents` and `iri_events` are owned by `htcondor-iri@iri-ap.test` (`HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER`, `HTCONDORDB_TABLE_IRI_EVENTS_OWNER`); every other identity, `condor` included, can only read them.
 - `/usr/libexec/iri-firsttest/fsop-test.sh`: the stand-in for `htcondor-iri fsop` that the first tests' task jobs run.
 
 ## The htcondor-iri slot
@@ -41,6 +42,27 @@ test/env/ap/env.sh down    # remove containers, network and volumes
 `env.sh build` only builds; `env.sh wait` waits for the schedd, startd and htcondordb ads and the signing key. A cold build takes about a minute (htcondordb's Go build is most of it; the Go module cache is a BuildKit cache mount).
 
 Handy inside the AP: `docker exec -u alice iri-ap-ap condor_q`, `docker exec iri-ap-ap htcondordb-cli -e 'SELECT ClusterId, Owner, IriTask FROM history'`, `docker exec iri-ap-ap tail -f /var/log/condor/SchedLog`.
+
+## Status, account and storage
+
+`test/env/ap/status-account-test.sh` builds `htcondor-iri` and `iri-test-issuer` for the container, copies them and a test configuration into the running AP, starts both on ports 18443 and 18900, and checks:
+
+- `htcondor-iri incident open|resolve` and `event add`, run as root, show up under `GET /status/incidents` and move the resources' `current_status`.
+- The same commands with `IRI_SERVICE_USER` set to `alice` or `condor` are refused by htcondordb and store nothing.
+- Jobs alice and bob submit with `ProjectName` appear as projects, allocations and node-hour usage under `/account`.
+- `/storage/locations` for `home` and `tmp`.
+
+It removes everything it installed on exit, prints a PASS/FAIL line per check and exits non-zero on any failure.
+
+## A second copy
+
+To run beside another copy of the environment, give the containers, network and image other names in a compose override and point the scripts at the AP container:
+
+```sh
+export COMPOSE_PROJECT_NAME=iri-mine COMPOSE_FILE=compose.yaml:/path/to/override.yaml
+export IRI_AP_CONTAINER=iri-mine-ap
+test/env/ap/env.sh up
+```
 
 ## First tests
 

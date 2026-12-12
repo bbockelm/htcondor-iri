@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/bbockelm/htcondor-iri/auth"
-	"github.com/bbockelm/htcondor-iri/backend/memstatus"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/iri"
 	"github.com/bbockelm/htcondor-iri/principal"
@@ -35,6 +34,13 @@ func runServe(args []string, _, stderr io.Writer) int {
 		level = slog.LevelDebug
 	}
 	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: level}))
+	// The HTCondor client libraries log every connection at INFO through
+	// slog's default logger; keep that to warnings unless debugging.
+	libLevel := slog.LevelWarn
+	if *debug {
+		libLevel = slog.LevelDebug
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: libLevel})))
 
 	cfg, err := loadConfig(*file)
 	if err != nil {
@@ -54,11 +60,23 @@ func runServe(args []string, _, stderr io.Writer) int {
 		return 1
 	}
 
+	conn := newConditionalConn(cfg)
+	if conn.err != nil {
+		log.Warn("no schedd connection", "error", conn.err)
+	}
+	account, err := buildAccount(cfg, conn, log)
+	if err != nil {
+		log.Error("account setup failed", "error", err)
+		return 1
+	}
+
 	deps := iri.Deps{
 		Catalog:        cfg.Catalog(time.Now()),
 		PublicURL:      cfg.PublicURL,
 		Authenticators: auths,
-		Status:         memstatus.New(),
+		Status:         buildStatus(cfg, conn, log),
+		Account:        account,
+		Storage:        buildStorage(cfg),
 		Logger:         log,
 	}
 

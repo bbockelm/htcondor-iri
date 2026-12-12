@@ -30,7 +30,7 @@ func TestUsage(t *testing.T) {
 }
 
 func TestStubs(t *testing.T) {
-	for _, c := range []string{"fsop", "incident", "event"} {
+	for _, c := range []string{"fsop"} {
 		code, _, errs := runCmd(c, "anything")
 		if code != 2 || !strings.Contains(errs, "not built yet") {
 			t.Errorf("%s: %d %q", c, code, errs)
