@@ -58,10 +58,11 @@ down() { compose down -v --remove-orphans; }
 
 up() {
 	mkdir -p "$out" "$IRI_SLOT_DIR/config.d" "$IRI_SLOT_DIR/etc" "$CLIENTS_BIN_DIR" "$FIRSTTESTS_BIN_DIR"
-	echo "== building htcondor-iri and iri-test-issuer (linux/arm64)"
+	goarch=${IRI_TEST_GOARCH:-$(docker version -f '{{.Server.Arch}}')}  # the Docker host's, as GOARCH
+	echo "== building htcondor-iri and iri-test-issuer (linux/$goarch)"
 	export PATH="$HOME/sdk/go1.26.8/bin:$PATH"
-	(cd "$root" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$IRI_SLOT_DIR/htcondor-iri" ./cmd/htcondor-iri &&
-		GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$CLIENTS_BIN_DIR/iri-test-issuer" ./cmd/iri-test-issuer)
+	(cd "$root" && GOOS=linux GOARCH=$goarch CGO_ENABLED=0 go build -o "$IRI_SLOT_DIR/htcondor-iri" ./cmd/htcondor-iri &&
+		GOOS=linux GOARCH=$goarch CGO_ENABLED=0 go build -o "$CLIENTS_BIN_DIR/iri-test-issuer" ./cmd/iri-test-issuer)
 	{
 		cat "$here/iri.conf"
 		echo "IRI_PUBLIC_URL = $BASE_URL"

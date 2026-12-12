@@ -15,7 +15,7 @@
 | `configuration refused` | A knob is wrong; `config check` names it. |
 | `all three are needed to mint IDTOKENs` | Co-located: `SEC_PASSWORD_DIRECTORY`, `TRUST_DOMAIN` or `UID_DOMAIN` is not set. |
 | `cannot give up root` | `IRI_SERVICE_USER` (default `htcondor-iri`) does not exist. |
-| `cannot listen` | `IRI_LISTEN` is in use, or the TLS files cannot be read. |
+| `cannot listen` | `IRI_LISTEN` is in use, the TLS files cannot be read, or (`permission denied`) its port is below 1024 and the server started neither as root nor with `CAP_NET_BIND_SERVICE`. |
 | Nothing in `IRI_LOG`, and `condor_master` restarts `IRI` every few seconds | `IRI_LOG` is unset or not writable, so the error went to `/dev/null`; run `sudo htcondor-iri serve` by hand to see it. |
 | `SciTokens issuer setup failed` | Off-host: the keystore cannot be opened with the host's signing keys, or the signing algorithm cannot be presented by this build. |
 | `IRI_ACCOUNT_SOURCE = htcondor needs htcondordb` | htcondordb cannot be found; set `COLLECTOR_HOST` or `IRI_HTCONDORDB_ADDRESS`. |

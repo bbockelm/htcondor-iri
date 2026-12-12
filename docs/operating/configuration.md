@@ -23,14 +23,38 @@ Names in the list knobs (`IRI_COMPUTE_RESOURCES`, `IRI_FILESYSTEMS`, `IRI_AUTH_P
 
 | Knob | Default | Meaning |
 |---|---|---|
-| `IRI_LISTEN` | `:8443` | The address the server listens on. A port below 1024 works when the server starts as root. |
-| `IRI_PUBLIC_URL` | | The URL clients reach the server at, without `/api/v2`, such as `https://iri.example.org`. It appears in links and in the OpenAPI document. Empty: derived from each request's `Host` and `X-Forwarded-Host`, `X-Forwarded-Proto` and `X-Forwarded-Prefix` headers. |
+| `IRI_LISTEN` | `:8443` | The address the server listens on, such as `:443`. A port below 1024 works when the server starts as root (under `condor_master`) and under the package's `htcondor-iri.service`, which grants `CAP_NET_BIND_SERVICE`. |
+| `IRI_PUBLIC_URL` | | The URL clients reach the server at, without `/api/v2`, such as `https://iri.example.org`. It appears in links and in the OpenAPI document. Empty: derived from each request ([Behind a reverse proxy](#behind-a-reverse-proxy)). |
+| `IRI_TRUSTED_PROXIES` | | IP addresses and CIDR networks, such as `127.0.0.1, 10.0.0.0/8`. With `IRI_PUBLIC_URL` empty, a request from one of them takes its URL from the `X-Forwarded-Host`, `X-Forwarded-Proto` and `X-Forwarded-Prefix` headers. Requests from any other address ignore those headers. |
 | `IRI_TLS_CERTIFICATE_FILE` | | PEM certificate chain. With `IRI_TLS_KEY_FILE`, the server serves HTTPS; set both or neither. |
 | `IRI_TLS_KEY_FILE` | | PEM private key. Read before the server gives up root. |
 | `IRI_MAX_REQUEST_BYTES` | `1048576` | The largest JSON request body; a larger one answers `422`. An upload is bounded by `IRI_TASK_UPLOAD_SIZE_LIMIT` instead. |
 | `IRI_HTTP_READ_TIMEOUT` | `300` | Time to read a whole request, body included. |
 | `IRI_HTTP_WRITE_TIMEOUT` | `300` | Time from the end of a request's headers to the end of its answer. |
 | `IRI_HTTP_IDLE_TIMEOUT` | `120` | How long a kept-alive connection waits for its next request. |
+
+### Behind a reverse proxy
+
+Links in answers and the OpenAPI document's server name the URL clients reached the server at. With `IRI_PUBLIC_URL` set, that is `IRI_PUBLIC_URL`. Set it whenever the URL is fixed, such as behind a reverse proxy or the AmSC gateway (`https://iri.example.org`, or the gateway's URL with its path).
+
+With `IRI_PUBLIC_URL` empty, the URL is `https://` or `http://` (as the connection is TLS or not) followed by the request's `Host`. A request whose TCP peer is in `IRI_TRUSTED_PROXIES` may replace them:
+
+| Header | Replaces |
+|---|---|
+| `X-Forwarded-Host` | The host and port. |
+| `X-Forwarded-Proto` | The scheme: `http` or `https`. |
+| `X-Forwarded-Prefix` | Adds a path before `/api/v2`, such as `/iri`. |
+
+The server reads the last value of each header, the one the nearest proxy set. A proxy in the list must set or remove each of the three itself: a header it passes through unchanged is the client's. Answers to a trusted proxy carry `Vary` with the three header names.
+
+The issuer's URL (`IRI_ISSUER_URL`), its discovery document and key set, and the tokens it signs never depend on a request.
+
+On the server's host, a proxy that terminates TLS on port 443 forwards to the server on another port:
+
+```
+IRI_LISTEN = 127.0.0.1:8443
+IRI_TRUSTED_PROXIES = 127.0.0.1
+```
 
 ## Facility and site
 

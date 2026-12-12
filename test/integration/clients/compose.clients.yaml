@@ -2,6 +2,8 @@
 # container and network names, htcondor-iri started by condor_master
 # (IRI_ENABLE), the test issuer at /opt/clients, and the server published on
 # a fixed loopback port (IRI_CLIENTS_PORT) so IRI_PUBLIC_URL can name it.
+# The server listens on 443, which only root may bind here: Docker's default
+# of 0 for ip_unprivileged_port_start is put back to the kernel's 1024.
 services:
   ap:
     container_name: ${IRI_CLIENTS_CONTAINER:-iri-clients-ap}
@@ -10,7 +12,9 @@ services:
     volumes:
       - ${CLIENTS_BIN_DIR:?}:/opt/clients:ro
     ports:
-      - "127.0.0.1:${IRI_CLIENTS_PORT:-18543}:8443"
+      - "127.0.0.1:${IRI_CLIENTS_PORT:-18543}:443"
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 1024
   ap-remote:
     container_name: ${IRI_CLIENTS_CONTAINER:-iri-clients-ap}-remote
 

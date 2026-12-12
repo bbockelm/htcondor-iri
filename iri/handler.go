@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -28,8 +29,13 @@ type Deps struct {
 
 	// PublicURL is the URL clients reach the server at, without /api/v2
 	// (e.g. "https://iri.example.edu" or a gateway URL with a path).
-	// Empty: derive it from each request's Host and X-Forwarded-* headers.
+	// Empty: derive it from each request (see origin).
 	PublicURL string
+
+	// TrustedProxies are the TCP peers whose X-Forwarded-Host, -Proto and
+	// -Prefix headers are believed when PublicURL is empty. From any
+	// other peer those headers are ignored.
+	TrustedProxies []netip.Prefix
 
 	// Authenticators verify bearer tokens; the first to accept a token
 	// wins. With none, every operation that needs a token answers 401.
@@ -201,6 +207,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := context.WithValue(r.Context(), principalSlotKey{}, slot)
 	ctx = context.WithValue(ctx, originKey{}, h.origin(r))
 	r = r.WithContext(ctx)
+	if h.deps.PublicURL == "" && h.fromTrustedProxy(r) {
+		// The URLs in the answer depend on these headers.
+		for _, k := range forwardedHeaders {
+			w.Header().Add("Vary", k)
+		}
+	}
 	defer func() {
 		who := "-"
 		if slot.p != nil {
@@ -306,28 +318,109 @@ func (h *handler) authenticate(r *http.Request) (principal.Principal, *Error) {
 	return principal.Principal{}, e
 }
 
-// origin is the URL clients reach the server at, without /api/v2.
+// origin is the URL clients reach the server at, without /api/v2:
+// PublicURL when set. Otherwise the request's Host, with https when the
+// connection is TLS; from a trusted proxy, its X-Forwarded-Host,
+// X-Forwarded-Proto and X-Forwarded-Prefix replace the host and scheme and
+// add a path prefix.
 func (h *handler) origin(r *http.Request) string {
 	if h.deps.PublicURL != "" {
 		return strings.TrimRight(h.deps.PublicURL, "/")
 	}
-	first := func(v string) string {
-		v, _, _ = strings.Cut(v, ",")
-		return strings.TrimSpace(v)
+	host := r.Host
+	proto := "http"
+	if r.TLS != nil {
+		proto = "https"
 	}
-	host := first(r.Header.Get("X-Forwarded-Host"))
-	if host == "" {
-		host = r.Host
-	}
-	proto := first(r.Header.Get("X-Forwarded-Proto"))
-	if proto == "" {
-		proto = "http"
-		if r.TLS != nil {
-			proto = "https"
+	prefix := ""
+	if h.fromTrustedProxy(r) {
+		if v := lastValue(r.Header, "X-Forwarded-Host"); validHost(v) {
+			host = v
+		}
+		if v := strings.ToLower(lastValue(r.Header, "X-Forwarded-Proto")); v == "http" || v == "https" {
+			proto = v
+		}
+		if v := strings.TrimRight(lastValue(r.Header, "X-Forwarded-Prefix"), "/"); validPrefix(v) {
+			prefix = v
 		}
 	}
-	prefix := strings.TrimRight(first(r.Header.Get("X-Forwarded-Prefix")), "/")
 	return proto + "://" + host + prefix
+}
+
+// forwardedHeaders are the request headers origin reads from a trusted
+// proxy.
+var forwardedHeaders = []string{"X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Prefix"}
+
+// fromTrustedProxy reports whether the request's TCP peer is in
+// TrustedProxies.
+func (h *handler) fromTrustedProxy(r *http.Request) bool {
+	if len(h.deps.TrustedProxies) == 0 {
+		return false
+	}
+	ap, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	a := ap.Addr().Unmap().WithZone("")
+	for _, p := range h.deps.TrustedProxies {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// lastValue is the last comma-separated value of the header: the one the
+// nearest proxy set, when a proxy appends to a value it received.
+func lastValue(hdr http.Header, name string) string {
+	vs := hdr.Values(name)
+	if len(vs) == 0 {
+		return ""
+	}
+	v := vs[len(vs)-1]
+	if i := strings.LastIndexByte(v, ','); i >= 0 {
+		v = v[i+1:]
+	}
+	return strings.TrimSpace(v)
+}
+
+// validHost accepts a host with an optional port: letters, digits and
+// the characters of a DNS name or a bracketed IPv6 literal.
+func validHost(v string) bool {
+	if v == "" || len(v) > 255 {
+		return false
+	}
+	for _, c := range v {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case strings.ContainsRune("-.:[]_", c):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// validPrefix accepts an absolute path of unreserved and sub-delimiter
+// characters, with no empty, "." or ".." segments.
+func validPrefix(v string) bool {
+	if v == "" || v[0] != '/' || len(v) > 1024 {
+		return false
+	}
+	for seg := range strings.SplitSeq(v[1:], "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+		for _, c := range seg {
+			switch {
+			case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+			case strings.ContainsRune("-._~!$&'()*+,;=:@%", c):
+			default:
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // apiBase is the request's origin + /api/v2.

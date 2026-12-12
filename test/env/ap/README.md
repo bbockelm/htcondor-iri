@@ -4,7 +4,7 @@ An HTCondor Access Point for htcondor-iri's backend integration tests (Layer 1 i
 
 | Container | Hostname | What runs |
 |---|---|---|
-| `iri-ap-ap` | `ap.iri-ap.test` | `htcondor/mini:25.0-el9` (HTCondor 25.0 LTS, EL9 aarch64): collector, negotiator, schedd, startd under `condor_master`; htcondordb in ScheddSync mode under the same master; the htcondor-iri slot (off by default) |
+| `iri-ap-ap` | `ap.iri-ap.test` | `htcondor/mini:25.0-el9` (HTCondor 25.0 LTS, EL9; amd64 or arm64, as the Docker host): collector, negotiator, schedd, startd under `condor_master`; htcondordb in ScheddSync mode under the same master; the htcondor-iri slot (off by default) |
 | `iri-ap-remote` | `remote.iri-ap.test` | No daemons. Its own HTCondor configuration (`CONDOR_CONFIG=/etc/condor-remote/condor_config`, `CONDOR_HOST = ap.iri-ap.test`) |
 
 Both run the image `iri-ap:dev`, on the Docker network `iri-ap`.
@@ -25,7 +25,7 @@ What the AP is configured with:
 
 | In the slot | Becomes |
 |---|---|
-| `htcondor-iri` | `/usr/sbin/htcondor-iri` (a linux/arm64 binary) |
+| `htcondor-iri` | `/usr/sbin/htcondor-iri` (a Linux binary for the Docker host's architecture) |
 | `config.d/*.conf` | copied to `/etc/condor/config.d/70-htcondor-iri-*.conf` at start (`IRI_*` knobs) |
 | `etc/` | `/etc/htcondor-iri` (mapfiles and the like) |
 

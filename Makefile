@@ -20,7 +20,7 @@ IRI_DOCS_DIR    := $(CACHE_DIR)/iri-facility-api-docs
 # Server to validate with `make conformance`.
 IRI_BASE_URL ?= http://localhost:8443
 
-.PHONY: all help build test test-race lint fmt vet spec generate conformance packages clean
+.PHONY: all help build test test-race lint fmt vet spec generate conformance dist-bin tarballs packages checksums release-artifacts clean
 
 all: build
 
@@ -67,10 +67,54 @@ conformance: $(IRI_DOCS_DIR) ## Run IRI's site validator against IRI_BASE_URL (t
 		--sites $(IRI_BASE_URL)
 	@echo "Reports: $(IRI_DOCS_DIR)/verification/output/"
 
-packages: build ## Build RPM and deb packages with nfpm
-	mkdir -p dist
-	VERSION=$(VERSION) $(NFPM) package --packager rpm --target dist/
-	VERSION=$(VERSION) $(NFPM) package --packager deb --target dist/
+# Release artifacts, all for Linux, in dist/:
+#   htcondor-iri_<version>_linux_<arch>.tar.gz          arch: amd64, arm64
+#   htcondor-iri-<version>-<release>.<dist>.<arch>.rpm  dist: el9, el10; arch: x86_64, aarch64
+#   htcondor-iri_<version>-<release>_<arch>.deb         arch: amd64, arm64
+#   SHA256SUMS
+# <version> is VERSION without its leading v; packaging/version.sh splits it
+# into the packages' version and release.
+DIST_DIR     := dist
+DIST_ARCHES  ?= amd64 arm64
+RPM_DISTS    ?= el9 el10
+DIST_VERSION  = $(patsubst v%,%,$(VERSION))
+DIST_FILES   := LICENSE README.md examples
+
+dist-bin: ## Static Linux binaries for DIST_ARCHES in dist/linux_<arch>/
+	@for arch in $(DIST_ARCHES); do \
+		GOOS=linux GOARCH=$$arch CGO_ENABLED=0 $(MAKE) --no-print-directory build \
+			VERSION=$(VERSION) BIN=$(DIST_DIR)/linux_$$arch/htcondor-iri || exit 1; \
+	done
+
+tarballs: dist-bin ## Tarballs: the binary, LICENSE, README.md, examples/
+	@set -e; for arch in $(DIST_ARCHES); do \
+		name=htcondor-iri_$(DIST_VERSION)_linux_$$arch; \
+		rm -rf $(DIST_DIR)/$$name; mkdir -p $(DIST_DIR)/$$name; \
+		cp $(DIST_DIR)/linux_$$arch/htcondor-iri $(DIST_DIR)/$$name/; \
+		cp -R $(DIST_FILES) $(DIST_DIR)/$$name/; \
+		tar -czf $(DIST_DIR)/$$name.tar.gz -C $(DIST_DIR) $$name; \
+		rm -rf $(DIST_DIR)/$$name; \
+		echo $(DIST_DIR)/$$name.tar.gz; \
+	done
+
+packages: dist-bin ## RPMs for RPM_DISTS and debs, with nfpm (packaging/nfpm.yaml)
+	@set -e; set -- $$(packaging/version.sh "$(VERSION)"); pv=$$1; pr=$$2; \
+	for arch in $(DIST_ARCHES); do \
+		mkdir -p $(DIST_DIR)/.stage; \
+		cp $(DIST_DIR)/linux_$$arch/htcondor-iri $(DIST_DIR)/.stage/htcondor-iri; \
+		for d in $(RPM_DISTS); do \
+			PKG_ARCH=$$arch PKG_VERSION=$$pv PKG_RELEASE=$$pr.$$d \
+				$(NFPM) package --config packaging/nfpm.yaml --packager rpm --target $(DIST_DIR)/; \
+		done; \
+		PKG_ARCH=$$arch PKG_VERSION=$$pv PKG_RELEASE=$$pr \
+			$(NFPM) package --config packaging/nfpm.yaml --packager deb --target $(DIST_DIR)/; \
+	done; \
+	rm -rf $(DIST_DIR)/.stage
+
+checksums: ## SHA256SUMS of the tarballs and packages in dist/
+	cd $(DIST_DIR) && shasum -a 256 *.tar.gz *.rpm *.deb > SHA256SUMS && cat SHA256SUMS
+
+release-artifacts: tarballs packages checksums ## Everything a GitHub release carries
 
 clean: ## Remove build outputs and caches
 	rm -rf bin dist $(CACHE_DIR)

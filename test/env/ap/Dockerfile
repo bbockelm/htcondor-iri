@@ -13,8 +13,10 @@ ARG HTCONDOR_IMAGE=htcondor/mini:25.0-el9
 
 # --- htcondordb, built from a source snapshot ---------------------------------
 # Mirrors htcondordb's own Dockerfile.release: Go 1.27 (the SIMD engine's arm64
-# half needs it), pure Go, sibling modules resolved from GitHub.
-FROM golang:1.27-alpine AS htcondordb
+# half needs it), pure Go, sibling modules resolved from GitHub. Runs on the
+# build host and cross-compiles for the image's platform.
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS htcondordb
+ARG TARGETOS TARGETARCH
 RUN apk --no-cache add ca-certificates git
 WORKDIR /src
 COPY .build/htcondordb.tar.gz /tmp/htcondordb.tar.gz
@@ -27,6 +29,7 @@ ENV GOWORK=off \
     GOEXPERIMENT=simd
 RUN --mount=type=cache,id=iri-ap-gomod,target=/go/pkg/mod \
     --mount=type=cache,id=iri-ap-gobuild,target=/root/.cache/go-build \
+    GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags "-s -w -X main.version=${HTCONDORDB_VERSION}" \
         -o /out/ ./cmd/htcondordb ./cmd/htcondordb-cli \
  && cp packaging/htcondordb.conf /out/50-htcondordb.conf

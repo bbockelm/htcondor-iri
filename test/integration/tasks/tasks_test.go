@@ -190,13 +190,6 @@ func (c *client) wait(id string) (task, time.Duration) {
 	}
 }
 
-// run submits op, waits, and returns the finished task.
-func (c *client) run(op string, body any) task {
-	c.t.Helper()
-	tk, _ := c.wait(c.submit(op, body))
-	return tk
-}
-
 func (c *client) exec(args ...string) string {
 	c.t.Helper()
 	out, err := exec.Command("docker", append([]string{"exec", c.ctr}, args...)...).CombinedOutput()
@@ -365,7 +358,6 @@ func TestTasksEndToEnd(t *testing.T) {
 		}
 	}
 
-
 	// Once read, the result rides in the job ad and the job leaves the
 	// queue; the task still answers from history, and from a restarted
 	// server.
@@ -419,7 +411,9 @@ func TestTaskLatency(t *testing.T) {
 	c := newClient(t)
 	n := 30
 	if v := os.Getenv("IRI_LATENCY_N"); v != "" {
-		fmt.Sscan(v, &n)
+		if _, err := fmt.Sscan(v, &n); err != nil {
+			t.Fatalf("IRI_LATENCY_N=%q: %v", v, err)
+		}
 	}
 	var ms []float64
 	for i := 0; i < n; i++ {

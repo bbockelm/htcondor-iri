@@ -30,9 +30,10 @@ want() { local s; for s in "${steps[@]}"; do [[ $s == "$1" ]] && return 0; done;
 mkdir -p "$out" "$bin_dir"
 : > "$out/results.jsonl"
 
-echo "== building iri-ap-firsttest (linux/arm64)"
+goarch=${IRI_TEST_GOARCH:-$(docker version -f '{{.Server.Arch}}')}  # the Docker host's, as GOARCH
+echo "== building iri-ap-firsttest (linux/$goarch)"
 export PATH="$HOME/sdk/go1.26.8/bin:$PATH"
-(cd "$root" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$bin_dir/iri-ap-firsttest.new" ./test/firsttests/ap)
+(cd "$root" && GOOS=linux GOARCH=$goarch CGO_ENABLED=0 go build -o "$bin_dir/iri-ap-firsttest.new" ./test/firsttests/ap)
 mv "$bin_dir/iri-ap-firsttest.new" "$bin_dir/iri-ap-firsttest"
 
 if [[ "$(docker inspect -f '{{.State.Running}}' $AP 2>/dev/null)" != "true" ]]; then
@@ -42,7 +43,7 @@ else
 fi
 # The bind mount can lag a fresh binary on Docker Desktop: wait for it to
 # be the one just built (same size), with a deadline.
-size=$(stat -f %z "$bin_dir/iri-ap-firsttest" 2>/dev/null || stat -c %s "$bin_dir/iri-ap-firsttest")
+size=$(stat -c %s "$bin_dir/iri-ap-firsttest" 2>/dev/null || stat -f %z "$bin_dir/iri-ap-firsttest")
 deadline=$((SECONDS + 30))
 until [[ "$(docker exec $AP stat -c %s $BIN 2>/dev/null)" == "$size" ]]; do
     (( SECONDS < deadline )) || { echo "binary not visible in $AP" >&2; exit 1; }

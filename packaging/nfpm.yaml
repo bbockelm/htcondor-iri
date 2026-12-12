@@ -1,0 +1,110 @@
+# RPM and deb packages for htcondor-iri, built by `make packages`.
+# PKG_ARCH (amd64, arm64), PKG_VERSION and PKG_RELEASE come from the Makefile.
+name: htcondor-iri
+arch: ${PKG_ARCH}
+platform: linux
+version: ${PKG_VERSION}
+release: ${PKG_RELEASE}
+version_schema: none
+section: net
+priority: optional
+maintainer: Brian Bockelman <bbockelman@morgridge.org>
+vendor: htcondor-iri
+homepage: https://github.com/bbockelm/htcondor-iri
+license: Apache-2.0
+description: |
+  DOE IRI Facility API server for an HTCondor schedd.
+
+  Serves the IRI Facility API v2 in front of one HTCondor Access Point or
+  HTCondor-CE, either started by that host's condor_master or on a host of
+  its own under systemd.
+
+contents:
+  # The Makefile stages the binary for the architecture being packaged here;
+  # nfpm does not expand variables in contents.src.
+  - src: dist/.stage/htcondor-iri
+    dst: /usr/sbin/htcondor-iri
+    file_info:
+      mode: 0755
+
+  # Co-located: drop-ins for the schedd host's condor_master, IRI not yet in
+  # DAEMON_LIST.
+  - src: packaging/condor/60-htcondor-iri.conf
+    dst: /etc/condor/config.d/60-htcondor-iri.conf
+    type: config|noreplace
+    file_info:
+      mode: 0644
+  - src: packaging/condor-ce/60-htcondor-iri.conf
+    dst: /etc/condor-ce/config.d/60-htcondor-iri.conf
+    type: config|noreplace
+    file_info:
+      mode: 0644
+  - src: packaging/condor-ce/61-htcondor-iri-idtokens.conf
+    dst: /etc/condor-ce/config.d/61-htcondor-iri-idtokens.conf
+    type: config|noreplace
+    file_info:
+      mode: 0644
+
+  # Off-host: the systemd unit and the HTCondor configuration it reads.
+  - src: packaging/htcondor-iri/htcondor-iri.service
+    dst: /usr/lib/systemd/system/htcondor-iri.service
+    file_info:
+      mode: 0644
+  - src: packaging/htcondor-iri/condor_config
+    dst: /etc/htcondor-iri/condor_config
+    type: config|noreplace
+    file_info:
+      mode: 0644
+  - dst: /etc/htcondor-iri
+    type: dir
+    file_info:
+      mode: 0755
+  - dst: /etc/htcondor-iri/config.d
+    type: dir
+    file_info:
+      mode: 0755
+  - dst: /etc/htcondor-iri/passwords.d
+    type: dir
+    file_info:
+      mode: 0700
+      owner: htcondor-iri
+      group: htcondor-iri
+
+  # IRI_STATE_DIR's default.
+  - dst: /var/lib/htcondor-iri
+    type: dir
+    file_info:
+      mode: 0700
+      owner: htcondor-iri
+      group: htcondor-iri
+
+  - src: README.md
+    dst: /usr/share/doc/htcondor-iri/README.md
+    type: doc
+    file_info:
+      mode: 0644
+  - src: examples
+    dst: /usr/share/doc/htcondor-iri/examples
+    type: tree
+  - src: LICENSE
+    dst: /usr/share/licenses/htcondor-iri/LICENSE
+    type: license
+    packager: rpm
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/doc/htcondor-iri/copyright
+    type: doc
+    packager: deb
+    file_info:
+      mode: 0644
+
+scripts:
+  preinstall: packaging/scripts/preinstall.sh
+  postinstall: packaging/scripts/postinstall.sh
+  postremove: packaging/scripts/postremove.sh
+
+rpm:
+  group: System Environment/Daemons
+  # Readable by every EL9 and EL10 rpm.
+  compression: gzip

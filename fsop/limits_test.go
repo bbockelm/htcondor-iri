@@ -22,7 +22,9 @@ func TestLimitsFitTheResult(t *testing.T) {
 		if int64(len(data)) > MaxResultSize {
 			t.Errorf("content of %#x bytes: result of %d bytes, over %d", b, len(data), MaxResultSize)
 		}
-		if int64(len(data)) < 5*MaxContentLimit {
+		// Invalid UTF-8 is written as � up to Go 1.26 and as the raw
+		// three-byte U+FFFD from Go 1.27, so only 0x01 and '<' are held to six.
+		if b != 0xff && int64(len(data)) < 5*MaxContentLimit {
 			t.Errorf("content of %#x bytes: result of %d bytes; the escape is not the six bytes the limit assumes", b, len(data))
 		}
 	}
