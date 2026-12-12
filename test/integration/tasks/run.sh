@@ -39,6 +39,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# A container left by KEEP=1 still has the old slot directory mounted.
+compose down -v --remove-orphans >/dev/null 2>&1 || true
+
 # The slot: binaries, knobs, mapfile.
 rm -rf "$slot"
 mkdir -p "$slot/config.d" "$slot/etc" "$FIRSTTESTS_BIN_DIR"
