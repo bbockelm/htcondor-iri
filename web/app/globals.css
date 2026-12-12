@@ -336,3 +336,11 @@ table.alloc .meter { margin-top: 0.3rem; max-width: 12rem; }
 .home-top .panel + .panel { margin-top: 1.25rem; }
 .home-links { margin: 0.25rem 0 1rem; }
 .intro p { margin: 0 0 0.75rem; }
+
+/* ---- Documentation code blocks ---- */
+.doc .code-block { position: relative; }
+.doc .code-block pre { padding-right: 5.5rem; }
+.doc .code-block button.copy { position: absolute; top: 0.4rem; right: 0.4rem; padding: 0.1rem 0.6rem; font-size: 0.8rem; background: var(--bg); color: var(--accent); }
+.doc .code-block button.copy:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 40rem) { .doc .code-block pre { padding-right: 0.75rem; padding-top: 2.2rem; } }
+.visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }

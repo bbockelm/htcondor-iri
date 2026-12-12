@@ -69,10 +69,11 @@ The provider's discovery document is `http://localhost:8743/idp/.well-known/open
 ## Using it
 
 ```sh
-curl -s -H "Authorization: Bearer $IRI_TOKEN" http://localhost:8743/api/v2/account/whoami
+(umask 077; printf 'Authorization: Bearer %s\n' "$IRI_TOKEN" > ~/.iri-demo-auth)
+curl -s -H @$HOME/.iri-demo-auth http://localhost:8743/api/v2/account/whoami
 ```
 
-The [client tools](clients.md) work with `http://localhost:8743` as the server's URL and `$IRI_TOKEN` as the token. Job directories and filesystem paths are under `<dir>/fs/home/<user>`.
+The [client tools](clients.md) work with `http://localhost:8743` as the server's URL and `$IRI_TOKEN` as the token; for the curl examples, set `API=http://localhost:8743/api/v2` and `AUTH=@$HOME/.iri-demo-auth`. Job directories and filesystem paths are under `<dir>/fs/home/<user>`.
 
 HTCondor's tools reach the demo's pool with its configuration:
 

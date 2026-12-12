@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
@@ -45,6 +45,50 @@ function text(n: ReactNode): string {
   return '';
 }
 
+/** Puts text on the clipboard, by the Clipboard API where there is one. */
+async function copyText(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text);
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  const ok = document.execCommand('copy');
+  area.remove();
+  if (!ok) throw new Error('copy refused');
+}
+
+/** A code block with a button that copies its text. */
+function CodeBlock({ children }: { children?: ReactNode }) {
+  const pre = useRef<HTMLPreElement>(null);
+  const [state, setState] = useState<'' | 'copied' | 'failed'>('');
+  useEffect(() => {
+    if (!state) return;
+    const t = setTimeout(() => setState(''), 2000);
+    return () => clearTimeout(t);
+  }, [state]);
+  const copy = () => {
+    const text = (pre.current?.textContent ?? '').replace(/\n$/, '');
+    copyText(text).then(
+      () => setState('copied'),
+      () => setState('failed'),
+    );
+  };
+  return (
+    <div className="code-block">
+      <pre ref={pre}>{children}</pre>
+      <button type="button" className="copy" onClick={copy} title="Copy to clipboard">
+        {state === 'copied' ? 'Copied' : state === 'failed' ? 'Copy failed' : 'Copy'}
+      </button>
+      <span role="status" className="visually-hidden">
+        {state === 'copied' ? 'Copied to the clipboard' : state === 'failed' ? 'Could not copy' : ''}
+      </span>
+    </div>
+  );
+}
+
 /** Renders a documentation page whose links are relative to dir. */
 export default function Markdown({ markdown, dir }: { markdown: string; dir: string }) {
   // Repeated headings get -1, -2 suffixes, in document order.
@@ -68,6 +112,7 @@ export default function Markdown({ markdown, dir }: { markdown: string; dir: str
     h4: heading('h4'),
     h5: heading('h5'),
     h6: heading('h6'),
+    pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
   };
   // A fragment in the URL names a heading that exists only once the page
   // has rendered.
