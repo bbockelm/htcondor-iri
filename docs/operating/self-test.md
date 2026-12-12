@@ -103,6 +103,7 @@ Limits:
 - The server answers only while `IRI_TEST_TOKENS = true`, and only to a peer with HTCondor `ADMINISTRATOR` authorization over an authenticated, integrity-protected session.
 - The peer must be on the server's host: authenticated with `FS`, or connected from a loopback address. `IRI_TEST_TOKENS_LOCAL_ONLY = false` lifts this, so any peer with `ADMINISTRATOR` may install keys.
 - A token signed by a test key is refused when it maps to `root`, `condor`, `IRI_SERVICE_USER` or an account in `QUEUE_SUPER_USERS`.
+- A test key signs API bearer tokens only; an ID token it signed is refused for a [web interface](web-interface.md) login.
 - A test key's id starts with `iri-test-`. A key id the provider's issuer publishes is never installed, and a key the issuer starts publishing under the same id takes precedence.
 
 `IRI_TEST_TOKENS` is off by default: a token minted this way acts as any unprivileged user the provider maps, which `ADMINISTRATOR` does not otherwise grant. Set it on test deployments, or for the duration of a test, and restart the server; `self-test` warns while it is on. Restarting with it off removes every test key.
