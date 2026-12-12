@@ -14,7 +14,7 @@ The pages do everything through the API, as the logged-in user, with session tok
 
 ## Logging in
 
-Browsers log in through an OpenID Connect issuer: the `oidc` provider in `IRI_AUTH_PROVIDERS` that `IRI_WEB_PROVIDER` names. The server never sees a password. The identity in the ID token maps to a local account through that provider's mapfile, as a bearer token's does; an identity the mapfile does not map is refused.
+Browsers log in through the provider in `IRI_AUTH_PROVIDERS` that `IRI_WEB_PROVIDER` names: an `htcondor_api` provider, with the site account ([Site login](authentication.md#site-login-htcondor_api)), or an OpenID Connect issuer (`oidc`), as below. The server never sees a password. The identity in the ID token maps to a local account through that provider's mapfile, as a bearer token's does; an identity the mapfile does not map is refused.
 
 Register an OAuth2 client for the server with the issuer:
 
@@ -48,7 +48,9 @@ A login lasts `IRI_WEB_SESSION_LIFETIME`. Logins are saved in `web-sessions.json
 
 The pages call the API with session tokens: 5-minute bearer tokens the server mints for the login, accepted only by this server and only while the login lasts. The access log marks their requests `via=web-session`, with a prefix of the session's hash.
 
-Each token mint, and each page request at most every 5 minutes, maps the login's identity again through the provider's mapfile and mapping service. A login that no longer maps to its account ends.
+Each token mint, and each page request at most every 5 minutes, maps the login's identity again through the provider's mapfile, links and mapping service. A login that no longer maps to its account ends. A login through htcondor-api is checked again against the reserved accounts only. Every request is also checked against the account directory: a suspended account's logins end ([Suspended accounts](authentication.md#suspended-accounts)).
+
+Users link external identities to their account on the Identities page, and administrators see each user's links in the admin view ([Linked identities](authentication.md#linked-identities)).
 
 To end every login of an account at once, and with them its session tokens:
 

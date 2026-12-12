@@ -574,10 +574,10 @@ func build(lookup Lookup, name string, o options, reserved identity.Reserved) (I
 				k.errs = append(k.errs, fmt.Errorf("%s%s: an htcondor_api provider logs browsers in and maps nothing", k.prefix, suffix))
 			}
 		}
-		uid := get(lookup, "UID_DOMAIN")
+		uid, whoami := get(lookup, "UID_DOMAIN"), k.str("WHOAMI_URL")
 		build = func() (Issuing, error) {
 			return htcapi.New(htcapi.Config{
-				Name: name, Issuer: issuer, WhoamiURL: k.str("WHOAMI_URL"), UIDDomain: uid,
+				Name: name, Issuer: issuer, WhoamiURL: whoami, UIDDomain: uid,
 				HTTPClient: client, Logger: logger, Now: o.now,
 			})
 		}

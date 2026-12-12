@@ -41,7 +41,7 @@ func knobsRead(t *testing.T) map[string]bool {
 	}}
 	// The configuration is incomplete on purpose; only the reads matter.
 	_, _ = config.FromParams(rec)
-	for _, typ := range []string{auth.TypeAmSCKeycard, auth.TypeOIDC} {
+	for _, typ := range []string{auth.TypeAmSCKeycard, auth.TypeOIDC, auth.TypeHTCondorAPI} {
 		rec.values["IRI_AUTH_"+listEntry+"_TYPE"] = typ
 		_, _ = auth.FromConfig(rec.Get)
 	}

@@ -157,9 +157,9 @@ A request a limit refuses answers `429` (`503` for `IRI_RATE_LIMIT_IN_FLIGHT` an
 | Knob | Default | Meaning |
 |---|---|---|
 | `IRI_AUTH_PROVIDERS` | | The providers' names, tried in order for tokens from their issuer. Empty: every operation that needs a token answers `401`. |
-| `IRI_AUTH_<name>_TYPE` | required | `amsc_keycard` or `oidc`. |
+| `IRI_AUTH_<name>_TYPE` | required | `amsc_keycard`, `oidc` or `htcondor_api` (browser login with the site account through htcondor-api; it accepts no bearer token, and only `IRI_WEB_PROVIDER` names it). |
 | `IRI_AUTH_<name>_ISSUER` | required | The `iss` the provider accepts. |
-| `IRI_AUTH_<name>_AUDIENCE` | required | The accepted `aud` values, a list. Every value in a token's `aud` must be one of them. |
+| `IRI_AUTH_<name>_AUDIENCE` | required | The accepted `aud` values, a list. Every value in a token's `aud` must be one of them. Not set for `htcondor_api`. |
 | `IRI_AUTH_<name>_DISCOVERY_URL` | `<ISSUER>/.well-known/openid-configuration` | The issuer's OIDC discovery document. |
 | `IRI_AUTH_<name>_JWKS_URL` | from discovery | The issuer's key set, in place of the discovery document's `jwks_uri`. |
 | `IRI_AUTH_<name>_ALGORITHMS` | from discovery, else `RS256 ES256 RS384 RS512 ES384 ES512` | Accepted signing algorithms; asymmetric only. |
@@ -185,6 +185,32 @@ A request a limit refuses answers `429` (`503` for `IRI_RATE_LIMIT_IN_FLIGHT` an
 | `IRI_AUTH_<name>_MAPPING_CACHE_TTL` | `300` | Seconds a mapped answer is kept; `0` asks on every request. |
 | `IRI_AUTH_<name>_MAPPING_NEGATIVE_CACHE_TTL` | `60` | Seconds an unmapped answer is kept; `0` asks on every request. |
 | `IRI_AUTH_<name>_MAPPING_CA_FILE` | | PEM CA certificates trusted for the mapping service's HTTPS, beside the system's. |
+| `IRI_AUTH_<name>_WHOAMI_URL` | `<ISSUER>/api/v1/whoami` | `htcondor_api`: htcondor-api's whoami, asked who the login is. |
+| `IRI_AUTH_<name>_LINKS` | `false` | Map the provider's tokens through the identities users linked to their accounts (after the mapfile or project map, before the mapping service), and let users link identities of its issuer ([Linked identities](authentication.md#linked-identities)). `false` stops its links mapping at once; the links stay. |
+| `IRI_AUTH_<name>_LINK_CLIENT_ID` | | The OAuth2 client a browser link logs in with, registered with redirect URI `IRI_PUBLIC_URL` + `/link/callback`. Without it, a link is proved by a token only. |
+| `IRI_AUTH_<name>_LINK_CLIENT_SECRET_FILE` | | Absolute path of a file holding that client's secret. Read as root at start. Empty: a public client. |
+| `IRI_AUTH_<name>_LINK_MAX_AGE` | `300` | Seconds since the issuer login a browser link accepts (sent as `max_age`, with `prompt=login`). |
+| `IRI_AUTH_<name>_LINK_REQUIRE_AUTH_TIME` | `true` | Refuse a browser link whose ID token has no `auth_time`. `false` takes `iat` in its place. |
+| `IRI_AUTH_<name>_LINK_TOKEN_MAX_AGE` | `300` | Seconds since `iat` (and `auth_time`, when present) a pasted token accepts as proof. |
+| `IRI_AUTH_<name>_LINK_AUDIENCE` | | The one `aud` a pasted token must carry to prove an identity. Empty: any of `AUDIENCE`. |
+
+## Identity links and the account directory
+
+| Knob | Default | Meaning |
+|---|---|---|
+| `IRI_LINK_SESSION_MAX_AGE` | `900` | Seconds since a web login within which it may link an identity; an older login logs in again. |
+| `IRI_LINK_CACHE_TTL` | `30` | Seconds each server process keeps a link lookup. An unlink through another process takes effect here within it. *Restart.* |
+| `IRI_ACCOUNT_DIRECTORY` | `schedd` | Where an account's standing is read: `schedd` (the schedd's user records, as the server's account) or `scim` (the AP's SCIM directory) ([Suspended accounts](authentication.md#suspended-accounts)). *Restart.* |
+| `IRI_ACCOUNT_DIRECTORY_URL` | | `scim`: the SCIM base URL, such as `https://ap.example.org/scim/v2`. *Restart.* |
+| `IRI_ACCOUNT_DIRECTORY_TOKEN_FILE` | | `scim`: absolute path of a file holding an htcondor-api API key with `scim:read`. Reread when it changes. *Restart.* |
+| `IRI_ACCOUNT_DIRECTORY_CA_FILE` | | `scim`: PEM CA certificates trusted for the directory's HTTPS, beside the system's. *Restart.* |
+| `IRI_ACCOUNT_DIRECTORY_FALLBACK` | `schedd` | `scim`: read the schedd's user records when the SCIM directory cannot be reached; `none` does not. *Restart.* |
+| `IRI_ACCOUNT_DIRECTORY_CHECK` | `true` | Check the account of every request that maps to one; `false` checks nothing. *Restart.* |
+| `IRI_ACCOUNT_DIRECTORY_CACHE_TTL` | `30` | Seconds an answer is used; the directory is read again this often. *Restart.* |
+| `IRI_ACCOUNT_DIRECTORY_MAX_STALENESS` | `120` | Seconds an answer is used while the directory cannot be reached; after that, requests the check applies to answer `503`. *Restart.* |
+| `IRI_ACCOUNT_DIRECTORY_REQUIRED` | `false` | Refuse an account the directory has no record of. *Restart.* |
+| `IRI_SCIM_ENABLE` | `false` | Serve the SCIM identities extension at `/scim/v2/Users` ([Provisioning links through SCIM](authentication.md#provisioning-links-through-scim)). |
+| `IRI_SCIM_CLIENTS_FILE` | | With `IRI_SCIM_ENABLE`: absolute path of the SCIM clients file, one `<name> <sha256 of the secret, hex>` per line. Reread when it changes. |
 
 ## Accounting
 
@@ -240,10 +266,10 @@ Read only with `IRI_WEB_ENABLE = true` ([Web interface](web-interface.md)).
 | Knob | Default | Meaning |
 |---|---|---|
 | `IRI_WEB_ENABLE` | `false` | Serve the web interface beside the API. Needs `IRI_PUBLIC_URL`: `https`, or `http` for `localhost`, with no path. *Restart.* |
-| `IRI_WEB_PROVIDER` | required | The entry of `IRI_AUTH_PROVIDERS`, of type `oidc`, that browsers log in through. Its mapfile maps the identity to an account. It must read a discovery document: not `JWKS_URL` without `DISCOVERY_URL`. |
+| `IRI_WEB_PROVIDER` | required | The entry of `IRI_AUTH_PROVIDERS` browsers log in through: an `htcondor_api` provider (the site account), or an `oidc` provider, whose mapfile, links and mapping service map the identity to an account and which must read a discovery document (not `JWKS_URL` without `DISCOVERY_URL`). |
 | `IRI_WEB_CLIENT_ID` | required | The OAuth2 client registered with that issuer, with redirect URI `IRI_PUBLIC_URL` + `/login/callback`. |
 | `IRI_WEB_CLIENT_SECRET_FILE` | | Absolute path of a file holding the client's secret. Read as root at start. Empty: a public client. *Restart.* |
-| `IRI_WEB_SCOPES` | `openid` | Scopes requested at login, a list; must include `openid`. |
+| `IRI_WEB_SCOPES` | `openid`; `htcondor:identity` with an `htcondor_api` provider | Scopes requested at login, a list. With an `oidc` provider it must include `openid`. Set `openid` with an `htcondor_api` provider until htcondor-api serves `htcondor:identity`. |
 | `IRI_WEB_ADMINS` | | Former name of `IRI_ADMINS`, read when `IRI_ADMINS` is not set. |
 | `IRI_WEB_SESSION_LIFETIME` | `28800` | How long a login lasts. |
 | `IRI_WEB_ACTIVITY_WINDOW` | `1209600` | How far back the activity pages read history: the jobs that left the queue within it. |

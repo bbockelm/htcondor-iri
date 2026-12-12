@@ -8,6 +8,7 @@ For people and programs that call the API.
 
 - [Overview and concepts](using/overview.md): facility, resources, status, accounts, jobs and tasks.
 - [Getting a token](using/tokens.md): AmSC Keycard and OIDC (CILogon) tokens.
+- [Linking identities](using/identities.md): link your CILogon or AmSC identity to your account, so its tokens act as you.
 - [Client tools](using/clients.md): the AmSC toolkit, the generated Python client, the IRI validator, and curl.
 - [Jobs](using/jobs.md): submit, status, list, update, cancel, and how a JobSpec becomes an HTCondor job.
 - [Filesystem tasks](using/filesystem.md): ls, upload, download and the other operations, and how their results come back.
@@ -24,7 +25,7 @@ For the administrators of an AP or CE.
 - [Containers and Kubernetes](operating/container.md): the server image, with Docker and in a Kubernetes Deployment.
 - [HTCondor-CE](operating/ce.md): jobs routed to a batch system.
 - [htcondordb](operating/htcondordb.md): the mirror every deployment reads from.
-- [Authentication](operating/authentication.md): token providers and mapping tokens to local accounts.
+- [Authentication](operating/authentication.md): token providers, mapping tokens to local accounts, site login through htcondor-api, linked identities and suspended accounts.
 - [Accounts and projects](operating/accounts.md): projects, allocations and usage.
 - [Allocations](operating/allocations.md): allocation and usage tables, the reconciler, enforcement, the `htcondor-iri allocation` commands.
 - [Incidents and events](operating/incidents.md): the `htcondor-iri incident` and `event` commands.
