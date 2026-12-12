@@ -5,7 +5,8 @@
 # both browser login and API tokens. alice and bob submit jobs and tasks
 # through the IRI API; then Playwright runs e2e/webui.spec.ts (login,
 # logout, admin, docs, API reference; not the tests tagged @fixture, which
-# need fixture.json) and e2e/live.spec.ts (activity from htcondordb).
+# need fixture.json), e2e/live.spec.ts (activity from htcondordb) and
+# e2e/tryit.spec.ts (every API operation's try-it-out defaults, as alice).
 #
 #   test/webui/ap-env.sh        set up, run, tear down (KEEP=1 keeps it up)
 #
@@ -176,4 +177,4 @@ export BASE_URL=$base ISSUER_URL=$iss EXPECT_ACTIVITY=1
 SCHEDD_HOST=$(docker exec "$ctr" condor_config_val FULL_HOSTNAME)
 export SCHEDD_HOST
 export SCREENSHOT_DIR=${SCREENSHOT_DIR:-$repo/.cache/webui-screenshots/ap}
-"$here/run.sh" e2e/webui.spec.ts e2e/live.spec.ts --grep-invert @fixture "$@"
+"$here/run.sh" e2e/webui.spec.ts e2e/live.spec.ts e2e/tryit.spec.ts --grep-invert @fixture "$@"

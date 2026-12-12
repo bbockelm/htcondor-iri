@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react';
 
-import { useJSON, type Info } from '@/lib/api';
+import { loginHref, useJSON, useSession, type Info } from '@/lib/api';
+import { asMe, type SwaggerRequest } from '@/lib/asme';
 
 interface SwaggerUIBundle {
   (opts: Record<string, unknown>): unknown;
@@ -32,14 +33,18 @@ function loadScript(src: string): Promise<void> {
 }
 
 // Swagger UI (its prebuilt bundle, served from this server) over the
-// server's own OpenAPI document. Try-it-out calls go to this server only
-// (the CSP's connect-src is 'self'); authorize with a bearer token from
-// one of the deployment's issuers.
+// server's OpenAPI document. Logged in, the document is the web
+// interface's copy with the user's own values as examples, and try-it-out
+// runs as the user through the web session; logged out, it is the API's
+// document and try-it-out needs a bearer token (Authorize).
 export default function APIReference() {
   const info = useJSON<Info>('/web/api/info');
+  const { loading, session } = useSession();
   const ref = useRef<HTMLDivElement>(null);
   const [err, setErr] = useState('');
-  const url = info.state === 'ok' ? info.data.openapi : null;
+  const apiDoc = info.state === 'ok' ? info.data.openapi : null;
+  const url = loading || !apiDoc ? null : session ? '/web/api/openapi.json' : apiDoc;
+  const csrf = session?.csrf_token ?? '';
   useEffect(() => {
     if (!url) return;
     let live = true;
@@ -56,6 +61,7 @@ export default function APIReference() {
           validatorUrl: 'none',
           deepLinking: false,
           tryItOutEnabled: false,
+          requestInterceptor: (req: SwaggerRequest) => (csrf ? asMe(req, csrf) : req),
         });
       },
       (e: unknown) => setErr(String(e)),
@@ -64,14 +70,25 @@ export default function APIReference() {
       live = false;
       css.remove();
     };
-  }, [url]);
+  }, [url, csrf]);
   return (
     <section>
       <h1>API reference</h1>
       <p className="muted">
-        The OpenAPI document this server serves at <a href={url ?? '/api/v2/openapi.json'}>{url ?? '/api/v2/openapi.json'}</a>.
-        Use <em>Authorize</em> with a bearer token to try operations.
+        The OpenAPI document this server serves at <a href={apiDoc ?? '/api/v2/openapi.json'}>{apiDoc ?? '/api/v2/openapi.json'}</a>.
       </p>
+      {session ? (
+        <p className="notice" id="try-as">
+          <em>Try it out</em> runs each operation as <strong>{session.user}</strong>, through your web session, with your own
+          resources, jobs and files filled in. To use a bearer token instead, <em>Authorize</em> with it.
+        </p>
+      ) : (
+        !loading && (
+          <p className="notice" id="try-as">
+            <a href={loginHref()}>Log in</a> to try operations as yourself, or <em>Authorize</em> with a bearer token.
+          </p>
+        )
+      )}
       {err && <p className="error">{err}</p>}
       <div ref={ref} id="swagger" />
     </section>

@@ -165,6 +165,8 @@ func New(o Options) (*Server, error) {
 	mux.HandleFunc("GET /web/api/session", s.handleSession)
 	mux.HandleFunc("GET /web/api/activity", s.user(s.handleActivity))
 	mux.HandleFunc("GET /web/api/activity/{kind}/{id}", s.user(s.handleDetail))
+	mux.HandleFunc("GET /web/api/openapi.json", s.user(s.handleTryDocument))
+	mux.HandleFunc(asMePrefix+"/", s.user(s.handleAsMe))
 	mux.HandleFunc("GET /web/api/test-jobs/options", s.user(s.handleTestOptions))
 	mux.HandleFunc("POST /web/api/test-jobs", s.user(s.handleTestSubmit))
 	mux.HandleFunc("GET /web/api/test-jobs/{resource}/{job}", s.user(s.handleTestStatus))
