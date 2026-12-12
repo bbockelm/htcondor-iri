@@ -54,9 +54,13 @@ IRI_ACCOUNT_PROJECT_MAP = /etc/condor/projects.map
 
 # Job and task states reach htcondordb within about a second.
 SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY = 1
-# Only the server may write its incidents and events.
+# Only the server may write its incidents, events and allocations.
 HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = htcondor-iri@$(UID_DOMAIN)
 HTCONDORDB_TABLE_IRI_EVENTS_OWNER = htcondor-iri@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_ALLOCATIONS_OWNER = htcondor-iri@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_ALLOCATION_CHANGES_OWNER = htcondor-iri@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_USAGE_LEDGER_OWNER = htcondor-iri@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_USAGE_RUNNING_OWNER = htcondor-iri@$(UID_DOMAIN)
 ```
 
 `IRI_FACILITY_SHORT_NAME` is part of every resource id: changing it changes them all.
