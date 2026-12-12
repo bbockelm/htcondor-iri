@@ -99,7 +99,6 @@ func TestServeStandalone(t *testing.T) {
 	body := func(name, listen string) string {
 		return "LOG = " + logDir + "\n" +
 			"USE_SHARED_PORT = false\n" +
-			"IRI_LOG = $(LOG)/IriLog\n" +
 			"IRI_LISTEN = " + listen + "\n" +
 			"IRI_STATUS_STORE = memory\n" +
 			"IRI_TLS_CERTIFICATE_FILE =\n" +
@@ -125,7 +124,8 @@ func TestServeStandalone(t *testing.T) {
 		<-exited
 	})
 
-	logFile := filepath.Join(logDir, "IriLog")
+	// IRI_LOG is unset: co-located, it defaults to $(LOG)/iri/IriLog.
+	logFile := filepath.Join(logDir, "iri", "IriLog")
 	addrFile := filepath.Join(logDir, ".iri_address")
 	var addr string
 	waitFor(t, exited, &stderr, "the address file and the HTTP listener", func() bool {

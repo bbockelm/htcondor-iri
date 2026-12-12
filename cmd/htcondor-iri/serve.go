@@ -105,6 +105,11 @@ func runServe(args []string, _, stderr io.Writer) int {
 	// readiness and keepalive. Built after the drop so its files belong to
 	// the account the server runs as.
 	opts := daemon.Options{Subsys: Subsys, LocalName: f.localName, Config: hc}
+	if cfg.LogFile != "" {
+		// The log the configuration resolved, its default included; the
+		// daemon package's own default is $(LOG)/IriLog.
+		hc.Set(Subsys+"_LOG", cfg.LogFile)
+	}
 	if cfg.LogFile == "" {
 		// No IRI_LOG: standard error, as before.
 		opts.Logger, err = logging.New(&logging.Config{
