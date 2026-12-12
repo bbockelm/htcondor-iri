@@ -23,6 +23,7 @@ export function Nav() {
         {link('/', 'Home')}
         {session && link('/activity', 'My activity')}
         {session && link('/submit', 'Submit a job')}
+        {session && link('/files', 'Files')}
         {session?.admin && link('/admin', 'Admin')}
         {link('/docs', 'Documentation')}
         {link('/api-reference', 'API reference')}
