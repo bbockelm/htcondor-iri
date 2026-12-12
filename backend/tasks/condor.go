@@ -17,6 +17,7 @@ import (
 	"github.com/htcondor/golang-htcondor/webapi/dbmirror"
 
 	"github.com/bbockelm/htcondor-iri/condor"
+	"github.com/bbockelm/htcondor-iri/fsop"
 )
 
 // Tables of htcondordb in ScheddSync mode.
@@ -25,9 +26,10 @@ const (
 	tableHistory = "history"
 )
 
-// maxSandbox bounds a task's downloaded spool. fsop's own limits keep
-// result.json far below it.
-const maxSandbox = 64 << 20
+// maxSandbox bounds a task's downloaded spool: result.json, at most
+// fsop.MaxResultSize (New refuses limits whose results could be larger),
+// plus room for the job's output and error files.
+const maxSandbox = fsop.MaxResultSize + 4<<20
 
 // jobAttrs is the projection every read uses.
 var jobAttrs = []string{

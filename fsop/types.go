@@ -68,6 +68,26 @@ const (
 // upload (5242880 bytes). It applies to any limit left at zero.
 const DefaultSizeLimit int64 = 5 * 1024 * 1024
 
+// MaxResultSize bounds result.json. The server reads a task's result by
+// fetching the job's whole spool, which it caps at MaxResultSize plus
+// room for the job's other files (backend/tasks), so a result over this
+// could never be read.
+const MaxResultSize int64 = 60 << 20
+
+// resultWrapper is the room in result.json for everything around the
+// content: keys, positions, an error message.
+const resultWrapper int64 = 64 << 10
+
+// MaxContentLimit is the largest view, head or tail limit whose result
+// fits MaxResultSize. The content is a JSON string, in which a byte that
+// is not valid UTF-8, a control character, or one of < > & is written as
+// a six-byte \uXXXX escape.
+const MaxContentLimit = (MaxResultSize - resultWrapper) / 6
+
+// MaxDownloadLimit is the largest download limit whose result fits
+// MaxResultSize. The content is standard base64, 4 bytes for every 3.
+const MaxDownloadLimit = (MaxResultSize - resultWrapper) / 4 * 3
+
 // DefaultLsEntries bounds the entries one ls returns when Limits.LsEntries
 // is zero.
 const DefaultLsEntries = 100000
@@ -97,6 +117,26 @@ func orDefault(v int64) int64 {
 		return DefaultSizeLimit
 	}
 	return v
+}
+
+// Check reports a limit whose results could exceed MaxResultSize, naming
+// it (view, head, tail or download). Zero fields take their defaults,
+// which fit.
+func (l Limits) Check() error {
+	for _, c := range []struct {
+		name     string
+		v, limit int64
+	}{
+		{"view", l.View, MaxContentLimit},
+		{"head", l.Head, MaxContentLimit},
+		{"tail", l.Tail, MaxContentLimit},
+		{"download", l.Download, MaxDownloadLimit},
+	} {
+		if c.v > c.limit {
+			return fmt.Errorf("the %s limit of %d bytes is over %d, the most whose result fits the %d bytes a task result may take", c.name, c.v, c.limit, MaxResultSize)
+		}
+	}
+	return nil
 }
 
 func (l Limits) view() int64     { return orDefault(l.View) }

@@ -392,7 +392,7 @@ Each filesystem operation is one local-universe job:
 - `os.Root.Chmod` can act on a symlink swapped in during the call. Because the caller is the user, this changes only files the user may already change.
 - `chown` → `501`.
 - `compress` and `extract` support `tar.gz` and refuse archive members that would land outside the target directory.
-- Size limits for `view`, `head`, `tail`, `download` and `upload` are configurable. Larger files are refused with a message pointing at the storage resource.
+- Size limits for `view`, `head`, `tail`, `download` and `upload` are configurable. Larger files are refused with a message pointing at the storage resource. The server fetches a result through a spool download capped at 64 MiB, so configuration refuses a limit whose result could exceed 60 MiB: about 10 MiB for `view`, `head` and `tail` (JSON may write each byte as a six-byte escape) and about 47 MiB for `download` (base64).
 
 What this design buys:
 - the server has no filesystem access and needs no privileged helper beyond reading signing keys;

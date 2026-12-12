@@ -62,7 +62,8 @@ type Options struct {
 	// Default /usr/sbin/htcondor-iri.
 	Executable string
 	// Limits bound the data an operation reads or writes. Limits.Upload
-	// is also enforced here, before anything is submitted.
+	// is also enforced here, before anything is submitted. New refuses
+	// limits whose results could not be fetched (fsop.Limits.Check).
 	Limits fsop.Limits
 	// Retention is how long a finished task whose result stays in the
 	// spool is kept in the queue, and how far back List reaches into
@@ -128,6 +129,9 @@ const heldTaskLifetime = time.Hour
 func New(o Options) (*Tasks, error) {
 	if o.Queue == nil {
 		return nil, errors.New("tasks: Queue is required")
+	}
+	if err := o.Limits.Check(); err != nil {
+		return nil, fmt.Errorf("tasks: %w", err)
 	}
 	t := &Tasks{
 		q:         o.Queue,

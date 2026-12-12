@@ -72,3 +72,25 @@ func TestTaskKnobErrors(t *testing.T) {
 		t.Errorf("problems = %q, want 3", ce.Problems)
 	}
 }
+
+// A limit whose result could not be fetched is refused, naming the knob
+// for the operation even when IRI_TASK_SIZE_LIMIT set it.
+func TestTaskLimitsFitTheResult(t *testing.T) {
+	_, err := FromParams(with(minimal(), "IRI_TASK_SIZE_LIMIT", "104857600", "IRI_TASK_VIEW_SIZE_LIMIT", "1000"))
+	var ce *Error
+	if !errors.As(err, &ce) {
+		t.Fatalf("err = %v, want *Error", err)
+	}
+	want := []string{"IRI_TASK_HEAD_SIZE_LIMIT", "IRI_TASK_TAIL_SIZE_LIMIT", "IRI_TASK_DOWNLOAD_SIZE_LIMIT"}
+	if len(ce.Problems) != len(want) {
+		t.Fatalf("problems = %q, want %d", ce.Problems, len(want))
+	}
+	for i, knob := range want {
+		if !strings.HasPrefix(ce.Problems[i], knob+":") {
+			t.Errorf("problem %d = %q, want %s", i, ce.Problems[i], knob)
+		}
+	}
+	if _, err := FromParams(with(minimal(), "IRI_TASK_DOWNLOAD_SIZE_LIMIT", "40000000", "IRI_TASK_VIEW_SIZE_LIMIT", "10000000")); err != nil {
+		t.Errorf("limits that fit: %v", err)
+	}
+}
