@@ -478,3 +478,17 @@ func TestAuthMethods(t *testing.T) {
 		t.Errorf("AuthMethods = %v", got)
 	}
 }
+
+// A key rotated in with no lead in the same second as its predecessor
+// ties on both times; the one not scheduled to retire signs.
+func TestSigningKeySameSecond(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	old := keystore.Key{ID: "old", Created: now, ActiveFrom: now, RetireAt: now.Add(time.Hour)}
+	fresh := keystore.Key{ID: "new", Created: now, ActiveFrom: now}
+	for _, keys := range [][]keystore.Key{{old, fresh}, {fresh, old}} {
+		k, err := SigningKey(keys, now)
+		if err != nil || k.ID != "new" {
+			t.Errorf("order %s,%s: signing %q %v", keys[0].ID, keys[1].ID, k.ID, err)
+		}
+	}
+}

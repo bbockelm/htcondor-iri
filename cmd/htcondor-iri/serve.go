@@ -15,8 +15,10 @@ import (
 	"time"
 
 	"github.com/bbockelm/htcondor-iri/auth"
+	"github.com/bbockelm/htcondor-iri/condor"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/iri"
+	"github.com/bbockelm/htcondor-iri/issuer"
 	"github.com/bbockelm/htcondor-iri/principal"
 )
 
@@ -59,14 +61,35 @@ func runServe(args []string, _, stderr io.Writer) int {
 		log.Error("authentication setup failed", "error", err)
 		return 1
 	}
+	// Off-host, the SciTokens issuer is how the server acts as a user
+	// toward the schedd, and its metadata and JWKS are served beside the
+	// API for the schedd host to fetch. It exists before the schedd
+	// connection, which presents its tokens.
+	var iss *issuer.Issuer
+	var remote condor.Credentials
+	if cfg.Topology == config.TopologyRemote {
+		var closeIssuer func()
+		iss, closeIssuer, err = remoteIssuer(context.Background(), cfg, log)
+		if err != nil {
+			log.Error("SciTokens issuer setup failed", "error", err)
+			return 1
+		}
+		defer closeIssuer()
+		remote = iss
+	}
 
-	conn := newConditionalConn(cfg)
+	conn := newConditionalConn(cfg, remote)
 	if conn.err != nil {
 		log.Warn("no schedd connection", "error", conn.err)
 	}
 	account, err := buildAccount(cfg, conn, log)
 	if err != nil {
 		log.Error("account setup failed", "error", err)
+		return 1
+	}
+	compute, err := buildCompute(cfg, conn, log)
+	if err != nil {
+		log.Error("compute setup failed", "error", err)
 		return 1
 	}
 	tasks, err := buildTasks(cfg, conn, log)
@@ -82,21 +105,12 @@ func runServe(args []string, _, stderr io.Writer) int {
 		Status:         buildStatus(cfg, conn, log),
 		Account:        account,
 		Storage:        buildStorage(cfg),
+		Compute:        compute,
 		Tasks:          tasks,
 		Logger:         log,
 	}
-
 	handler := iri.New(deps)
-	if cfg.Topology == config.TopologyRemote {
-		// Off-host: the SciTokens issuer is how the server acts as a
-		// user toward the schedd, and its metadata and JWKS are served
-		// beside the API for the schedd host to fetch.
-		iss, closeIssuer, err := remoteIssuer(context.Background(), cfg, log)
-		if err != nil {
-			log.Error("SciTokens issuer setup failed", "error", err)
-			return 1
-		}
-		defer closeIssuer()
+	if iss != nil {
 		handler = iss.Mount(handler)
 	}
 

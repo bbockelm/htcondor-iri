@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/bbockelm/htcondor-iri/api"
+	"github.com/bbockelm/htcondor-iri/condor"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/store"
 )
@@ -39,7 +40,21 @@ type cliEnv struct {
 
 // openStore is replaced in tests.
 var openStore = func(cfg *config.Config) (*store.Store, error) {
-	conn, err := condorConn(cfg)
+	var remote condor.Credentials
+	if cfg.Topology == config.TopologyRemote {
+		// The keystore stays open for the life of the command.
+		ks, err := openKeystore(context.Background(), cfg)
+		if err != nil {
+			return nil, err
+		}
+		iss, err := newIssuer(cfg, ks)
+		if err != nil {
+			_ = ks.Close()
+			return nil, err
+		}
+		remote = iss
+	}
+	conn, err := condorConn(cfg, remote)
 	if err != nil {
 		return nil, err
 	}

@@ -19,10 +19,11 @@ import (
 	"github.com/bbockelm/htcondor-iri/store"
 )
 
-// condorConn connects to the schedd and htcondordb as the server's own
-// account. Co-located it mints IDTOKENs with the host's signing key, which
-// the process must be able to read.
-func condorConn(cfg *config.Config) (*condor.Conn, error) {
+// condorConn is the one connection to the schedd and htcondordb that every
+// backend shares. Co-located it mints IDTOKENs with the host's signing
+// key, which the process must be able to read; off-host it presents the
+// SciTokens issuer's tokens (remote), which must exist first.
+func condorConn(cfg *config.Config, remote condor.Credentials) (*condor.Conn, error) {
 	hc, ok := cfg.Params().(*htcconfig.Config)
 	if !ok || hc == nil {
 		return nil, errors.New("no HTCondor configuration to reach the schedd with")
@@ -35,8 +36,13 @@ func condorConn(cfg *config.Config) (*condor.Conn, error) {
 			return nil, err
 		}
 		creds = t
+	case config.TopologyRemote:
+		if remote == nil {
+			return nil, errors.New("REMOTE topology: the SciTokens issuer is not set up")
+		}
+		creds = remote
 	default:
-		return nil, fmt.Errorf("%s topology: no credentials for the schedd yet", cfg.Topology)
+		return nil, fmt.Errorf("%s topology: no credentials for the schedd", cfg.Topology)
 	}
 	return condor.New(condor.Options{
 		Config:            hc,
@@ -157,7 +163,7 @@ type conditionalConn struct {
 	err error
 }
 
-func newConditionalConn(cfg *config.Config) *conditionalConn {
-	c, err := condorConn(cfg)
+func newConditionalConn(cfg *config.Config, remote condor.Credentials) *conditionalConn {
+	c, err := condorConn(cfg, remote)
 	return &conditionalConn{c: c, err: err}
 }

@@ -258,20 +258,26 @@ func (i *Issuer) signingKeyLocked(ctx context.Context, now time.Time) (keystore.
 
 // SigningKey picks the key that signs at t: of the keys whose signing
 // period has begun and that are not retired, the one that began last.
+// The keystore keeps whole seconds, so keys made in the same second tie;
+// a key scheduled to retire is then the older one.
 func SigningKey(keys []keystore.Key, t time.Time) (keystore.Key, error) {
 	var best keystore.Key
 	found := false
+	newer := func(k keystore.Key) bool {
+		switch {
+		case !k.ActiveFrom.Equal(best.ActiveFrom):
+			return k.ActiveFrom.After(best.ActiveFrom)
+		case !k.Created.Equal(best.Created):
+			return k.Created.After(best.Created)
+		default:
+			return k.RetireAt.IsZero() && !best.RetireAt.IsZero()
+		}
+	}
 	for _, k := range keys {
 		if !k.Signing(t) {
 			continue
 		}
-		// Times have one-second resolution, so a key rotate adds with
-		// -now can tie with the one it retires; the key not retiring
-		// wins a tie.
-		tie := k.ActiveFrom.Equal(best.ActiveFrom) && k.Created.Equal(best.Created)
-		if !found || k.ActiveFrom.After(best.ActiveFrom) ||
-			(k.ActiveFrom.Equal(best.ActiveFrom) && k.Created.After(best.Created)) ||
-			(tie && k.RetireAt.IsZero() && !best.RetireAt.IsZero()) {
+		if !found || newer(k) {
 			best, found = k, true
 		}
 	}
