@@ -132,6 +132,57 @@ func TestAdminThroughAPI(t *testing.T) {
 	checks.Done(22)
 }
 
+// TestTextRoundTrip: text with line breaks, through the API into
+// htcondordb and back out of the status group and the service read,
+// comes back with spaces in their place and nothing else changed.
+func TestTextRoundTrip(t *testing.T) {
+	env := condortest.Get(t)
+	ctx := t.Context()
+	checks := condortest.NewChecks(t)
+	alice, anon := env.Client("alice"), env.Client("")
+	text := "first line\nsecond \"line\"\r\n\tMode = \"normal\""
+	want := "first line second \"line\"   Mode = \"normal\""
+
+	r := do(ctx, t, alice, "POST", "/x-htcondor/admin/incidents", map[string]any{"name": "Text", "description": text, "resources": []string{"pool"}})
+	inc := condortest.Str(r.JSON(), "id")
+	checks.Check("open", r.Status == 201 && r.JSON()["description"] == want, "%d %s", r.Status, r.Body)
+	r = do(ctx, t, anon, "GET", "/status/incidents/"+inc, nil)
+	checks.Check("incident description", r.JSON()["description"] == want, "%s", r.Body)
+	r = do(ctx, t, alice, "POST", "/x-htcondor/admin/events", map[string]any{"resource": "pool", "status": "up", "incident_id": inc, "description": text})
+	ev := condortest.Str(r.JSON(), "id")
+	checks.Check("event", r.Status == 201, "%d %s", r.Status, r.Body)
+	r = do(ctx, t, anon, "GET", "/status/events/"+ev, nil)
+	checks.Check("event description", r.JSON()["description"] == want, "%s", r.Body)
+	r = do(ctx, t, alice, "PUT", "/x-htcondor/admin/resources/pool/status", map[string]any{"status": "degraded", "reason": text})
+	checks.Check("override", r.Status == 200, "%d %s", r.Status, r.Body)
+	r = do(ctx, t, alice, "PUT", modePath, map[string]any{"mode": "read-only", "message": text})
+	checks.Check("mode", r.Status == 200, "%d %s", r.Status, r.Body)
+	defer func() {
+		_ = do(context.Background(), t, alice, "PUT", modePath, map[string]any{"mode": "normal"})
+		_ = do(context.Background(), t, alice, "DELETE", "/x-htcondor/admin/resources/pool/status", nil)
+		_ = do(context.Background(), t, alice, "POST", "/x-htcondor/admin/incidents/"+inc+"/resolve", map[string]any{})
+	}()
+	// Read back from htcondordb, not this process's copy.
+	err := condortest.Poll(ctx, 30*time.Second, 200*time.Millisecond, func(context.Context) (bool, error) {
+		out, err := cli(env, "mode", "show", "-json")
+		return err == nil && strings.Contains(out, "read-only"), err
+	})
+	out, _ := cli(env, "mode", "show", "-json")
+	var shown struct {
+		Mode struct {
+			Mode    string `json:"mode"`
+			Message string `json:"message"`
+		} `json:"mode"`
+		Overrides []struct {
+			Reason string `json:"reason"`
+		} `json:"resource_status_overrides"`
+	}
+	jerr := json.Unmarshal([]byte(out[strings.Index(out, "{"):]), &shown)
+	checks.Check("stored mode", err == nil && jerr == nil && shown.Mode.Mode == "read-only" && shown.Mode.Message == want, "%v %v %s", err, jerr, out)
+	checks.Check("stored reason", len(shown.Overrides) == 1 && shown.Overrides[0].Reason == want, "%s", out)
+	checks.Done(8)
+}
+
 // TestAdminThroughCLI: the CLI writes the mode to htcondordb; the running
 // server and a second server process sharing htcondordb apply it, a
 // second process started while it is set starts in it, and the CLI's
@@ -215,6 +266,7 @@ func cli(env *condortest.Env, args ...string) (string, error) {
 // interface and no collector ad.
 type server struct {
 	url  string
+	dir  string
 	cmd  *exec.Cmd
 	done chan struct{}
 }
@@ -242,7 +294,7 @@ func startServer(t *testing.T, env *condortest.Env) *server {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	s := &server{url: "http://" + addr, cmd: cmd, done: make(chan struct{})}
+	s := &server{url: "http://" + addr, dir: dir, cmd: cmd, done: make(chan struct{})}
 	go func() { _ = cmd.Wait(); close(s.done) }()
 	t.Cleanup(func() { s.stop(t) })
 	err = condortest.Poll(t.Context(), 60*time.Second, 200*time.Millisecond, func(ctx context.Context) (bool, error) {
@@ -316,6 +368,11 @@ func getJSON(ctx context.Context, url string) (map[string]any, error) {
 func journalEvents(t *testing.T, env *condortest.Env, via string) []string {
 	t.Helper()
 	paths, _ := filepath.Glob(filepath.Join(env.Dir, "log", "*Audit*"))
+	return journalIn(paths, via)
+}
+
+// journalIn is journalEvents over the journals at paths.
+func journalIn(paths []string, via string) []string {
 	var out []string
 	for _, p := range paths {
 		f, err := os.Open(p)
@@ -353,4 +410,66 @@ func detail(ad *classad.ClassAd, name string) string {
 	}
 	s, _ := d.EvaluateAttrString(name)
 	return s
+}
+
+// TestExpiryAcrossServers: a maintenance mode with an until-time ends then
+// in both servers sharing htcondordb; one of them stores the end, resolves
+// the incident and records one expire event.
+func TestExpiryAcrossServers(t *testing.T) {
+	env := condortest.Get(t)
+	ctx := t.Context()
+	checks := condortest.NewChecks(t)
+	second := startServer(t, env)
+	alice, anon := env.Client("alice"), env.Client("")
+	until := time.Now().Add(6 * time.Second).UTC().Truncate(time.Second).Add(time.Second)
+	r := do(ctx, t, alice, "PUT", modePath, map[string]any{"mode": "maintenance", "message": "short", "until": until.Format(time.RFC3339)})
+	inc := condortest.Str(r.JSON(), "incident_id")
+	if !checks.Check("maintenance", r.Status == 200 && inc != "", "%d %s", r.Status, r.Body) {
+		t.FailNow()
+	}
+	err := condortest.Poll(ctx, 30*time.Second, 200*time.Millisecond, func(ctx context.Context) (bool, error) {
+		m, err := getJSON(ctx, second.url+"/api/v2"+servicePath)
+		return err == nil && m["mode"] == "maintenance", err
+	})
+	checks.Check("second server in maintenance", err == nil, "%v", err)
+	resp, err := second.do(ctx, env.Token(t, "bob"), "POST", "/compute/job/"+env.ComputeID, hello(env, "bob"))
+	secs := 0
+	if err == nil {
+		secs, _ = strconv.Atoi(resp.Header.Get("Retry-After"))
+	}
+	checks.Check("Retry-After counts down", err == nil && resp.StatusCode == 503 && secs >= 1 && secs <= 7, "%v %v", resp, err)
+	// Both apply the until-time and one stores it.
+	for name, base := range map[string]string{"server": env.URL, "second server": second.url} {
+		err := condortest.Poll(ctx, 60*time.Second, 200*time.Millisecond, func(ctx context.Context) (bool, error) {
+			m, err := getJSON(ctx, base+"/api/v2"+servicePath)
+			return err == nil && m["mode"] == "normal", err
+		})
+		checks.Check(name+" normal at the until-time", err == nil, "%v", err)
+	}
+	err = condortest.Poll(ctx, 60*time.Second, 300*time.Millisecond, func(ctx context.Context) (bool, error) {
+		_, _ = getJSON(ctx, env.URL+"/api/v2"+servicePath)
+		_, _ = getJSON(ctx, second.url+"/api/v2"+servicePath)
+		ir := do(ctx, t, anon, "GET", "/status/incidents/"+inc, nil)
+		return ir.JSON()["resolution"] == "completed", nil
+	})
+	checks.Check("incident resolved", err == nil, "%v", err)
+	ir := do(ctx, t, anon, "GET", "/status/incidents/"+inc, nil)
+	end, _ := time.Parse(time.RFC3339, condortest.Str(ir.JSON(), "end"))
+	checks.Check("resolved at the until-time", end.Equal(until), "end %v, until %v", end, until)
+	out, err := cli(env, "mode", "show", "-json")
+	checks.Check("stored normal", err == nil && strings.Contains(out, `"set_by": "htcondor-iri (until-time reached)"`), "%v %s", err, out)
+	var expires []string
+	paths, _ := filepath.Glob(filepath.Join(env.Dir, "log", "*Audit*"))
+	paths = append(paths, filepath.Join(second.dir, "IriAuditLog"))
+	err = condortest.Poll(ctx, 30*time.Second, 300*time.Millisecond, func(context.Context) (bool, error) {
+		expires = nil
+		for _, e := range journalIn(paths, "system") {
+			if strings.Contains(e, "/expire/") {
+				expires = append(expires, e)
+			}
+		}
+		return len(expires) >= 1, nil
+	})
+	checks.Check("one expire event", err == nil && len(expires) == 1 && expires[0] == "app.iri.mode/expire/success", "%q", expires)
+	checks.Done(9)
 }
