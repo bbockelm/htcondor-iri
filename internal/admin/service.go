@@ -99,6 +99,9 @@ type Service struct {
 	// gen counts the changes this process made to state (update); a read
 	// begun before one is discarded.
 	gen uint64
+
+	// setMu serializes SetMode in this process.
+	setMu sync.Mutex
 }
 
 // New returns a Service. It does not read the store; Load does.

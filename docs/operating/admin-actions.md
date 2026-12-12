@@ -42,6 +42,7 @@ sudo htcondor-iri mode show            # -json for JSON
 
 - Entering maintenance opens a `planned` incident named "Maintenance" on every configured resource, status `degraded`, with the message as its description and the until-time as its end. While it lasts, those resources' `current_status` is `degraded`.
 - A new message or until-time in maintenance updates that incident. Leaving maintenance, by hand or at the until-time, resolves it (`completed`, status `up`).
+- The mode is stored first, then the incident. If the incident cannot be stored, the mode stands and the change answers `503` saying so (audit reason `incident_not_stored`). If the incident cannot be read when the change needs it, nothing is written. An incident deleted from the table is opened again on the next change into maintenance.
 - Maintenance refuses the same changes as read-only. Filesystem reads (`ls`, `stat`, `view`, `download` and the others) are still served: each runs as a task job, so they need the schedd to answer.
 
 ### When htcondordb cannot be read
@@ -79,7 +80,7 @@ The admin operations are under `/api/v2/x-htcondor/admin/`, for the accounts in 
 | Override a resource's status | `PUT /api/v2/x-htcondor/admin/resources/{resource_id}/status` `{"status": "down", "reason": "..."}` |
 | Clear the override | `DELETE /api/v2/x-htcondor/admin/resources/{resource_id}/status` |
 
-Resources are named by configured name or id; times are RFC 3339. A refused value answers `422` naming the field, an unknown incident `404`, and htcondordb out of reach `503`. The incident and event operations answer the stored record; the mode and resource operations answer the body of `GET /api/v2/x-htcondor/service`.
+Resources are named by configured name or id; times are RFC 3339. A refused value answers `422` naming the field, an unknown incident `404`, and htcondordb out of reach `503`. A mode change answers `409` when another server or the CLI changed the mode after this one read it; nothing is written, and the change can be sent again. The incident and event operations answer the stored record; the mode and resource operations answer the body of `GET /api/v2/x-htcondor/service`.
 
 ```sh
 curl -s -X PUT https://iri.example.org/api/v2/x-htcondor/admin/mode \

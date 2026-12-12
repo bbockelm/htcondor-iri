@@ -743,3 +743,175 @@ func TestRefreshDoesNotUndoALocalChange(t *testing.T) {
 		t.Error("the gate lets changes through")
 	}
 }
+
+// faulty is a store whose reads or writes of chosen tables fail, and
+// which runs after once, after the first read of the service table.
+type faulty struct {
+	*store.Memory
+	mu         sync.Mutex
+	readFails  map[string]bool
+	writeFails map[string]bool
+	after      func()
+}
+
+func (d *faulty) fail(read bool, table string, on bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	m := &d.writeFails
+	if read {
+		m = &d.readFails
+	}
+	if *m == nil {
+		*m = map[string]bool{}
+	}
+	(*m)[table] = on
+}
+
+func (d *faulty) Query(c context.Context, table, constraint string, limit int) ([]string, error) {
+	d.mu.Lock()
+	bad, after := d.readFails[table], d.after
+	if table == store.ServiceTable {
+		d.after = nil
+	}
+	d.mu.Unlock()
+	if bad {
+		return nil, errors.New("htcondordb is down")
+	}
+	rows, err := d.Memory.Query(c, table, constraint, limit)
+	if after != nil && table == store.ServiceTable {
+		after()
+	}
+	return rows, err
+}
+
+func (d *faulty) Put(c context.Context, table string, ads map[string]string) error {
+	d.mu.Lock()
+	bad := d.writeFails[table]
+	d.mu.Unlock()
+	if bad {
+		return errors.New("htcondordb is down")
+	}
+	return d.Memory.Put(c, table, ads)
+}
+
+// TestMaintenanceBookkeeping: the maintenance incident is never left
+// inconsistent with the mode without saying so.
+func TestMaintenanceBookkeeping(t *testing.T) {
+	db := &faulty{Memory: store.NewMemory()}
+	f := newFixtureOn(t, db)
+	m, err := f.svc.SetMode(ctx, api1, ModeInput{Mode: "maintenance", Message: "one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// An incident that cannot be read stops a change, before anything is
+	// written: staying in maintenance, and leaving it.
+	db.fail(true, store.IncidentsTable, true)
+	for _, in := range []ModeInput{{Mode: "maintenance", Message: "two"}, {Mode: "normal"}} {
+		_, err := f.svc.SetMode(ctx, api1, in)
+		checkProblem(t, err, http.StatusServiceUnavailable, "")
+		if st, _ := f.st.ServiceState(ctx); st.Mode.Mode != "maintenance" || st.Mode.Message != "one" || st.Mode.IncidentID != m.IncidentID {
+			t.Errorf("%s with the incident unreadable changed the mode to %+v", in.Mode, st.Mode)
+		}
+	}
+	db.fail(true, store.IncidentsTable, false)
+	if ins, _ := f.st.Incidents(ctx); len(ins) != 1 {
+		t.Errorf("%d incidents after refused changes, want 1", len(ins))
+	}
+
+	// The incident written after the mode fails: the mode stands and the
+	// answer says the incident was not stored.
+	db.fail(false, store.IncidentsTable, true)
+	_, err = f.svc.SetMode(ctx, api1, ModeInput{Mode: "normal"})
+	checkProblem(t, err, http.StatusServiceUnavailable, "")
+	if !strings.Contains(err.Error(), "is now normal") {
+		t.Errorf("error %v", err)
+	}
+	if e := f.j.last(t); e.Outcome != audit.OutcomeFailure || e.Reason != "incident_not_stored" {
+		t.Errorf("audit %+v", e)
+	}
+	if st, _ := f.st.ServiceState(ctx); st.Mode.Mode != "normal" {
+		t.Errorf("mode %+v", st.Mode)
+	}
+	db.fail(false, store.IncidentsTable, false)
+
+	// An incident gone from the table: leaving needs nothing; entering
+	// again opens a new one.
+	m2, err := f.svc.SetMode(ctx, api1, ModeInput{Mode: "maintenance"})
+	if err != nil || m2.IncidentID == "" {
+		t.Fatalf("maintenance again: %+v %v", m2, err)
+	}
+	if err := db.Write(ctx, store.IncidentsTable, nil, []string{m2.IncidentID}); err != nil {
+		t.Fatal(err)
+	}
+	m3, err := f.svc.SetMode(ctx, api1, ModeInput{Mode: "maintenance", Message: "renamed"})
+	if err != nil || m3.IncidentID == "" || m3.IncidentID == m2.IncidentID {
+		t.Errorf("maintenance with its incident gone: %+v %v", m3, err)
+	}
+	if _, err := f.st.Incident(ctx, m3.IncidentID); err != nil {
+		t.Errorf("the new incident: %v", err)
+	}
+	if err := db.Write(ctx, store.IncidentsTable, nil, []string{m3.IncidentID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.SetMode(ctx, api1, ModeInput{Mode: "normal"}); err != nil {
+		t.Errorf("leaving with the incident gone: %v", err)
+	}
+}
+
+// TestSetModeConflict: a mode another process stored after this one read
+// it is not overwritten: 409.
+func TestSetModeConflict(t *testing.T) {
+	db := &faulty{Memory: store.NewMemory()}
+	f := newFixtureOn(t, db)
+	other := store.New(db.Memory)
+	db.after = func() {
+		if err := other.PutMode(ctx, store.Mode{Mode: store.ModeReadOnly, Message: "from elsewhere", Since: t0, SetBy: "other"}); err != nil {
+			t.Error(err)
+		}
+	}
+	_, err := f.svc.SetMode(ctx, api1, ModeInput{Mode: "maintenance"})
+	checkProblem(t, err, http.StatusConflict, "")
+	st, _ := f.st.ServiceState(ctx)
+	if st.Mode.Message != "from elsewhere" {
+		t.Errorf("the other process's mode was overwritten: %+v", st.Mode)
+	}
+	if ins, _ := f.st.Incidents(ctx); len(ins) != 0 {
+		t.Errorf("a refused change opened %d incidents", len(ins))
+	}
+}
+
+// TestSetModeSerialized: concurrent changes in one process each apply in
+// turn, and leave at most one open maintenance incident.
+func TestSetModeSerialized(t *testing.T) {
+	f := newFixture(t, nil)
+	var wg sync.WaitGroup
+	errs := make(chan error, 40)
+	for i := range 40 {
+		mode := []string{"maintenance", "read-only", "normal", "maintenance"}[i%4]
+		wg.Go(func() {
+			if _, err := f.svc.SetMode(ctx, api1, ModeInput{Mode: mode}); err != nil {
+				errs <- err
+			}
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("concurrent change: %v", err)
+	}
+	st, _ := f.st.ServiceState(ctx)
+	ins, _ := f.st.Incidents(ctx)
+	open := 0
+	for _, in := range ins {
+		if !in.Finished(f.clk.now()) {
+			open++
+			if st.Mode.Mode != "maintenance" || in.ID != st.Mode.IncidentID {
+				t.Errorf("open incident %s with mode %+v", in.ID, st.Mode)
+			}
+		}
+	}
+	if open > 1 {
+		t.Errorf("%d open maintenance incidents", open)
+	}
+}

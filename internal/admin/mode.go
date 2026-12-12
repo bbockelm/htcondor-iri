@@ -2,7 +2,7 @@ package admin
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"math"
 	"net/http"
 	"slices"
@@ -107,21 +107,39 @@ func (s *Service) expire(ctx context.Context, raw store.Mode) (bool, error) {
 	return true, nil
 }
 
-// resolveMaintenance resolves the maintenance incident id at end.
+// resolveMaintenance resolves the maintenance incident id at end. An
+// incident gone from the table needs nothing; one that cannot be read is
+// an error.
 func (s *Service) resolveMaintenance(ctx context.Context, id string, end time.Time) error {
-	inc, err := s.o.Store.Incident(ctx, id)
-	if err != nil {
-		s.o.Logger.Warn("the maintenance incident cannot be read to resolve it", "incident", id, "error", err)
-		return nil
-	}
-	evs, err := s.resolveIncident(&inc, Resolution{End: &end})
-	if err != nil {
+	inc, found, err := s.maintenance(ctx, id)
+	if err != nil || !found {
 		return err
 	}
-	if err := s.writeIncident(ctx, inc, evs); err != nil {
-		return fmt.Errorf("resolving the maintenance incident: %w", err)
+	return s.resolveRead(ctx, inc, end)
+}
+
+// maintenance reads the maintenance incident id: found false when the
+// table has none.
+func (s *Service) maintenance(ctx context.Context, id string) (store.Incident, bool, error) {
+	inc, err := s.o.Store.Incident(ctx, id)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return store.Incident{}, false, nil
+	case err != nil:
+		e := iri.Unavailable("The maintenance incident %s cannot be read: htcondordb is unavailable.", id)
+		e.Err = err
+		return store.Incident{}, false, e
 	}
-	return nil
+	return inc, true, nil
+}
+
+// resolveRead resolves inc, as read, at end.
+func (s *Service) resolveRead(ctx context.Context, inc store.Incident, end time.Time) error {
+	evs, err := s.resolveIncident(&inc, Resolution{End: &end})
+	if err == nil {
+		err = s.writeIncident(ctx, inc, evs)
+	}
+	return err
 }
 
 // State returns the mode and the overrides as this process knows them,
@@ -234,18 +252,31 @@ type ModeInput struct {
 // every configured resource; changing the message or until-time in
 // maintenance updates it; leaving maintenance resolves it.
 func (s *Service) SetMode(ctx context.Context, c Caller, in ModeInput) (store.Mode, error) {
+	s.setMu.Lock()
+	defer s.setMu.Unlock()
 	m, prev, err := s.newMode(ctx, c, in)
-	var incidentErr error
+	var incident func(context.Context) error
 	if err == nil {
-		m.IncidentID, incidentErr = s.maintenanceIncident(ctx, prev, m)
-		err = incidentErr
+		// Read what the incident needs before anything is written.
+		m.IncidentID, incident, err = s.maintenancePlan(ctx, prev, m)
 	}
 	if err == nil {
-		if err = s.o.Store.PutMode(ctx, m); err != nil {
+		// The mode first, replacing the one read: a change another
+		// process made meanwhile is not overwritten.
+		var ok bool
+		if ok, err = s.o.Store.ReplaceMode(ctx, prev, m); err != nil {
 			err = storeError(err)
-		} else {
-			s.update(func(st *store.ServiceState) { st.Mode = m })
-			s.changed()
+		} else if !ok {
+			err = iri.Conflict(0, "The service mode changed while this change was made; read it and try again.")
+		}
+	}
+	if err == nil {
+		s.update(func(st *store.ServiceState) { st.Mode = m })
+		s.changed()
+		if ierr := incident(ctx); ierr != nil {
+			e := iri.Unavailable("The service is now %s, but its maintenance incident was not stored: htcondordb is unavailable.", m.Mode)
+			e.Err = ierr
+			err = &failedWith{error: e, reason: "incident_not_stored"}
 		}
 	}
 	e := s.event(c, OpSetMode, "set", m.Mode)
@@ -298,26 +329,34 @@ func (s *Service) newMode(ctx context.Context, c Caller, in ModeInput) (store.Mo
 	return m, st.Mode, nil
 }
 
-// maintenanceIncident opens, updates or resolves the maintenance incident
-// for the change from prev to m, and returns the incident m keeps.
-func (s *Service) maintenanceIncident(ctx context.Context, prev, m store.Mode) (string, error) {
-	in, out := prev.Mode == store.ModeMaintenance, m.Mode == store.ModeMaintenance
+// maintenancePlan reads what the change from prev to m does to the
+// maintenance incident, and returns the incident m keeps and the write to
+// make once m is stored: open one on entering maintenance (or when the
+// one prev names is gone from the table), update it when m stays in
+// maintenance, resolve it on leaving. An incident that cannot be read
+// stops the change before anything is written.
+func (s *Service) maintenancePlan(ctx context.Context, prev, m store.Mode) (string, func(context.Context) error, error) {
+	in, out := prev.Mode == store.ModeMaintenance && prev.IncidentID != "", m.Mode == store.ModeMaintenance
+	nothing := func(context.Context) error { return nil }
+	var cur store.Incident
+	found := false
+	if in {
+		var err error
+		if cur, found, err = s.maintenance(ctx, prev.IncidentID); err != nil {
+			return "", nil, err
+		}
+	}
 	desc := m.Message
 	if desc == "" {
 		desc = "The service is in maintenance: reads are served and changes are refused."
 	}
 	switch {
-	case out && in && prev.IncidentID != "":
-		inc, err := s.o.Store.Incident(ctx, prev.IncidentID)
-		if err == nil {
-			inc.Description, inc.End, inc.LastModified = desc, m.Until, m.Since
-			if inc.End != nil && inc.End.Before(inc.Start) {
-				inc.End = &inc.Start
-			}
-			return inc.ID, s.writeIncident(ctx, inc, nil)
+	case out && found:
+		cur.Description, cur.End, cur.LastModified = desc, m.Until, m.Since
+		if cur.End != nil && cur.End.Before(cur.Start) {
+			cur.End = &cur.Start
 		}
-		// Gone from the table: open another.
-		fallthrough
+		return cur.ID, func(ctx context.Context) error { return s.writeIncident(ctx, cur, nil) }, nil
 	case out:
 		inc := store.Incident{
 			ID: uuid.NewString(), Name: MaintenanceIncidentName, Description: desc, Status: api.Degraded,
@@ -326,14 +365,11 @@ func (s *Service) maintenanceIncident(ctx context.Context, prev, m store.Mode) (
 		for _, r := range s.o.Resources {
 			inc.ResourceIDs = append(inc.ResourceIDs, r.ID)
 		}
-		if err := s.writeIncident(ctx, inc, statusEvents(inc, inc.Start, "Maintenance started: "+string(inc.Status))); err != nil {
-			return "", err
-		}
-		return inc.ID, nil
-	case in && prev.IncidentID != "":
-		if err := s.resolveMaintenance(ctx, prev.IncidentID, m.Since); err != nil {
-			return "", err
-		}
+		return inc.ID, func(ctx context.Context) error {
+			return s.writeIncident(ctx, inc, statusEvents(inc, inc.Start, "Maintenance started: "+string(inc.Status)))
+		}, nil
+	case found:
+		return "", func(ctx context.Context) error { return s.resolveRead(ctx, cur, m.Since) }, nil
 	}
-	return "", nil
+	return "", nothing, nil
 }

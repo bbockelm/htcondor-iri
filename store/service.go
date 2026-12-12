@@ -95,7 +95,8 @@ type Swapper interface {
 }
 
 // ReplaceMode stores m in place of the stored mode if the stored mode is
-// still expect (same mode, since, until and incident). It reports whether
+// still expect (same mode, since, until and incident; the zero normal mode
+// when none is stored). It reports whether
 // it wrote; of several processes replacing the same mode, one does.
 func (s *Store) ReplaceMode(ctx context.Context, expect, m Mode) (bool, error) {
 	if !slices.Contains(Modes, m.Mode) {
@@ -107,7 +108,8 @@ func (s *Store) ReplaceMode(ctx context.Context, expect, m Mode) (bool, error) {
 	}
 	return sw.ReplaceIf(ctx, ServiceTable, modeKey, func(old string, exists bool) bool {
 		if !exists {
-			return false
+			// No mode stored: what ServiceState reads as normal.
+			return expect.Mode == ModeNormal && expect.Since.IsZero() && expect.Until == nil && expect.IncidentID == ""
 		}
 		ad, err := parseAd(old)
 		if err != nil || str(ad, attrMyType) != modeAdType {
