@@ -52,4 +52,3 @@ func buildCECompute(cfg *config.Config, conn *conditionalConn, log *slog.Logger)
 	}
 	return c, nil
 }
-

@@ -105,6 +105,18 @@ func runServe(args []string, _, stderr io.Writer) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// condor_master sends SIGHUP to the daemons it starts on every
+	// condor_reconfig, and its default action would end the server. It
+	// is caught rather than ignored: an ignored signal stays ignored in
+	// the commands the server runs.
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+	go func() {
+		for range hup {
+			log.Info("SIGHUP received (condor_reconfig); the configuration is read at start only")
+		}
+	}()
 	if err := serve(ctx, cfg, handler, log); err != nil {
 		log.Error("server failed", "error", err)
 		return 1

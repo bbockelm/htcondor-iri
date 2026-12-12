@@ -233,12 +233,7 @@ func buildAd(file string, t *Translation) (*classad.ClassAd, error) {
 // checkRoute refuses a job no CE route accepts, and a multi-node job whose
 // route drops the node count.
 func (c *Compute) checkRoute(ctx context.Context, p principal.Principal, ad *classad.ClassAd, t *Translation) error {
-	probe := classad.New()
-	for _, n := range ad.GetAttributes() {
-		if e, ok := ad.Lookup(n); ok {
-			probe.InsertExpr(n, e)
-		}
-	}
+	probe := cloneAd(ad)
 	// The router never considers a job without an Owner.
 	probe.InsertAttrString("Owner", p.LocalUser)
 	m, err := c.o.Routes.Match(ctx, probe)
@@ -259,16 +254,48 @@ func (c *Compute) checkRoute(ctx context.Context, p principal.Principal, ad *cla
 		if err != nil {
 			return fmt.Errorf("route check: %w", err)
 		}
-		got := int64(0)
-		if routed != nil {
-			got, _ = routed.EvaluateAttrInt("HostNumber")
-		}
-		if got != int64(t.Nodes) {
+		if !spansNodes(routed, t) {
+			got := int64(0)
+			if routed != nil {
+				got, _ = routed.EvaluateAttrInt("HostNumber")
+			}
 			return iri.NotImplemented("resources.node_count",
 				fmt.Sprintf("route %s on this HTCondor-CE does not pass a node count to the batch system (it would ask for %d node(s), not %d)", m.Route, got, t.Nodes))
 		}
 	}
 	return nil
+}
+
+// spansNodes reports whether BLAHP, given the routed job, asks the batch
+// system for t's nodes. With whole nodes it writes -N HostNumber; else,
+// with SMPGranularity, -n xcount --ntasks-per-node SMPGranularity, and
+// otherwise -N HostNumber.
+func spansNodes(routed *classad.ClassAd, t *Translation) bool {
+	if routed == nil {
+		return false
+	}
+	hosts, _ := routed.EvaluateAttrInt("HostNumber")
+	gran, _ := routed.EvaluateAttrInt("SMPGranularity")
+	whole, _ := routed.EvaluateAttrBool("WholeNodes")
+	switch {
+	case whole:
+		return hosts == int64(t.Nodes) && (t.CoresPerNode == 0 || gran == int64(t.CoresPerNode))
+	case t.CoresPerNode > 0:
+		return gran == int64(t.CoresPerNode)
+	default:
+		return hosts == int64(t.Nodes)
+	}
+}
+
+// cloneAd copies ad's attributes into a new ad.
+func cloneAd(ad *classad.ClassAd) *classad.ClassAd {
+	out := classad.New()
+	for _, n := range ad.GetAttributes() {
+		if e, ok := ad.Lookup(n); ok {
+			out.InsertExpr(n, e)
+		}
+	}
+	return out
 }
 
 // duplicate answers a submission the guard refused.
@@ -376,6 +403,9 @@ func (c *Compute) find(ctx context.Context, p principal.Principal, resourceID, j
 			src = ads[0]
 			break
 		}
+	}
+	if mirrorErr != nil {
+		c.log.Warn("reading the htcondordb mirror", "job", jobID, "error", mirrorErr)
 	}
 	if src == nil {
 		ads, err := c.o.Schedd.Query(ctx, p.LocalUser, cons, SourceAttrs, 1)
@@ -575,11 +605,11 @@ func (g guardLookups) Queue(ctx context.Context, constraint string, attrs []stri
 	if u == "" {
 		return nil, errors.New("cecompute: no local user for the queue lookup")
 	}
-	return g.c.o.Schedd.Query(ctx, u, constraint, attrs, limit)
+	return g.c.o.Schedd.Query(ctx, u, sourceOnly(constraint), attrs, limit)
 }
 
 func (g guardLookups) History(ctx context.Context, constraint string, attrs []string, limit int) ([]*classad.ClassAd, error) {
-	ads, err := g.c.o.Mirror.Query(ctx, TableHistory, constraint, attrs, limit)
+	ads, err := g.c.o.Mirror.Query(ctx, TableHistory, sourceOnly(constraint), attrs, limit)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", idempotency.ErrHistoryUnavailable, err)
 	}
@@ -587,6 +617,12 @@ func (g guardLookups) History(ctx context.Context, constraint string, attrs []st
 }
 
 func (g guardLookups) HistoryConfigured() bool { return true }
+
+// sourceOnly narrows a guard constraint to source jobs. The router copies
+// IdempotencyKey into the routed job, which has a different id.
+func sourceOnly(constraint string) string {
+	return "(" + constraint + ") && RoutedFromJobId =?= undefined"
+}
 
 // userKey carries the caller's local user to the guard's queue lookup.
 type userKey struct{}

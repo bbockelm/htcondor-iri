@@ -174,6 +174,11 @@ func Status(src, routed *classad.ClassAd, schedd string) api.JobStatus {
 			msg("Canceled")
 		}
 	case jobCompleted:
+		// A routed source job's EnteredCurrentStatus can stay at its
+		// submit time; CompletionDate is when it finished.
+		if t, ok := src.EvaluateAttrNumber("CompletionDate"); ok && t > 0 {
+			st.Time = &t
+		}
 		bySignal, _ := src.EvaluateAttrBool("ExitBySignal")
 		exit, hasExit := src.EvaluateAttrInt("ExitCode")
 		switch {

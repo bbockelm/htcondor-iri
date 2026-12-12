@@ -54,7 +54,7 @@ func buildScript(s script) string {
 }
 
 // shq quotes s for the shell: inside single quotes nothing is special, and
-// a single quote is written '\''.
+// a single quote is written '\”.
 func shq(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

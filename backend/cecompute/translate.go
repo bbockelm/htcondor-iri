@@ -4,7 +4,7 @@
 //
 // The batch request travels in the source-job attributes the CE's router
 // defaults read (xcount, maxMemory, BatchRuntime, queue, WantWholeNode,
-// BatchProject, RequestGPUs, HostNumber). What the job runs travels as a
+// BatchProject, RequestGPUs, HostNumber, SMPGranularity). What the job runs travels as a
 // base64 shell script in one environment variable: BLAHP re-parses a job's
 // arguments and environment through wordexp and the shell, so anything but
 // a few plain words arrives changed, and base64 arrives intact.
@@ -98,6 +98,9 @@ type Translation struct {
 	Script string
 	// Nodes is the number of batch nodes requested.
 	Nodes int
+	// CoresPerNode is SMPGranularity: the cores on each node when the
+	// processes divide evenly among more than one node, else 0.
+	CoresPerNode int
 	// Notes name the fields that were accepted but have no effect.
 	Notes []string
 	// Hash is RequestHash(ResourceID, spec).
@@ -271,6 +274,13 @@ func Translate(spec api.JobSpec, o TranslateOptions) (*Translation, error) {
 	t.Attrs["xcount"] = int64(shape.cores)
 	if shape.nodes > 1 || r.NodeCount != nil {
 		t.Attrs["HostNumber"] = int64(shape.nodes)
+	}
+	// BLAHP's Slurm script asks for a node count with -N, which leaves
+	// Slurm free to place the cores unevenly, or, given SMPGranularity,
+	// with --ntasks-per-node, which places them exactly.
+	if shape.nodes > 1 && shape.processes%shape.nodes == 0 {
+		t.CoresPerNode = shape.cores / shape.nodes
+		t.Attrs["SMPGranularity"] = int64(t.CoresPerNode)
 	}
 	if shape.gpusPerNode > 0 {
 		t.Attrs["RequestGPUs"] = int64(shape.gpusPerNode)
