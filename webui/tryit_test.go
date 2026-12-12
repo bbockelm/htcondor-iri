@@ -129,3 +129,29 @@ func TestAsMeGone(t *testing.T) {
 		}
 	}
 }
+
+// TestMountWhileServing: a reconfig mounts a kept web interface on a new
+// API handler while requests use the old one (run with -race).
+func TestMountWhileServing(t *testing.T) {
+	e := newAPIEnv(t)
+	alice := e.browser()
+	alice.login("alice-sub", "")
+	h := alice.csrf()
+	api := *e.srv.api.Load()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 50 {
+			e.srv.Mount(api)
+		}
+	}()
+	for range 20 {
+		if resp := alice.do("GET", "/web/api/openapi.json", h); resp.StatusCode != http.StatusOK {
+			t.Fatalf("document: %s", resp.Status)
+		}
+		e.srv.tryCache.mu.Lock()
+		clear(e.srv.tryCache.m)
+		e.srv.tryCache.mu.Unlock()
+	}
+	<-done
+}

@@ -230,7 +230,7 @@ func TestInProcessTokenOnlyInProcess(t *testing.T) {
 	}
 	// In process: authenticated (alice has no such job: 404, not 401).
 	rec := &recorder{header: http.Header{}}
-	e.srv.api.ServeHTTP(rec, in)
+	(*e.srv.api.Load()).ServeHTTP(rec, in)
 	if rec.status != http.StatusNotFound {
 		t.Errorf("in-process call: %d %s", rec.status, rec.body.String())
 	}
@@ -249,7 +249,7 @@ func TestInProcessTokenOnlyInProcess(t *testing.T) {
 	in2, _ := iri.NewInProcessRequest(t.Context(), "GET", path, nil, p)
 	in2.Header.Set("Authorization", "Bearer guess")
 	rec = &recorder{header: http.Header{}}
-	e.srv.api.ServeHTTP(rec, in2)
+	(*e.srv.api.Load()).ServeHTTP(rec, in2)
 	if rec.status != http.StatusUnauthorized {
 		t.Errorf("a wrong token with the context: %d", rec.status)
 	}

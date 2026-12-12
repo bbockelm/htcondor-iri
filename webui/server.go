@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/bbockelm/htcondor-iri/auth/oidc"
@@ -109,7 +110,7 @@ type Server struct {
 	mux      *http.ServeMux
 	// api is the API handler Mount was given; the API reference's example
 	// fill calls it.
-	api      http.Handler
+	api      atomic.Pointer[http.Handler]
 	tryCache tryCache
 	events   *hub // nil without a Watcher
 }
@@ -223,7 +224,7 @@ func (s *Server) ChownSessions(uid, gid int) error { return s.sessions.chown(uid
 // The web interface also calls api in-process, as the logged-in user, for
 // test jobs.
 func (s *Server) Mount(api http.Handler) http.Handler {
-	s.api = api
+	s.api.Store(&api)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/openapi.json" || r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
 			api.ServeHTTP(w, r)

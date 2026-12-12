@@ -65,7 +65,7 @@ func (s *Server) callAPI(r *http.Request, sess *session, method, path string, bo
 	}
 	req.RemoteAddr = r.RemoteAddr
 	rec := &recorder{header: http.Header{}}
-	s.api.ServeHTTP(rec, req)
+	(*s.api.Load()).ServeHTTP(rec, req)
 	if rec.status == 0 {
 		rec.status = http.StatusOK
 	}
@@ -73,7 +73,7 @@ func (s *Server) callAPI(r *http.Request, sess *session, method, path string, bo
 }
 
 func (s *Server) apiUnavailable(w http.ResponseWriter) bool {
-	if s.api == nil {
+	if s.api.Load() == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "The API is not available to the web interface."})
 		return true
 	}
