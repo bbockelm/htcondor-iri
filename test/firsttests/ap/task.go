@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"sort"
+	"strings"
 	"testing/fstest"
 	"time"
 
@@ -99,6 +100,7 @@ type taskOptions struct {
 	poll       time.Duration
 	timeout    time.Duration
 	key        string // idempotency key; "" = none
+	noInput    bool   // request as an argument; SubmitRemote releases the empty spool
 	guard      *idempotency.Guard
 	actor      string
 }
@@ -108,6 +110,12 @@ type taskOptions struct {
 func runTask(ctx context.Context, schedd *htcondor.Schedd, o taskOptions) (*taskRun, error) {
 	req := fmt.Sprintf(`{"op":"firsttest","nonce":"%s"}`, nonce())
 	submitFile := taskSubmit
+	if o.noInput {
+		// The request as the script's argument (V2 syntax: "" is a
+		// literal double quote, '...' one argument), nothing to spool.
+		submitFile = strings.Replace(taskSubmit, "transfer_input_files = request.json\n",
+			"arguments = \"'"+strings.ReplaceAll(req, `"`, `""`)+"'\"\n", 1)
+	}
 	var claim *idempotency.Claim
 	if o.guard != nil {
 		kctx := ctx
@@ -129,8 +137,10 @@ func runTask(ctx context.Context, schedd *htcondor.Schedd, o taskOptions) (*task
 	}
 	claim.Commit(cluster)
 	t1 := time.Now()
-	if err := schedd.SpoolJobFilesFromFS(ctx, procAds, fstest.MapFS{"request.json": {Data: []byte(req), Mode: 0o644}}); err != nil {
-		return nil, fmt.Errorf("spooling %d: %w", cluster, err)
+	if !o.noInput {
+		if err := schedd.SpoolJobFilesFromFS(ctx, procAds, fstest.MapFS{"request.json": {Data: []byte(req), Mode: 0o644}}); err != nil {
+			return nil, fmt.Errorf("spooling %d: %w", cluster, err)
+		}
 	}
 	t2 := time.Now()
 	if o.reschedule {
@@ -194,6 +204,7 @@ func cmdTask(args []string) error {
 	testName := fs.String("test", "a", "test label for the RESULT line")
 	key := fs.String("key", "", "idempotency key to stamp (test a)")
 	waitHistory := fs.Bool("wait-gone", false, "after the fetch, wait for the job to leave the queue")
+	noInput := fs.Bool("no-input", false, "pass the request as an argument instead of a spooled request.json")
 	cleanup := fs.String("cleanup", "edit", "after the fetch: edit (LeaveJobInQueue = false), remove, or none")
 	_ = fs.Parse(args)
 
@@ -218,7 +229,7 @@ func cmdTask(args []string) error {
 	if err != nil {
 		return err
 	}
-	o := taskOptions{reschedule: !*noResched, poll: *poll, timeout: *timeout}
+	o := taskOptions{reschedule: !*noResched, poll: *poll, timeout: *timeout, noInput: *noInput}
 	if *key != "" {
 		o.guard = idempotency.NewGuard(idempotency.Config{Mode: idempotency.ModeQueue}, queueOnly{schedd})
 		o.key = *key

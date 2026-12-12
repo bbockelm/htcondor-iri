@@ -49,7 +49,7 @@ Handy inside the AP: `docker exec -u alice iri-ap-ap condor_q`, `docker exec iri
 | Test | What it does |
 |---|---|
 | `a` | As alice (IDTOKEN, FS stripped): `SubmitRemote` a local-universe task with `request.json` spooled, reschedule, wait, fetch `result.json` from the spool over cedar. Asserts Owner, the uid and user the script ran as, and the request round trip. Probes `StageOutFinish` and waits for the job to leave the queue |
-| `b` | `LATENCY_N` (100) sequential tasks like `a`, then `NORESCHED_N` (10) without the reschedule. Median, p95, min, max of submit-to-result-readable |
+| `b` | `LATENCY_N` (100) sequential tasks like `a`; `b-noresched`: `NORESCHED_N` (10) without the reschedule; `b-noinput`: `NOINPUT_N` (20) with the request as an argument and nothing spooled. Median, p95, min, max of submit-to-result-readable |
 | `c` | From `ap-remote`, as alice, local `Submit` (no spooling) of a vanilla job with `initialdir = /home/alice/iri-c`; `c-output` checks on the AP that `out.txt` is there, owned by alice, and written by uid 2001 |
 | `d-a`, `d-c` | The schedd's `D_COMMAND` lines for `a` and `c`: every client command authenticated as `alice@iri-ap.test` |
 | `d-fsfirst` | The trap: alice's token presented with `FS` also offered, by the `htcondor-iri` process on the AP. PASS means FS won (job owned by `htcondor-iri`) |

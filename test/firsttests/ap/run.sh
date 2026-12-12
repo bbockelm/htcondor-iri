@@ -21,6 +21,7 @@ REMOTE=iri-ap-remote
 BIN=/opt/firsttests/iri-ap-firsttest
 LATENCY_N=${LATENCY_N:-100}
 NORESCHED_N=${NORESCHED_N:-10}
+NOINPUT_N=${NOINPUT_N:-20}
 
 steps=("$@")
 [[ ${#steps[@]} -eq 0 ]] && steps=(a c d e f b)
@@ -127,10 +128,11 @@ if want f; then
 fi
 
 if want b; then
-    echo "== (b) task latency: $LATENCY_N with reschedule, $NORESCHED_N without"
+    echo "== (b) task latency: $LATENCY_N with reschedule, $NORESCHED_N without, $NOINPUT_N with nothing spooled"
     run b -u htcondor-iri $AP $BIN task -test b -n "$LATENCY_N" -cleanup edit
     run b-noresched -u htcondor-iri $AP $BIN task -test b-noresched -n "$NORESCHED_N" -no-reschedule -cleanup edit
-    expected+=(b b-noresched)
+    run b-noinput -u htcondor-iri $AP $BIN task -test b-noinput -n "$NOINPUT_N" -no-input -cleanup edit
+    expected+=(b b-noresched b-noinput)
 fi
 
 echo "== summary"
@@ -154,7 +156,7 @@ for t in expected:
 for t in got:
     if t not in expected:
         print(f"{t:12} {'/'.join(got[t])} (unexpected)"); bad += 1
-for t in ("b", "b-noresched"):
+for t in ("b", "b-noresched", "b-noinput"):
     for line in open(path):
         d = json.loads(line)
         if d["test"] == t and "total_ms" in d.get("details", {}):
