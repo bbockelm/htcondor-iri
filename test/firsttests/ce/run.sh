@@ -24,6 +24,7 @@
 
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
+ENV_DIAG="$(cd "$(dirname "$0")/../../lib" && pwd)/env_diag.sh"
 
 CACHE=$FT_DIR/../../../.cache/firsttests-ce
 mkdir -p "$CACHE"
@@ -240,6 +241,14 @@ EOF
 
 test_c() {
 	local out no yes
+	# This phase tests the mechanism with a script job, so it sets the rule it
+	# tests; the environment's own rule admits only htcondor-iri fsop jobs
+	# (the integration suites cover that one).
+	root_in ce-condor <<'EOF' >/dev/null
+echo 'START_LOCAL_UNIVERSE = IriTask =?= true' > /etc/condor-ce/config.d/99-ft-local-universe.conf
+condor_ce_reconfig >/dev/null
+wait_for 60 sh -c '[ "$(condor_ce_config_val -schedd START_LOCAL_UNIVERSE)" = "IriTask =?= true" ]'
+EOF
 	# The job without IriTask goes in first, so the IriTask job finishing proves
 	# the schedd has evaluated START_LOCAL_UNIVERSE for both.
 	out=$(run_in ce-condor alice condor_job.sh c-plain local '')
@@ -269,7 +278,7 @@ EOS
 condor_ce_reconfig >/dev/null
 wait_for 60 held && echo "FIXED_HOLDS=yes" || echo "FIXED_HOLDS=no"
 echo "FIXED_REASON=$(condor_ce_q $no -af HoldReason)"
-rm -f /etc/condor-ce/config.d/99-ft-fixed-hold.conf; condor_ce_reconfig >/dev/null
+rm -f /etc/condor-ce/config.d/99-ft-fixed-hold.conf /etc/condor-ce/config.d/99-ft-local-universe.conf; condor_ce_reconfig >/dev/null
 condor_ce_rm $no >/dev/null
 EOF
 )
@@ -428,7 +437,7 @@ EOF
 # ---------------------------------------------------------------------------
 
 phase_condor() {
-	env_up ce-condor || { emit setup ce-condor FAIL "environment did not come up"; return; }
+	env_up ce-condor || { "$ENV_DIAG" iri-ce-condor || true; emit setup ce-condor FAIL "environment did not come up"; return; }
 	test_a_condor
 	test_b
 	test_c
@@ -437,7 +446,7 @@ phase_condor() {
 }
 
 phase_slurm() {
-	env_up ce-slurm || { emit setup ce-slurm FAIL "environment did not come up"; return; }
+	env_up ce-slurm || { "$ENV_DIAG" iri-ce-slurm || true; emit setup ce-slurm FAIL "environment did not come up"; return; }
 	slurm_jobs packaged
 	test_e packaged
 	test_a_slurm "$(kv SRC "$(res packaged e)")" "$(kv ROUTED "$(res packaged e)")"
@@ -453,7 +462,7 @@ phase_route() {
 	[ -s "$CE_ROUTER_DEFAULTS" ] || { emit setup route FAIL "CE_ROUTER_DEFAULTS not found: $CE_ROUTER_DEFAULTS"; return; }
 	[ -s "$CACHE/packaged-routed-ads.txt" ] || { emit setup route FAIL "run the slurm phase first (no baseline)"; return; }
 	emit route router_defaults INFO "$CE_ROUTER_DEFAULTS (sha256 $(shasum -a 256 "$CE_ROUTER_DEFAULTS" | cut -c1-12))"
-	env_up ce-slurm "$CE_ROUTER_DEFAULTS" || { emit setup ce-slurm FAIL "environment did not come up"; return; }
+	env_up ce-slurm "$CE_ROUTER_DEFAULTS" || { "$ENV_DIAG" iri-ce-slurm || true; emit setup ce-slurm FAIL "environment did not come up"; return; }
 	slurm_jobs changed
 	test_route_changed changed packaged
 	env_down ce-slurm
