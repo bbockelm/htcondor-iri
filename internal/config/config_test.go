@@ -53,7 +53,7 @@ func TestExampleConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadFile: %v", err)
 	}
-	if c.Backend != BackendAP || c.Topology != TopologyColocated || c.Listen != ":8443" {
+	if c.Backend != BackendAP || c.Topology != TopologyColocated || c.Listen != ":443" {
 		t.Errorf("backend/topology/listen = %s/%s/%s", c.Backend, c.Topology, c.Listen)
 	}
 	if c.Facility.Name != "Center for High Throughput Computing" || c.Facility.ShortName != "chtc" || c.Facility.URL != "https://chtc.cs.wisc.edu" {

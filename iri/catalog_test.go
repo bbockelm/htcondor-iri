@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"regexp"
 	"strings"
 	"testing"
@@ -311,8 +312,11 @@ func TestOverlay(t *testing.T) {
 		}
 	}
 
-	// Everything but chown.
-	e := newEnv(t, allDeps)
+	// Everything but chown, behind a trusted proxy (httptest's peer).
+	e := newEnv(t, func(d *Deps) {
+		allDeps(d)
+		d.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("192.0.2.1/32")}
+	})
 	doc := servedDoc(t, e, "X-Forwarded-Proto", "https", "X-Forwarded-Host", "iri.example.org", "X-Forwarded-Prefix", "/gw/")
 	ops := docOps(doc)
 	if len(ops) != 47 {

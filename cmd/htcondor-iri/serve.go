@@ -107,6 +107,7 @@ func runServe(args []string, _, stderr io.Writer) int {
 	deps := iri.Deps{
 		Catalog:        cfg.Catalog(time.Now()),
 		PublicURL:      cfg.PublicURL,
+		TrustedProxies: cfg.TrustedProxies,
 		Authenticators: auths,
 		// An upload's body is bounded by the task backend's own limit.
 		MaxRequestBytes: cfg.HTTP.MaxRequestBytes,

@@ -55,6 +55,13 @@ func printConfig(w io.Writer, cfg *config.Config) {
 	if cfg.PublicURL != "" {
 		fmt.Fprintf(w, "public:    %s\n", cfg.PublicURL)
 	}
+	if len(cfg.TrustedProxies) > 0 {
+		fmt.Fprint(w, "proxies:  ")
+		for _, p := range cfg.TrustedProxies {
+			fmt.Fprintf(w, " %s", p)
+		}
+		fmt.Fprintln(w)
+	}
 	fmt.Fprintf(w, "facility:  %s (%s) %s\n", cfg.Facility.Name, cfg.Facility.ShortName, cfg.Facility.ID)
 	fmt.Fprintf(w, "site:      %s %s\n", cfg.Site.Name, cfg.Site.ID)
 	if len(cfg.AuthProviders) > 0 {
