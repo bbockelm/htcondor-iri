@@ -1,0 +1,173 @@
+# Configuration reference
+
+htcondor-iri reads its settings from HTCondor configuration: the AP's when co-located, the CE's (`/etc/condor-ce/config.d/`) on an HTCondor-CE, and `/etc/htcondor-iri/condor_config` with `/etc/htcondor-iri/config.d/` off-host. `condor_config_val` reads the same values, and `htcondor-iri config check` validates them and names every knob at fault. The server reads its configuration once, at start.
+
+Names in the list knobs (`IRI_COMPUTE_RESOURCES`, `IRI_FILESYSTEMS`, `IRI_AUTH_PROVIDERS`) become part of other knob names, written `<name>` below; they may hold letters, digits and `_`, and are compared without regard to case. Lists are separated by spaces or commas. Times are in seconds.
+
+## Deployment
+
+| Knob | Default | Meaning |
+|---|---|---|
+| `IRI_BACKEND` | `AP` | `AP` (an Access Point) or `CE` (an HTCondor-CE). |
+| `IRI_TOPOLOGY` | `COLOCATED` | `COLOCATED`: on the schedd's host, under its `condor_master`. `REMOTE`: on a host of its own ([Off-host](offhost.md)). |
+| `IRI_SCHEDD_NAME` | | The schedd's name, located through the collector. Empty: the collector's only, or local, schedd. `REMOTE` needs this or `IRI_SCHEDD_ADDRESS`. |
+| `IRI_SCHEDD_ADDRESS` | | The schedd's address (a sinful string); the collector is not asked. |
+| `IRI_HTCONDORDB_ADDRESS` | | htcondordb's address. Empty: located through the collector. |
+| `IRI_SERVICE_USER` | `htcondor-iri` | The server's own local account: the account it runs as after start, and its identity toward htcondordb, which owns the incident and event tables. |
+| `IRI_DROP_PRIVILEGES` | `true` | Started as root on Linux, the server reads what needs root and then runs as `IRI_SERVICE_USER` for good. `false` keeps root. |
+| `IRI_LOG` | | The file the server appends its log to, such as `$(LOG)/IriLog`. Empty: standard error, which `condor_master` sends to `/dev/null`. |
+| `IRI_STATE_DIR` | `/var/lib/htcondor-iri` | Off-host: where the issuer's keystore, `issuer.json`, lives. |
+| `IRI_STATUS_STORE` | `htcondordb` | Where incidents and events are kept: `htcondordb`, or `memory` (lost on restart; for development). |
+
+## HTTP
+
+| Knob | Default | Meaning |
+|---|---|---|
+| `IRI_LISTEN` | `:8443` | The address the server listens on. A port below 1024 works when the server starts as root. |
+| `IRI_PUBLIC_URL` | | The URL clients reach the server at, without `/api/v2`, such as `https://iri.example.org`. It appears in links and in the OpenAPI document. Empty: derived from each request's `Host` and `X-Forwarded-Host`, `X-Forwarded-Proto` and `X-Forwarded-Prefix` headers. |
+| `IRI_TLS_CERTIFICATE_FILE` | | PEM certificate chain. With `IRI_TLS_KEY_FILE`, the server serves HTTPS; set both or neither. |
+| `IRI_TLS_KEY_FILE` | | PEM private key. Read before the server gives up root. |
+| `IRI_MAX_REQUEST_BYTES` | `1048576` | The largest JSON request body; a larger one answers `422`. An upload is bounded by `IRI_TASK_UPLOAD_SIZE_LIMIT` instead. |
+| `IRI_HTTP_READ_TIMEOUT` | `300` | Time to read a whole request, body included. |
+| `IRI_HTTP_WRITE_TIMEOUT` | `300` | Time from the end of a request's headers to the end of its answer. |
+| `IRI_HTTP_IDLE_TIMEOUT` | `120` | How long a kept-alive connection waits for its next request. |
+
+## Facility and site
+
+| Knob | Default | Meaning |
+|---|---|---|
+| `IRI_FACILITY_NAME` | required | The facility's name, such as `Example Facility`. |
+| `IRI_FACILITY_SHORT_NAME` | required | Letters, digits and `_`. Every resource id is derived from it and the resource's name, so changing it changes every id. |
+| `IRI_FACILITY_URL` | | The facility's support URL. |
+| `IRI_SITE_NAME` | `IRI_FACILITY_NAME` | The site's name. |
+| `IRI_SITE_LOCATION` | | `<locality>[, <state or province>[, <country>]]`, such as `Madison, WI, United States`. |
+| `IRI_PELICAN_FEDERATION_URL` | | A Pelican or OSDF federation (`pelican://`, `osdf://` or `https://`) the pool reads and writes, published as a data-transfer resource. |
+
+## Compute
+
+| Knob | Default | Meaning |
+|---|---|---|
+| `IRI_COMPUTE_RESOURCES` | | The compute resources' names. An AP has at most one; a CE has one per batch queue. Empty: no compute resource, and the compute group answers `501`. |
+| `IRI_COMPUTE_<name>_DESCRIPTION` | `HTCondor <backend> compute resource <name>` | The resource's description. |
+| `IRI_COMPUTE_<name>_QUEUE` | AP: `default`; CE: required | AP: the `attributes.queue_name` values a job may give, `*` for any. CE: the batch queue the resource submits to. |
+| `IRI_AP_EXCLUSIVE` | `ignore` | AP: a job asking for `exclusive_node_use` runs on a shared node with a note (`ignore`) or answers `501` (`reject`). |
+| `IRI_CE_EXCLUSIVE` | `honor` | CE: a job asking for `exclusive_node_use` gets whole nodes (`honor`), a note (`ignore`) or `501` (`reject`). |
+| `IRI_CE_MULTINODE` | `auto` | CE: whether `node_count` above 1 reaches the batch system: checked against the routes per job (`auto`), assumed (`yes`), or refused with `501` (`no`). |
+| `IRI_CE_JOB_ROUTER_INFO` | `condor_ce_job_router_info` | CE: the command that checks a job against the CE's routes before submit. |
+| `IRI_JOB_RECENT_WINDOW` | `86400` | How long a finished job still answers without `historical=true`. |
+| `IRI_CUSTOM_ATTRIBUTES` | | The `attributes.custom_attributes` keys a job may set, as `key=JobAttribute` pairs; each value is stored in that job attribute. Attributes the server sets itself (`Owner`, `Cmd`, `IriJob` and the like) are refused. |
+| `IRI_IDEMPOTENCY_HISTORY_WINDOW` | `86400` | How far back in job history an `Idempotency-Key` is looked for. |
+
+## Filesystems
+
+| Knob | Default | Meaning |
+|---|---|---|
+| `IRI_FILESYSTEMS` | | The filesystem resources' names. Empty: no filesystem resource, and the filesystem and task groups answer `501`. |
+| `IRI_FILESYSTEM_<name>_ROOT` | required | The absolute path every operation on the resource is confined to. `/` is refused, and no two resources share a root. |
+| `IRI_FILESYSTEM_<name>_LOGICAL_NAME` | `<name>` | `home`, `scratch`, `project`, `campaign`, `archive`, `shared` or `temporary`. |
+| `IRI_FILESYSTEM_<name>_DESCRIPTION` | `Filesystem <root>` | The resource's description. |
+| `IRI_FILESYSTEM_<name>_USER_PATH` | `<root>/%u` for `home`, else `<root>` | Each user's location on the resource, under the root; `%u` is the account name. |
+| `IRI_FILESYSTEM_<name>_TYPE` | | The filesystem's type, such as `nfs` or `lustre`, shown in storage locations. |
+| `IRI_FILESYSTEM_<name>_PURGE_DAYS` | `0` | Days of inactivity after which files are purged, shown in storage locations; `0` for none. |
+
+## Filesystem tasks
+
+| Knob | Default | Meaning |
+|---|---|---|
+| `IRI_TASK_EXECUTABLE` | `/usr/sbin/htcondor-iri` | The binary task jobs run on the schedd's host, as `<executable> fsop <op>`. |
+| `IRI_TASK_RETENTION` | `86400` | How long a finished task whose result was never read stays readable, and how far back the task listing reaches. |
+| `IRI_TASK_LINGER` | `300` | How long a task stays in the queue after its result is first read. |
+| `IRI_TASK_SIZE_LIMIT` | `5242880` | Bytes `view`, `head`, `tail`, `download` and `upload` may handle; the per-operation knobs override it. |
+| `IRI_TASK_VIEW_SIZE_LIMIT`, `IRI_TASK_HEAD_SIZE_LIMIT`, `IRI_TASK_TAIL_SIZE_LIMIT` | `IRI_TASK_SIZE_LIMIT` | At most 10474837: a larger result could not be read back. |
+| `IRI_TASK_DOWNLOAD_SIZE_LIMIT` | `IRI_TASK_SIZE_LIMIT` | At most 47136768, for the same reason. |
+| `IRI_TASK_UPLOAD_SIZE_LIMIT` | `IRI_TASK_SIZE_LIMIT` | Also bounds an upload request's body. |
+| `IRI_TASK_LS_LIMIT` | `100000` | Entries one `ls` returns. |
+
+## Authentication
+
+| Knob | Default | Meaning |
+|---|---|---|
+| `IRI_AUTH_PROVIDERS` | | The providers' names, tried in order for tokens from their issuer. Empty: every operation that needs a token answers `401`. |
+| `IRI_AUTH_<name>_TYPE` | required | `amsc_keycard` or `oidc`. |
+| `IRI_AUTH_<name>_ISSUER` | required | The `iss` the provider accepts. |
+| `IRI_AUTH_<name>_AUDIENCE` | required | The accepted `aud` values, a list. Every value in a token's `aud` must be one of them. |
+| `IRI_AUTH_<name>_DISCOVERY_URL` | `<ISSUER>/.well-known/openid-configuration` | The issuer's OIDC discovery document. |
+| `IRI_AUTH_<name>_JWKS_URL` | from discovery | The issuer's key set, in place of the discovery document's `jwks_uri`. |
+| `IRI_AUTH_<name>_ALGORITHMS` | from discovery, else `RS256 ES256 RS384 RS512 ES384 ES512` | Accepted signing algorithms; asymmetric only. |
+| `IRI_AUTH_<name>_LEEWAY` | `30` | Clock skew allowed on `exp`, `nbf` and `iat`; `0` for none. |
+| `IRI_AUTH_<name>_JWKS_CACHE_TTL` | `3600` | How long the key set is cached. |
+| `IRI_AUTH_<name>_JWKS_MIN_REFRESH` | `30` | Least time between refetches for an unknown key id. |
+| `IRI_AUTH_<name>_HTTP_TIMEOUT` | `5` | Timeout of each request to the issuer. |
+| `IRI_AUTH_<name>_CA_FILE` | | PEM CA certificates trusted for the issuer's HTTPS, beside the system's. |
+| `IRI_AUTH_<name>_PROJECT_MAP` | `amsc_keycard`: required | The AmSC project map ([Authentication](authentication.md#amsc-keycard-amsc_keycard)). |
+| `IRI_AUTH_<name>_REVOCATION_CHECK` | `true` | `amsc_keycard`: look each token up in AmSC's revocation list. |
+| `IRI_AUTH_<name>_REVOCATION_ZONE` | `revoked.americansciencecloud.org` | `amsc_keycard`: the revocation list's DNS zone. |
+| `IRI_AUTH_<name>_REVOCATION_TIMEOUT` | `2` | `amsc_keycard`: timeout of one lookup. |
+| `IRI_AUTH_<name>_REVOCATION_RESOLVER` | the system's | `amsc_keycard`: `host:port` of the DNS server to ask. |
+| `IRI_AUTH_<name>_REVOCATION_FAIL_OPEN` | `true` | `amsc_keycard`: accept a token, with a warning, when the lookup fails other than by "not listed". `false` refuses it. |
+| `IRI_AUTH_<name>_USERINFO_CHECK` | `false` | `amsc_keycard`: ask the userinfo endpoint about every token; refuse it unless the answer is `200`. |
+| `IRI_AUTH_<name>_USERINFO_URL` | from discovery | `amsc_keycard`: the userinfo endpoint. |
+| `IRI_AUTH_<name>_MAPFILE` | `oidc`: required | The HTCondor mapfile from `<iss>,<sub>` to a local account. |
+| `IRI_AUTH_<name>_MAPFILE_METHOD` | `SCITOKENS` | `oidc`: the method field the mapfile is searched under. |
+
+## Accounting
+
+| Knob | Default | Meaning |
+|---|---|---|
+| `IRI_ACCOUNT_SOURCE` | `none` | Where projects and allocations come from: `none`, `htcondor` or `slurm` ([Accounts and projects](accounts.md)). |
+| `IRI_ACCOUNT_ATTRIBUTE` | `ProjectName` | The job attribute `attributes.account` is stored in and usage is summed by. |
+| `IRI_ACCOUNT_PROJECT_MAP` | | `htcondor`: the file listing each local account's projects, in `CLASSAD_USER_MAPFILE` format. |
+| `IRI_ACCOUNT_ALLOCATIONS` | | `htcondor`: `project:node-hours` entries. |
+| `IRI_ACCOUNT_DEFAULT_ALLOCATION` | `0` | `htcondor`: node-hours for a project not in `IRI_ACCOUNT_ALLOCATIONS`; `0` for no allocation. |
+| `IRI_ACCOUNT_CORES_PER_NODE` | `0` | `htcondor`: cores in a node, to turn core-hours into node-hours; `0` counts each job as one node. |
+| `IRI_ACCOUNT_HISTORY_LIMIT` | `100000` | `htcondor`: history records one usage computation reads. |
+
+## Off-host issuer
+
+Read only with `IRI_TOPOLOGY = REMOTE`.
+
+| Knob | Default | Meaning |
+|---|---|---|
+| `IRI_ISSUER_URL` | `IRI_PUBLIC_URL` + `/issuer` | The issuer, the `iss` of its tokens, such as `https://iri.example.org/issuer`. An `https` URL whose path is not under `/api`. |
+| `IRI_ISSUER_AUDIENCE` | the host part of `IRI_SCHEDD_NAME` | The `aud` of its tokens, which the schedd's host lists in `SCITOKENS_SERVER_AUDIENCE`; `ANY` for any audience. |
+| `IRI_ISSUER_TOKEN_LIFETIME` | `1200` | Lifetime of each token. |
+| `IRI_ISSUER_KEY_LEAD` | `900` | How long a key added by `issuer rotate` is published before it signs. |
+| `IRI_ISSUER_ALGORITHM` | `RS256` | The signing algorithm: `RS256`, `ES256`, `ML-DSA-44`, `ML-DSA-65` or `ML-DSA-87` ([Issuer keys and algorithms](offhost.md#issuer-keys-and-algorithms)). |
+| `IRI_ISSUER_STANDBY_ALGORITHMS` | `RS256, ML-DSA-44` | Algorithms whose keys are published without signing. |
+
+## Web interface
+
+Read only with `IRI_WEB_ENABLE = true` ([Web interface](web-interface.md)).
+
+| Knob | Default | Meaning |
+|---|---|---|
+| `IRI_WEB_ENABLE` | `false` | Serve the web interface beside the API. Needs `IRI_PUBLIC_URL`: `https`, or `http` for `localhost`, with no path. |
+| `IRI_WEB_PROVIDER` | required | The entry of `IRI_AUTH_PROVIDERS`, of type `oidc`, that browsers log in through. Its mapfile maps the identity to an account. |
+| `IRI_WEB_CLIENT_ID` | required | The OAuth2 client registered with that issuer, with redirect URI `IRI_PUBLIC_URL` + `/login/callback`. |
+| `IRI_WEB_CLIENT_SECRET_FILE` | | Absolute path of a file holding the client's secret. Empty: a public client. |
+| `IRI_WEB_SCOPES` | `openid` | Scopes requested at login, a list; must include `openid`. |
+| `IRI_WEB_ADMINS` | | Local accounts that see the admin views. |
+| `IRI_WEB_SESSION_LIFETIME` | `28800` | How long a login lasts. |
+| `IRI_WEB_ACTIVITY_WINDOW` | `1209600` | How far back the activity pages read history. |
+
+## condor_master
+
+Co-located, the schedd host's `condor_master` starts the server:
+
+| Knob | Value | Meaning |
+|---|---|---|
+| `DAEMON_LIST` | `$(DAEMON_LIST) IRI` | Start the server. |
+| `IRI` | `/usr/sbin/htcondor-iri` | The program. |
+| `IRI_ARGS` | `serve` | Its arguments. |
+
+## HTCondor settings the server relies on
+
+| Knob | Where | Meaning |
+|---|---|---|
+| `SEC_PASSWORD_DIRECTORY` | server's host | Holds the signing key `POOL`. Co-located it signs IDTOKENs; off-host it seals the issuer's keys. |
+| `TRUST_DOMAIN`, `UID_DOMAIN` | co-located | The IDTOKENs' issuer and the domain of each user's identity, `<user>@$(UID_DOMAIN)`. |
+| `COLLECTOR_HOST` | server's host | Where the schedd and htcondordb are located. |
+| `SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY` | schedd's host | Set to `1` ([htcondordb](htcondordb.md)). |
+| `HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER`, `HTCONDORDB_TABLE_IRI_EVENTS_OWNER` | schedd's host | `htcondor-iri@$(UID_DOMAIN)` ([htcondordb](htcondordb.md)). |
+| `START_LOCAL_UNIVERSE` | CE | Admits the task jobs ([HTCondor-CE](ce.md#let-task-jobs-run-in-the-local-universe)). |
+| `CERTIFICATE_MAPFILE`, `SCITOKENS_SERVER_AUDIENCE` | AP, off-host | Trust the issuer ([Off-host](offhost.md#on-the-ap)). |

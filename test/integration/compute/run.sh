@@ -54,9 +54,10 @@ poll() { # seconds description command...
     done
 }
 
-echo "== building htcondor-iri, iri-test-issuer and iri-compute-driver (linux/arm64)"
+goarch=${IRI_TEST_GOARCH:-$(docker version -f '{{.Server.Arch}}')}  # the Docker host's, as GOARCH
+echo "== building htcondor-iri, iri-test-issuer and iri-compute-driver (linux/$goarch)"
 export PATH="$HOME/sdk/go1.26.8/bin:$PATH"
-build() { (cd "$root" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$1" "$2"); }
+build() { (cd "$root" && GOOS=linux GOARCH=$goarch CGO_ENABLED=0 go build -o "$1" "$2"); }
 build "$IRI_SLOT_DIR/htcondor-iri" ./cmd/htcondor-iri
 build "$COMPUTE_DIR/iri-test-issuer" ./cmd/iri-test-issuer
 build "$COMPUTE_DIR/iri-compute-driver" ./test/integration/compute/driver

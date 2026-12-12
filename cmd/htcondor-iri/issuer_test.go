@@ -12,8 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/go-jose/go-jose/v4"
-
 	"github.com/bbockelm/htcondor-iri/internal/config"
 )
 
@@ -56,7 +54,7 @@ func TestIssuerCLI(t *testing.T) {
 	}
 
 	code, out, errs = issuer("init")
-	if code != 0 || !strings.Contains(out, "generated the first RS256 key") {
+	if code != 0 || !strings.Contains(out, "generated a RS256 key") || !strings.Contains(out, "generated a ML-DSA-44 key") {
 		t.Fatalf("init: %d %s %s", code, out, errs)
 	}
 	for _, want := range []string{wantMapfileLine, "SCITOKENS_SERVER_AUDIENCE = $(SCITOKENS_SERVER_AUDIENCE) ap.example.org",
@@ -70,12 +68,12 @@ func TestIssuerCLI(t *testing.T) {
 	}
 
 	code, out, _ = issuer("list")
-	if code != 0 || strings.Count(out, "RS256") != 1 || !strings.Contains(out, "active (signing)") ||
-		!strings.Contains(out, "sealed by: POOL") {
+	if code != 0 || !strings.Contains(out, "signs:     RS256") || !strings.Contains(out, "standby:   ML-DSA-44") ||
+		strings.Count(out, "active (signing)") != 1 || strings.Count(out, " standby ") != 1 || !strings.Contains(out, "sealed by: POOL") {
 		t.Fatalf("list: %d\n%s", code, out)
 	}
 
-	if code, out, errs = issuer("rotate"); code != 0 || !strings.Contains(out, "added RS256 key") {
+	if code, out, errs = issuer("rotate"); code != 0 || !strings.Contains(out, "added RS256 key") || !strings.Contains(out, "added ML-DSA-44 key") {
 		t.Fatalf("rotate: %d %s %s", code, out, errs)
 	}
 	code, out, _ = issuer("list")
@@ -84,14 +82,22 @@ func TestIssuerCLI(t *testing.T) {
 	}
 
 	code, out, _ = issuer("jwks")
-	var set jose.JSONWebKeySet
-	if code != 0 || json.Unmarshal([]byte(out), &set) != nil || len(set.Keys) != 2 {
+	var set struct{ Keys []map[string]any }
+	if code != 0 || json.Unmarshal([]byte(out), &set) != nil || len(set.Keys) != 4 {
 		t.Fatalf("jwks: %d %s", code, out)
 	}
 	for _, k := range set.Keys {
-		if !k.IsPublic() {
-			t.Errorf("jwks key %s is not public", k.KeyID)
+		for _, private := range []string{"d", "p", "q", "priv"} {
+			if _, ok := k[private]; ok {
+				t.Errorf("jwks key %v carries %q", k["kid"], private)
+			}
 		}
+	}
+	if code, out, _ = issuer("rotate", "-algorithm", "ml-dsa-44"); code != 0 || strings.Count(out, "added ") != 1 || !strings.Contains(out, "added ML-DSA-44 key") {
+		t.Errorf("rotate -algorithm ml-dsa-44: %d %s", code, out)
+	}
+	if code, _, errs = issuer("rotate", "-algorithm", "ES256"); code != 1 || !strings.Contains(errs, "not one of the configured algorithms") {
+		t.Errorf("rotate -algorithm ES256: %d %s", code, errs)
 	}
 
 	if code, out, errs = issuer("rotate", "-now"); code != 0 || !strings.Contains(out, "added RS256 key") {
@@ -177,8 +183,9 @@ func TestRemoteIssuerSetup(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/issuer/jwks", nil))
-	var set jose.JSONWebKeySet
-	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &set) != nil || len(set.Keys) != 1 {
+	var set struct{ Keys []struct{ Kty, Alg string } }
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &set) != nil || len(set.Keys) != 2 ||
+		set.Keys[0].Alg != "RS256" || set.Keys[1].Kty != "AKP" || set.Keys[1].Alg != "ML-DSA-44" {
 		t.Fatalf("jwks: %d %s", rec.Code, rec.Body)
 	}
 	rec = httptest.NewRecorder()

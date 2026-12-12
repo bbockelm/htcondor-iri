@@ -333,27 +333,33 @@ test.describe('admin', () => {
 test.describe('documentation and API reference', () => {
   test("documentation renders with this deployment's values", async ({ page }) => {
     const problems = watch(page);
-    await page.goto('/docs');
-    const links = page.locator('main li a');
-    await expect(links.first()).toBeVisible();
-    await shot(page, '12-docs-index');
-    // Client-side navigation to a page, then a direct load of its URL
-    // (the server maps /docs/<s>/<p> to the export's placeholder page).
-    await links.first().click();
-    await expect(page).toHaveURL(/\/docs\/[^/]+\/[^/]+$/);
+    const canonical = ['iri.example.org', 'ap.example.org', 'Example Facility'];
     const article = page.locator('article.doc');
+    // The index, README.md.
+    await page.goto('/docs');
+    await expect(article.locator('h1')).toHaveText('htcondor-iri documentation');
+    let text = await article.innerText();
+    for (const c of canonical) expect(text).not.toContain(c);
+    for (const v of [base, 'ap.webtest.test', 'Web Test Facility']) expect(text).toContain(v);
+    await shot(page, '12-docs-index');
+
+    // A page by client-side navigation, then by a direct load of its URL
+    // (the server maps /docs/<s>/<p> to the export's placeholder page).
+    await article.getByRole('link', { name: 'Overview and concepts' }).click();
+    await expect(page).toHaveURL(base + '/docs/using/overview');
     await expect(article.locator('h1')).toBeVisible();
     await page.reload();
     await expect(article.locator('h1')).toBeVisible();
-    const text = await article.innerText();
-    for (const canonical of ['iri.example.org', 'ap.example.org', 'Example Facility']) expect(text).not.toContain(canonical);
-    expect(text).toContain(base);
-    expect(text).toContain('Web Test Facility');
+    text = await article.innerText();
+    for (const c of canonical) expect(text).not.toContain(c);
+    for (const v of [base, 'ap.webtest.test', 'Web Test Facility']) expect(text).toContain(v);
     await shot(page, '13-docs-page');
-    const inner = article.locator('a[href^="/docs/"]');
-    expect(await inner.count()).toBeGreaterThan(0);
-    await inner.first().click();
-    await expect(article.locator('h1')).toBeVisible();
+
+    // A link to a heading on another page.
+    await page.goto('/docs/operating/configuration');
+    await article.getByRole('link', { name: 'Issuer keys and algorithms' }).first().click();
+    await expect(page).toHaveURL(base + '/docs/operating/offhost#issuer-keys-and-algorithms');
+    await expect(page.locator('#issuer-keys-and-algorithms')).toBeInViewport();
     expect(await article.innerText()).not.toContain('iri.example.org');
     expect(problems).toEqual([]);
   });
@@ -382,7 +388,7 @@ test.describe('documentation and API reference', () => {
   test('every page as an administrator: no CSP violation or console error', async ({ page }) => {
     const problems = watch(page);
     await login(page, ops);
-    for (const p of ['/', '/activity', '/admin', '/docs', '/docs/using/README', '/api-reference']) {
+    for (const p of ['/', '/activity', '/admin', '/docs', '/docs/using/overview', '/api-reference']) {
       const r = await page.goto(p);
       expect(r!.headers()['content-security-policy'], p).toContain("default-src 'self'");
       await expect(page.locator('main h1').first()).toBeVisible();

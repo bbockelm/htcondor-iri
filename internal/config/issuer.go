@@ -2,9 +2,19 @@ package config
 
 import (
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/bbockelm/htcondor-iri/store/keystore"
+)
+
+// Default issuer algorithms. Keys for the standby algorithms are published
+// beside the signing key's, so switching to one of them needs no lead.
+const (
+	DefaultIssuerAlgorithm = keystore.RS256
+	DefaultIssuerStandby   = keystore.RS256 + ", " + keystore.MLDSA44
 )
 
 // Issuer configures the off-host SciTokens issuer (IRI_ISSUER_*). It is
@@ -17,6 +27,14 @@ type Issuer struct {
 	// must list it in SCITOKENS_SERVER_AUDIENCE unless it is ANY. Default:
 	// the host part of IRI_SCHEDD_NAME.
 	Audience string
+	// Algorithm (IRI_ISSUER_ALGORITHM) signs the tokens: RS256 (default),
+	// ES256, ML-DSA-44, ML-DSA-65 or ML-DSA-87.
+	Algorithm string
+	// Standby (IRI_ISSUER_STANDBY_ALGORITHMS) are algorithms whose keys
+	// are kept and published without signing. Default "RS256, ML-DSA-44";
+	// Algorithm itself is dropped from the list. Keys of any algorithm in
+	// neither are no longer published or used.
+	Standby []string
 	// TokenLifetime (IRI_ISSUER_TOKEN_LIFETIME, seconds) of each token.
 	// Default 1200.
 	TokenLifetime time.Duration
@@ -30,6 +48,12 @@ type Issuer struct {
 	ServiceUser string
 }
 
+// Algorithms are the algorithms whose keys are kept and published: the
+// signing algorithm, then the standby algorithms.
+func (i Issuer) Algorithms() []string {
+	return append([]string{i.Algorithm}, i.Standby...)
+}
+
 // KeyRetain is how long a key stays published after its successor starts
 // signing: a token signed just before the switch must stay verifiable
 // until it expires.
@@ -41,7 +65,24 @@ func readIssuer(r *reader, c *Config) Issuer {
 	is := Issuer{
 		URL:         strings.TrimRight(r.str("IRI_ISSUER_URL", ""), "/"),
 		Audience:    r.str("IRI_ISSUER_AUDIENCE", scheddHost(c.ScheddName)),
+		Algorithm:   r.str("IRI_ISSUER_ALGORITHM", DefaultIssuerAlgorithm),
 		ServiceUser: r.str("IRI_SERVICE_USER", "htcondor-iri"),
+	}
+	if a, ok := keystore.CanonicalAlgorithm(is.Algorithm); ok {
+		is.Algorithm = a
+	} else {
+		r.errf("IRI_ISSUER_ALGORITHM", "%q is not one of %s", is.Algorithm, strings.Join(keystore.Algorithms, ", "))
+	}
+	is.Standby = []string{}
+	raw := r.str("IRI_ISSUER_STANDBY_ALGORITHMS", DefaultIssuerStandby)
+	for _, name := range strings.FieldsFunc(raw, func(c rune) bool { return c == ',' || c == ' ' || c == '\t' }) {
+		a, ok := keystore.CanonicalAlgorithm(name)
+		switch {
+		case !ok:
+			r.errf("IRI_ISSUER_STANDBY_ALGORITHMS", "%q is not one of %s", name, strings.Join(keystore.Algorithms, ", "))
+		case a != is.Algorithm && !slices.Contains(is.Standby, a):
+			is.Standby = append(is.Standby, a)
+		}
 	}
 	is.TokenLifetime = r.seconds("IRI_ISSUER_TOKEN_LIFETIME", 1200)
 	is.KeyLead = r.seconds("IRI_ISSUER_KEY_LEAD", 900)

@@ -20,7 +20,7 @@
 #
 # Environment:
 #   CE_ROUTER_DEFAULTS  the changed 01-ce-router-defaults.conf (slurm phase).
-#                       Default: the iri-route-attrs htcondor-ce worktree.
+#                       Default: test/env/ce-slurm/config/router-defaults.route-attrs.
 #   IRI_CE_PROJECT      compose project name prefix (default iri-compute-ce)
 #   KEEP_ENVS=1         leave the environments running.
 
@@ -32,7 +32,7 @@ REPO=$(cd "$HERE/../../.." && pwd)
 
 PROJECT_PREFIX=${IRI_CE_PROJECT:-iri-compute-ce}
 BUILD=$REPO/.cache/ce-it
-: "${CE_ROUTER_DEFAULTS:=$(cd "$REPO/.." 2>/dev/null && pwd)/htcondor-ce-iri-route-attrs/config/01-ce-router-defaults.conf}"
+: "${CE_ROUTER_DEFAULTS:=$ENV_DIR/ce-slurm/config/router-defaults.route-attrs}"
 
 expected_checks() { case $1 in slurm) echo 54 ;; packaged) echo 8 ;; condor) echo 6 ;; esac; }
 
@@ -85,8 +85,9 @@ jqv() { jq -r "$1" <<<"$2" 2>/dev/null; }
 
 build() {
 	mkdir -p "$BUILD"
-	(cd "$REPO" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$BUILD/htcondor-iri" ./cmd/htcondor-iri &&
-		GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$BUILD/iri-test-issuer" ./cmd/iri-test-issuer)
+	local goarch=${IRI_TEST_GOARCH:-$(docker version -f '{{.Server.Arch}}')}  # the Docker host's, as GOARCH
+	(cd "$REPO" && GOOS=linux GOARCH=$goarch CGO_ENABLED=0 go build -o "$BUILD/htcondor-iri" ./cmd/htcondor-iri &&
+		GOOS=linux GOARCH=$goarch CGO_ENABLED=0 go build -o "$BUILD/iri-test-issuer" ./cmd/iri-test-issuer)
 }
 
 # env_up ENV RESOURCES [ROUTER_DEFAULTS]: start ENV, install htcondor-iri with

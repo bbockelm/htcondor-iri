@@ -9,8 +9,8 @@ import (
 
 	"github.com/bbockelm/htcondor-iri/auth"
 	"github.com/bbockelm/htcondor-iri/auth/oidc"
+	"github.com/bbockelm/htcondor-iri/docs"
 	"github.com/bbockelm/htcondor-iri/internal/config"
-	docs "github.com/bbockelm/htcondor-iri/internal/docsstandin"
 )
 
 // FromConfig returns the Options for cfg's IRI_WEB_* knobs: login through
@@ -61,38 +61,24 @@ func FromConfig(cfg *config.Config, chain *auth.Chain) (Options, error) {
 		SessionLifetime: w.SessionLifetime,
 		ActivityWindow:  w.ActivityWindow,
 		Resources:       resources,
-		Docs:            &Docs{FS: docs.FS, Replacements: DocsReplacements(cfg)},
+		Docs:            &Docs{FS: docs.FS, Values: DocsValues(cfg)},
 	}, nil
 }
 
-// DocsReplacements maps each canonical example value of the
-// documentation's vocabulary to this deployment's value. A value the
-// deployment does not have (the issuer URL outside the REMOTE topology)
-// is left as written.
-func DocsReplacements(cfg *config.Config) []Replacement {
-	out := make([]Replacement, 0, len(docs.Vocabulary))
-	for _, t := range docs.Vocabulary {
-		out = append(out, Replacement{Example: t.Example, Value: docsValue(cfg, t.Example)})
+// DocsValues are this deployment's values for the documentation's
+// canonical examples. The issuer URL is given only in the REMOTE topology,
+// the only one with an issuer; a value the deployment does not have is
+// left out, and the pages keep the canonical value.
+func DocsValues(cfg *config.Config) map[docs.Key]string {
+	v := map[docs.Key]string{
+		docs.KeyPublicURL:    cfg.PublicURL,
+		docs.KeyScheddHost:   scheddHost(cfg),
+		docs.KeyFacilityName: cfg.Facility.Name,
 	}
-	return out
-}
-
-// docsValue is the deployment's value for one canonical example, "" for
-// one it has none for or does not know.
-func docsValue(cfg *config.Config, example string) string {
-	switch example {
-	case "https://iri.example.org/issuer":
-		if cfg.Topology == config.TopologyRemote {
-			return cfg.Issuer.URL
-		}
-	case "https://iri.example.org":
-		return strings.TrimRight(cfg.PublicURL, "/")
-	case "ap.example.org":
-		return scheddHost(cfg)
-	case "Example Facility":
-		return cfg.Facility.Name
+	if cfg.Topology == config.TopologyRemote {
+		v[docs.KeyIssuerURL] = cfg.Issuer.URL
 	}
-	return ""
+	return v
 }
 
 // scheddHost is the host of the schedd the server fronts: the host part

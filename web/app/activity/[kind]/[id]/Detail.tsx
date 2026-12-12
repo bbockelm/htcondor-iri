@@ -1,10 +1,10 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
 
 import { StateBadge, shortID } from '@/components/ActivityTable';
 import { fmtTime, loginHref, useJSON, type Row } from '@/lib/api';
+import { usePathParams } from '@/lib/path';
 
 interface Detail extends Row {
   job_spec?: unknown;
@@ -14,17 +14,8 @@ interface Detail extends Row {
   output?: unknown;
 }
 
-function usePathParams(): [string, string] | null {
-  const [p, setP] = useState<[string, string] | null>(null);
-  useEffect(() => {
-    const parts = window.location.pathname.split('/').filter(Boolean);
-    setP(parts.length === 3 ? [decodeURIComponent(parts[1]), decodeURIComponent(parts[2])] : ['', '']);
-  }, []);
-  return p;
-}
-
 export default function DetailPage() {
-  const where = usePathParams();
+  const where = usePathParams('activity');
   const path = where && where[0] ? `/web/api/activity/${encodeURIComponent(where[0])}/${encodeURIComponent(where[1])}` : null;
   const d = useJSON<Detail>(path);
   if (where && !where[0]) return <p className="error">No such page.</p>;

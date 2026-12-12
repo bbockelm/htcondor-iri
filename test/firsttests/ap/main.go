@@ -1,5 +1,6 @@
-// Command iri-ap-firsttest runs the AP-mode "first tests" of DESIGN.md
-// section 6.2 against the test/env/ap environment, using golang-htcondor the
+// Command iri-ap-firsttest runs the AP-mode first tests (task jobs, task
+// latency, remote submit, identity, htcondordb, idempotency) against the
+// test/env/ap environment, using golang-htcondor the
 // way htcondor-iri will. It runs inside the containers (see run.sh); each
 // subcommand prints one or more machine-readable lines:
 //

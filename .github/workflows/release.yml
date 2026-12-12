@@ -1,0 +1,117 @@
+name: Release
+
+# Builds the release artifacts and attaches them to a GitHub release when it
+# is published (`gh release create vX.Y.Z ...`). The version is the release's
+# tag. Assets, for <version> = the tag without its leading v:
+#
+#   htcondor-iri_<version>_linux_amd64.tar.gz, ..._linux_arm64.tar.gz
+#   htcondor-iri-<v>-<r>.el9.x86_64.rpm,  ...el9.aarch64.rpm
+#   htcondor-iri-<v>-<r>.el10.x86_64.rpm, ...el10.aarch64.rpm
+#   htcondor-iri_<v>-<r>_amd64.deb,       ..._arm64.deb
+#   SHA256SUMS
+#
+# <v>-<r> is the package version and release (packaging/version.sh): v1.2.3
+# gives 1.2.3-1, v1.2.3-rc1 gives 1.2.3-0.rc1.
+#
+# A manual run (workflow_dispatch) builds the same artifacts from the chosen
+# branch and keeps them as a workflow artifact; it publishes nothing.
+
+on:
+  release:
+    types: [ published ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Build and attach release artifacts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write # gh release upload
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # VERSION falls back to git describe on a manual run.
+          fetch-depth: 0
+
+      - name: Version
+        id: ver
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = release ]; then
+            if ! printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+              echo "::error::release tag $TAG is not vMAJOR.MINOR.PATCH[-PRERELEASE]"
+              exit 1
+            fi
+            version=$TAG
+          else
+            version="$(git describe --tags --always --dirty)"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "version $version, packages $(packaging/version.sh "$version")"
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          check-latest: true
+          go-version-file: .go-version
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            .github/tools/go.sum
+
+      # The web UI under web/ builds as part of `make build`.
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+
+      - name: Build nfpm (version pinned in .github/tools)
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          (cd .github/tools && GOWORK=off go build -o "$RUNNER_TEMP/bin/nfpm" github.com/goreleaser/nfpm/v2/cmd/nfpm)
+
+      - name: Build tarballs, RPMs, debs and SHA256SUMS
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: make release-artifacts VERSION="$VERSION" NFPM="$RUNNER_TEMP/bin/nfpm"
+
+      - name: Check the version the binaries report
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          got="$(dist/linux_amd64/htcondor-iri version)"
+          [ "$got" = "htcondor-iri $VERSION" ] || { echo "::error::binary reports '$got'"; exit 1; }
+
+      - name: Install the packages
+        run: packaging/test-packages.sh dist
+
+      - name: Keep the artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: htcondor-iri-${{ steps.ver.outputs.version }}
+          path: |
+            dist/*.tar.gz
+            dist/*.rpm
+            dist/*.deb
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+      # --clobber: a re-run replaces what an earlier run attached.
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" dist/*.tar.gz dist/*.rpm dist/*.deb dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --clobber
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'

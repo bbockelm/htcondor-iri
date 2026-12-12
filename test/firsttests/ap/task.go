@@ -16,7 +16,7 @@ import (
 	"github.com/htcondor/golang-htcondor/webapi/idempotency"
 )
 
-// taskSubmit is the task job of DESIGN.md section 4.9 with the stand-in
+// taskSubmit is a filesystem task job with the stand-in
 // fsop script: local universe, the request spooled as request.json, the
 // result left in the spool as result.json.
 //

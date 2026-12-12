@@ -1,0 +1,48 @@
+# htcondor-iri documentation
+
+htcondor-iri serves the DOE Integrated Research Infrastructure (IRI) Facility API, version 2, in front of one HTCondor schedd: an Access Point (AP) or an HTCondor-CE. Jobs submitted through the API are HTCondor jobs, filesystem operations run as HTCondor jobs on the schedd's host, and every request runs as the caller's own local account.
+
+## Using the API
+
+For people and programs that call the API.
+
+- [Overview and concepts](using/overview.md): facility, resources, status, accounts, jobs and tasks.
+- [Getting a token](using/tokens.md): AmSC Keycard and OIDC (CILogon) tokens.
+- [Client tools](using/clients.md): the AmSC toolkit, the generated Python client, the IRI validator, and curl.
+- [Jobs](using/jobs.md): submit, status, list, update, cancel, and how a JobSpec becomes an HTCondor job.
+- [Filesystem tasks](using/filesystem.md): ls, upload, download and the other operations, and how their results come back.
+- [Limits and errors](using/errors.md): status codes, error bodies, size limits and `Idempotency-Key`.
+
+## Operating a deployment
+
+For the administrators of an AP or CE.
+
+- [Installing](operating/install.md): the RPM and the binary tarball.
+- [Co-located on an Access Point](operating/colocated.md): the server under the AP's `condor_master`.
+- [Off-host](operating/offhost.md): the server on its own host, trusted through a SciTokens issuer.
+- [HTCondor-CE](operating/ce.md): jobs routed to a batch system.
+- [htcondordb](operating/htcondordb.md): the mirror every deployment reads from.
+- [Authentication](operating/authentication.md): token providers and mapping tokens to local accounts.
+- [Accounts and projects](operating/accounts.md): projects, allocations and usage.
+- [Incidents and events](operating/incidents.md): the `htcondor-iri incident` and `event` commands.
+- [Web interface](operating/web-interface.md): browser login, users' activity, the admin views.
+- [Configuration reference](operating/configuration.md): every `IRI_*` knob.
+- [Troubleshooting](operating/troubleshooting.md)
+- [Upgrades](operating/upgrades.md)
+
+## Design notes
+
+- [Design](design_notes/DESIGN.md): architecture, behavior and the test plan.
+
+## Example values
+
+The pages use these example values where a deployment's own values belong. A page served by a deployment shows that deployment's values in their place.
+
+| Example | Stands for |
+|---|---|
+| `https://iri.example.org` | The URL clients reach the server at (`IRI_PUBLIC_URL`) |
+| `https://iri.example.org/issuer` | The off-host SciTokens issuer (`IRI_ISSUER_URL`) |
+| `ap.example.org` | The schedd's host |
+| `Example Facility` | The facility's name (`IRI_FACILITY_NAME`) |
+
+Other `example.org` and `example.com` names (an OIDC issuer, a mail domain) are illustrations and stay as written.

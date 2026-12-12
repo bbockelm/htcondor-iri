@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -41,12 +42,15 @@ func newIssuer(cfg *config.Config, keys issuer.Keys) (*issuer.Issuer, error) {
 		Audience:    cfg.Issuer.Audience,
 		ServiceUser: cfg.Issuer.ServiceUser,
 		Keys:        keys,
+		Algorithm:   cfg.Issuer.Algorithm,
+		Standby:     cfg.Issuer.Standby,
 		Lifetime:    cfg.Issuer.TokenLifetime,
 	})
 }
 
 // remoteIssuer sets up the REMOTE topology's SciTokens issuer: it opens
-// the keystore, generates the first key if there is none, and returns the
+// the keystore, generates a key for each configured algorithm that has
+// none, and returns the
 // issuer (the condor.Credentials for this topology) and a function that
 // closes the keystore.
 func remoteIssuer(ctx context.Context, cfg *config.Config, log *slog.Logger) (*issuer.Issuer, func(), error) {
@@ -54,13 +58,30 @@ func remoteIssuer(ctx context.Context, cfg *config.Config, log *slog.Logger) (*i
 	if err != nil {
 		return nil, nil, err
 	}
-	created, err := ks.Ensure(ctx)
+	// The issuer checks the algorithms before any key is made for them.
+	iss, err := newIssuer(cfg, ks)
 	if err != nil {
 		_ = ks.Close()
 		return nil, nil, err
 	}
-	if created {
-		log.Info("generated the first SciTokens issuer key", "algorithm", keystore.RS256, "bits", keystore.RSABits)
+	had, err := ks.Keys(ctx)
+	if err != nil {
+		_ = ks.Close()
+		return nil, nil, err
+	}
+	created, err := ks.Ensure(ctx, cfg.Issuer.Algorithms())
+	if err != nil {
+		_ = ks.Close()
+		return nil, nil, err
+	}
+	for _, k := range created {
+		log.Info("generated a SciTokens issuer key", "algorithm", k.Algorithm, "kid", k.ID)
+		if k.Algorithm == cfg.Issuer.Algorithm && len(had) > 0 {
+			log.Warn("the signing algorithm had no published key, so a new one signs at once: "+
+				"a schedd refuses its tokens until it refetches the issuer's keys (up to 10 minutes). "+
+				"List the next algorithm in IRI_ISSUER_STANDBY_ALGORITHMS ahead of a switch to avoid this",
+				"algorithm", k.Algorithm)
+		}
 	}
 	// The server re-reads the keystore to see rotations; once it has given
 	// up root, the keystore must be the service account's.
@@ -73,11 +94,6 @@ func remoteIssuer(ctx context.Context, cfg *config.Config, log *slog.Logger) (*i
 			_ = ks.Close()
 			return nil, nil, err
 		}
-	}
-	iss, err := newIssuer(cfg, ks)
-	if err != nil {
-		_ = ks.Close()
-		return nil, nil, err
 	}
 	if _, err := iss.JWKS(ctx); err != nil {
 		_ = ks.Close()
@@ -121,6 +137,7 @@ func runIssuer(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	file := fs.String("config", "", "root HTCondor configuration file (default: $CONDOR_CONFIG)")
 	now := fs.Bool("now", false, "rotate: sign with the new key immediately")
+	alg := fs.String("algorithm", "", "rotate: only this configured algorithm (default: every configured algorithm)")
 	mapLine := fs.Bool("mapfile-line", false, "schedd-config: print only the CERTIFICATE_MAPFILE line")
 	switch sub {
 	case "init", "list", "rotate", "jwks", "schedd-config":
@@ -156,14 +173,16 @@ func runIssuer(args []string, stdout, stderr io.Writer) int {
 
 	switch sub {
 	case "init":
-		created, err := ks.Ensure(ctx)
+		created, err := ks.Ensure(ctx, cfg.Issuer.Algorithms())
 		if err != nil {
 			return fail(err)
 		}
-		if created {
-			fmt.Fprintf(stdout, "# generated the first %s key in %s\n", keystore.RS256, filepath.Join(cfg.StateDir, keystore.FileName))
-		} else {
-			fmt.Fprintf(stdout, "# the keystore in %s already holds keys\n", filepath.Join(cfg.StateDir, keystore.FileName))
+		for _, k := range created {
+			fmt.Fprintf(stdout, "# generated a %s key in %s\n", k.Algorithm, filepath.Join(cfg.StateDir, keystore.FileName))
+		}
+		if len(created) == 0 {
+			fmt.Fprintf(stdout, "# the keystore in %s already holds keys for %s\n", filepath.Join(cfg.StateDir, keystore.FileName),
+				strings.Join(cfg.Issuer.Algorithms(), ", "))
 		}
 		printScheddConfig(stdout, cfg, false)
 	case "list":
@@ -181,17 +200,31 @@ func runIssuer(args []string, stdout, stderr io.Writer) int {
 		if *now {
 			lead = 0
 		}
-		k, err := ks.Rotate(ctx, lead, cfg.Issuer.KeyRetain())
-		if err != nil {
-			return fail(err)
+		algs := cfg.Issuer.Algorithms()
+		if *alg != "" {
+			a, ok := keystore.CanonicalAlgorithm(*alg)
+			if !ok || !slices.Contains(algs, a) {
+				return fail(fmt.Errorf("-algorithm %q is not one of the configured algorithms (%s)", *alg, strings.Join(algs, ", ")))
+			}
+			algs = []string{a}
 		}
-		fmt.Fprintf(stdout, "added %s key %s; it signs from %s\n", k.Algorithm, k.ID, k.ActiveFrom.UTC().Format(time.RFC3339))
+		for _, a := range algs {
+			k, err := ks.Rotate(ctx, a, lead, cfg.Issuer.KeyRetain())
+			if err != nil {
+				return fail(err)
+			}
+			fmt.Fprintf(stdout, "added %s key %s; it may sign from %s\n", k.Algorithm, k.ID, k.ActiveFrom.UTC().Format(time.RFC3339))
+		}
 	case "jwks":
 		keys, err := ks.Keys(ctx)
 		if err != nil {
 			return fail(err)
 		}
-		b, err := json.MarshalIndent(issuer.PublicSet(keys, time.Now()), "", "  ")
+		set, err := issuer.PublicSet(keys, time.Now(), cfg.Issuer.Algorithms())
+		if err != nil {
+			return fail(err)
+		}
+		b, err := json.MarshalIndent(set, "", "  ")
 		if err != nil {
 			return fail(err)
 		}
@@ -203,14 +236,22 @@ func runIssuer(args []string, stdout, stderr io.Writer) int {
 func printKeys(w io.Writer, cfg *config.Config, keys []keystore.Key, wraps []string, now time.Time) {
 	fmt.Fprintf(w, "issuer:    %s\n", cfg.Issuer.URL)
 	fmt.Fprintf(w, "audience:  %s\n", cfg.Issuer.Audience)
+	fmt.Fprintf(w, "signs:     %s\n", cfg.Issuer.Algorithm)
+	fmt.Fprintf(w, "standby:   %s\n", strings.Join(cfg.Issuer.Standby, ", "))
 	fmt.Fprintf(w, "sealed by: %s\n\n", strings.Join(wraps, ", "))
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "KID\tALG\tSTATE\tSIGNS FROM\tRETIRES")
-	signing, _ := issuer.SigningKey(keys, now)
+	signing, _ := issuer.SigningKey(keys, now, cfg.Issuer.Algorithm)
+	algs := cfg.Issuer.Algorithms()
 	for _, k := range keys {
 		state := k.State(now)
-		if k.ID == signing.ID {
+		switch {
+		case !slices.Contains(algs, k.Algorithm):
+			state = "unpublished (algorithm not configured)"
+		case k.ID == signing.ID:
 			state += " (signing)"
+		case k.Algorithm != cfg.Issuer.Algorithm && k.Published(now):
+			state = "standby"
 		}
 		retire := "-"
 		if !k.RetireAt.IsZero() {

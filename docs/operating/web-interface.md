@@ -1,0 +1,56 @@
+# Web interface
+
+With `IRI_WEB_ENABLE = true` the server also serves pages for browsers, at `https://iri.example.org/`:
+
+- **My activity**: the logged-in user's own IRI jobs and filesystem tasks, in the queue and finished, with their status, times, exit codes and task results.
+- **Admin**: for the accounts in `IRI_WEB_ADMINS`, every user's activity, counts per user, recent failures, incidents and events, and the health of the schedd and htcondordb. Read-only.
+- **Documentation**: these pages, with this deployment's URL, schedd host and facility name in place of the examples.
+- **API reference**: the OpenAPI document the server serves at `https://iri.example.org/api/v2/openapi.json`.
+
+The API itself is unchanged: it accepts bearer tokens only, and a browser session is not one.
+
+## Logging in
+
+Browsers log in through an OpenID Connect issuer: the `oidc` provider in `IRI_AUTH_PROVIDERS` that `IRI_WEB_PROVIDER` names. The server never sees a password. The identity in the ID token maps to a local account through that provider's mapfile, as a bearer token's does; an identity the mapfile does not map is refused.
+
+Register an OAuth2 client for the server with the issuer:
+
+- redirect URI `https://iri.example.org/login/callback`;
+- the authorization code grant, with PKCE (`S256`);
+- the `openid` scope, and whatever scopes the issuer needs to release the claims the mapfile uses.
+
+Then:
+
+```
+IRI_AUTH_PROVIDERS = $(IRI_AUTH_PROVIDERS) cilogon
+IRI_AUTH_cilogon_TYPE = oidc
+IRI_AUTH_cilogon_ISSUER = https://cilogon.org
+IRI_AUTH_cilogon_AUDIENCE = https://iri.example.org
+IRI_AUTH_cilogon_MAPFILE = /etc/htcondor-iri/cilogon.map
+
+IRI_PUBLIC_URL = https://iri.example.org
+IRI_WEB_ENABLE = true
+IRI_WEB_PROVIDER = cilogon
+IRI_WEB_CLIENT_ID = cilogon:/client_id/1234
+IRI_WEB_CLIENT_SECRET_FILE = /etc/htcondor-iri/web-client-secret
+IRI_WEB_SCOPES = openid email profile org.cilogon.userinfo
+IRI_WEB_ADMINS = alice
+```
+
+The ID token's audience is the client ID, so `IRI_AUTH_<name>_AUDIENCE` does not need to list it. `IRI_WEB_CLIENT_SECRET_FILE` is read once at start, before the server gives up root; leave it empty for a public client.
+
+`IRI_PUBLIC_URL` is required, at the root of its host (no path), and `https`: session cookies are `Secure`. Plain `http` is accepted only for `localhost`.
+
+A login lasts `IRI_WEB_SESSION_LIFETIME`. Sessions are kept in memory: restarting the server logs every browser out.
+
+## Activity
+
+The activity pages read the jobs and their history from [htcondordb](htcondordb.md), as the server's own account, and show only those whose `Owner` is the logged-in user. History goes back `IRI_WEB_ACTIVITY_WINDOW`. Without htcondordb the pages say activity is unavailable.
+
+The admin views show a failed task's result and leave out the results of other tasks, which hold users' file contents and listings.
+
+## Building the pages
+
+The pages are a static site under `web/`, built with Node.js and embedded in the binary: `make build` builds both, and the released packages include them. `make build-noweb` builds the binary without them; the server then answers the pages' paths with `404` and logs that the web interface has no pages.
+
+`make test-web` runs the browser tests: Playwright drives Chromium against the server and a stub OIDC issuer. It needs Node.js 20 or later, Python 3, and the browser (`cd web && npx playwright install --with-deps chromium`).

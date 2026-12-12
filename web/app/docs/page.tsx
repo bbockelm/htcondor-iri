@@ -1,33 +1,14 @@
 'use client';
 
-import Link from 'next/link';
-
+import Markdown from '@/components/Markdown';
 import { useJSON } from '@/lib/api';
 
-export interface DocIndex {
-  sections: { name: string; title: string; pages: { slug: string; title: string }[] }[];
-}
+import type { Doc } from './[section]/[page]/DocPage';
 
+/** The documentation's index, README.md. */
 export default function Docs() {
-  const idx = useJSON<DocIndex>('/web/api/docs');
-  return (
-    <section>
-      <h1>Documentation</h1>
-      {idx.state === 'loading' && <p>Loading…</p>}
-      {idx.state === 'error' && <p className="error">{idx.error.message}</p>}
-      {idx.state === 'ok' &&
-        idx.data.sections.map((s) => (
-          <div key={s.name}>
-            <h2>{s.title}</h2>
-            <ul>
-              {s.pages.map((p) => (
-                <li key={p.slug}>
-                  <Link href={`/docs/${s.name}/${p.slug}`}>{p.title}</Link>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))}
-    </section>
-  );
+  const idx = useJSON<Doc>('/web/api/docs');
+  if (idx.state === 'loading') return <p>Loading…</p>;
+  if (idx.state === 'error') return <p className="error">{idx.error.message}</p>;
+  return <Markdown markdown={idx.data.markdown} dir="" />;
 }

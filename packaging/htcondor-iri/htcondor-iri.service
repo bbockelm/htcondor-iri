@@ -1,0 +1,20 @@
+# htcondor-iri on a host of its own (the off-host topology). A server
+# co-located with the schedd is started by that host's condor_master instead.
+[Unit]
+Description=htcondor-iri, a DOE IRI Facility API server for an HTCondor schedd
+Documentation=https://github.com/bbockelm/htcondor-iri
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=htcondor-iri
+Group=htcondor-iri
+Environment=CONDOR_CONFIG=/etc/htcondor-iri/condor_config
+ExecStart=/usr/sbin/htcondor-iri serve
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
