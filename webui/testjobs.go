@@ -20,7 +20,7 @@ import (
 // the facility runs their work. Every call goes to the API handler
 // in-process as the session's principal (iri.NewInProcessRequest), so it
 // meets the checks a client's request meets, and the API's answer is
-// passed back as it is. docs/design_notes/test-jobs.md has the design.
+// passed back as it is.
 
 // testPreset is a job the test page offers.
 type testPreset struct {
