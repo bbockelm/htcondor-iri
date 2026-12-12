@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/PelicanPlatform/classad/classad"
@@ -50,10 +51,18 @@ const (
 	eventRing       = 1000
 	eventsPerUser   = 4
 	streamLifetime  = 30 * time.Minute
-	heartbeatEvery  = 20 * time.Second
 	subscriberQueue = 256
 	watchRetryMin   = time.Second
 	watchRetryMax   = time.Minute
+)
+
+// Stream timing; variables so tests can shorten them.
+var (
+	// streamWriteTimeout bounds each write to a stream.
+	streamWriteTimeout = 30 * time.Second
+	// heartbeatEvery is how often an idle stream is written to, and its
+	// session checked.
+	heartbeatEvery = 20 * time.Second
 )
 
 // event is one change, as streams send it.
@@ -86,6 +95,8 @@ type hub struct {
 	log   *slog.Logger
 	now   func() time.Time
 	epoch string
+
+	active atomic.Int64 // streams being served
 
 	mu    sync.Mutex
 	seq   uint64
@@ -320,8 +331,18 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, sess *sess
 		return
 	}
 	rc := http.NewResponseController(w)
-	// The server's write timeout is for answers, not streams.
-	_ = rc.SetWriteDeadline(time.Time{})
+	// Each write must finish within streamWriteTimeout: a browser that
+	// stops reading ends its stream instead of holding it open.
+	send := func(text string) error {
+		// The real clock: a deadline is the network's, not the session's.
+		_ = rc.SetWriteDeadline(time.Now().Add(streamWriteTimeout))
+		if _, err := fmt.Fprint(w, text); err != nil {
+			return err
+		}
+		return rc.Flush()
+	}
+	s.events.active.Add(1)
+	defer s.events.active.Add(-1)
 	// The stream stays open: it does not hold a slot of the requests in
 	// progress; eventsPerUser bounds it.
 	ratelimit.LongLived(r.Context())
@@ -333,21 +354,16 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, sess *sess
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
-	write := func(e event) error {
+	format := func(e event) string {
 		data, _ := json.Marshal(e)
-		_, err := fmt.Fprintf(w, "id: %s-%d\nevent: %s\ndata: %s\n\n", s.events.epoch, e.seq, e.Type, data)
-		return err
+		return fmt.Sprintf("id: %s-%d\nevent: %s\ndata: %s\n\n", s.events.epoch, e.seq, e.Type, data)
 	}
 	// The browser waits 2 s before it reconnects.
-	if _, err := fmt.Fprint(w, "retry: 2000\n: connected\n\n"); err != nil {
-		return
-	}
+	first := "retry: 2000\n: connected\n\n"
 	for _, e := range missed {
-		if write(e) != nil {
-			return
-		}
+		first += format(e)
 	}
-	if rc.Flush() != nil {
+	if send(first) != nil {
 		return
 	}
 	beat := time.NewTicker(heartbeatEvery)
@@ -361,7 +377,15 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, sess *sess
 		case <-end.C:
 			return
 		case <-beat.C:
-			if _, err := fmt.Fprint(w, ": heartbeat\n\n"); err != nil || rc.Flush() != nil {
+			// A session that ended, or whose login no longer maps to its
+			// account, ends its stream.
+			if _, live := s.sessions.bySid(sess.sid); !live {
+				return
+			}
+			if s.remapCheck(r.Context(), sess, false) == mappingEnded {
+				return
+			}
+			if send(": heartbeat\n\n") != nil {
 				return
 			}
 		case e, ok := <-sub.ch:
@@ -372,7 +396,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, sess *sess
 			if _, live := s.sessions.bySid(sess.sid); !live {
 				return
 			}
-			if write(e) != nil || rc.Flush() != nil {
+			if send(format(e)) != nil {
 				return
 			}
 		}

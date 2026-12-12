@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -358,5 +360,61 @@ func TestEventsWithoutWatcher(t *testing.T) {
 	alice.login("alice-sub", "")
 	if s := alice.stream("", ""); s.resp.StatusCode != http.StatusServiceUnavailable {
 		t.Errorf("no watcher: %s", s.resp.Status)
+	}
+}
+
+// TestEventsClientThatStopsReading: a stream whose browser reads nothing
+// ends once a write cannot finish, instead of holding a goroutine and a
+// connection.
+func TestEventsClientThatStopsReading(t *testing.T) {
+	old := streamWriteTimeout
+	streamWriteTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { streamWriteTimeout = old })
+	e, fw := newEventsEnv(t)
+	alice := e.browser()
+	alice.login("alice-sub", "")
+	conn, err := net.Dial("tcp", strings.TrimPrefix(e.http.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetReadBuffer(4096)
+	}
+	_, _ = fmt.Fprintf(conn, "GET /web/api/events HTTP/1.1\r\nHost: x\r\nCookie: %s=%s\r\n\r\n", sessionCookie, alice.cookies[sessionCookie].Value)
+	waitActive(t, e, 1)
+	big := strings.Repeat("x", 8000)
+	go func() {
+		for i := range 3000 {
+			fw.send(tableJobs, WatchEvent{Kind: watchUpsert, Key: fmt.Sprint(i), AdText: jobAd("alice", 1000+i, 1, 0, big)})
+		}
+	}()
+	waitActive(t, e, 0)
+}
+
+// TestEventsEndOnRevokeWithoutEvents: an idle stream ends at its next
+// heartbeat once its session is gone.
+func TestEventsEndOnRevokeWithoutEvents(t *testing.T) {
+	old := heartbeatEvery
+	heartbeatEvery = 100 * time.Millisecond
+	t.Cleanup(func() { heartbeatEvery = old })
+	e, _ := newEventsEnv(t)
+	alice := e.browser()
+	alice.login("alice-sub", "")
+	s := alice.stream("", "")
+	waitActive(t, e, 1)
+	e.srv.RevokeUser("alice")
+	s.closed()
+	waitActive(t, e, 0)
+}
+
+func waitActive(t *testing.T, e *env, n int64) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for e.srv.events.active.Load() != n {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d streams served, want %d", e.srv.events.active.Load(), n)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
