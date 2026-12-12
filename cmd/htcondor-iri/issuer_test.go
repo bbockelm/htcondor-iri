@@ -1,0 +1,198 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/go-jose/go-jose/v4"
+
+	"github.com/bbockelm/htcondor-iri/internal/config"
+)
+
+// remoteConfig writes a REMOTE-topology configuration with its own
+// signing key and state directory, and returns its path.
+func remoteConfig(t *testing.T, extra string) string {
+	t.Helper()
+	t.Setenv("CONDOR_CONFIG", "ONLY_ENV")
+	dir := t.TempDir()
+	pw := filepath.Join(dir, "passwords.d")
+	if err := os.MkdirAll(pw, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pw, "POOL"), []byte("a-signing-key-for-tests"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "condor_config")
+	conf := "IRI_FACILITY_NAME = Test\nIRI_FACILITY_SHORT_NAME = test\n" +
+		"IRI_TOPOLOGY = REMOTE\nIRI_SCHEDD_NAME = ap.example.org\n" +
+		"IRI_PUBLIC_URL = https://iri.example.org:8443\n" +
+		"IRI_STATE_DIR = " + filepath.Join(dir, "state") + "\n" +
+		"SEC_PASSWORD_DIRECTORY = " + pw + "\n" + extra
+	if err := writeFile(path, conf); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+const wantMapfileLine = `SCITOKENS /^https:\/\/iri\.example\.org:8443\/issuer,([A-Za-z_][A-Za-z0-9_.-]*)$/ \1`
+
+func TestIssuerCLI(t *testing.T) {
+	conf := remoteConfig(t, "")
+	issuer := func(args ...string) (int, string, string) {
+		return runCmd(append(append([]string{"issuer"}, args...), "-config", conf)...)
+	}
+
+	code, out, errs := issuer("schedd-config", "-mapfile-line")
+	if code != 0 || strings.TrimSpace(out) != wantMapfileLine {
+		t.Fatalf("schedd-config -mapfile-line: %d %q %s", code, out, errs)
+	}
+
+	code, out, errs = issuer("init")
+	if code != 0 || !strings.Contains(out, "generated the first ES256 key") {
+		t.Fatalf("init: %d %s %s", code, out, errs)
+	}
+	for _, want := range []string{wantMapfileLine, "SCITOKENS_SERVER_AUDIENCE = $(SCITOKENS_SERVER_AUDIENCE) ap.example.org",
+		"https://iri.example.org:8443/issuer/jwks"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("init output lacks %q:\n%s", want, out)
+		}
+	}
+	if code, out, _ = issuer("init"); code != 0 || !strings.Contains(out, "already holds keys") {
+		t.Errorf("second init: %d %s", code, out)
+	}
+
+	code, out, _ = issuer("list")
+	if code != 0 || strings.Count(out, "ES256") != 1 || !strings.Contains(out, "active (signing)") ||
+		!strings.Contains(out, "sealed by: POOL") {
+		t.Fatalf("list: %d\n%s", code, out)
+	}
+
+	if code, out, errs = issuer("rotate"); code != 0 || !strings.Contains(out, "added ES256 key") {
+		t.Fatalf("rotate: %d %s %s", code, out, errs)
+	}
+	code, out, _ = issuer("list")
+	if code != 0 || !strings.Contains(out, "pending") || !strings.Contains(out, "retiring (signing)") {
+		t.Fatalf("list after rotate: %d\n%s", code, out)
+	}
+
+	code, out, _ = issuer("jwks")
+	var set jose.JSONWebKeySet
+	if code != 0 || json.Unmarshal([]byte(out), &set) != nil || len(set.Keys) != 2 {
+		t.Fatalf("jwks: %d %s", code, out)
+	}
+	for _, k := range set.Keys {
+		if !k.IsPublic() {
+			t.Errorf("jwks key %s is not public", k.KeyID)
+		}
+	}
+
+	if code, out, errs = issuer("rotate", "-now", "-algorithm", "rs256"); code != 0 || !strings.Contains(out, "added RS256 key") {
+		t.Fatalf("rotate -now: %d %s %s", code, out, errs)
+	}
+	code, out, _ = issuer("list")
+	var signing string
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "(signing)") {
+			signing = l
+		}
+	}
+	if code != 0 || !strings.Contains(signing, "RS256") {
+		t.Errorf("after rotate -now the signing key is %q:\n%s", signing, out)
+	}
+
+	if code, _, _ := issuer("bogus"); code != 2 {
+		t.Errorf("unknown subcommand: %d", code)
+	}
+	if code, _, errs := runCmd("issuer"); code != 2 || !strings.Contains(errs, "rotate") {
+		t.Errorf("no subcommand: %d %q", code, errs)
+	}
+}
+
+func TestIssuerCLIRefusals(t *testing.T) {
+	// Co-located: there is no issuer.
+	t.Setenv("CONDOR_CONFIG", "ONLY_ENV")
+	coloc := filepath.Join(t.TempDir(), "coloc.conf")
+	if err := writeFile(coloc, "IRI_FACILITY_NAME = Test\nIRI_FACILITY_SHORT_NAME = test\n"); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := runCmd("issuer", "list", "-config", coloc); code != 1 || !strings.Contains(errs, "REMOTE") {
+		t.Errorf("co-located: %d %q", code, errs)
+	}
+
+	// No signing key to seal with: refused, and no keystore is created.
+	conf := remoteConfig(t, "")
+	pw := filepath.Join(filepath.Dir(conf), "passwords.d", "POOL")
+	if err := os.Remove(pw); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errs := runCmd("issuer", "init", "-config", conf)
+	if code != 1 || !strings.Contains(errs, "SEC_PASSWORD_DIRECTORY") {
+		t.Errorf("no signing key: %d %q", code, errs)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(conf), "state", "issuer.db")); !os.IsNotExist(err) {
+		t.Errorf("keystore created without a signing key: %v", err)
+	}
+
+	// A different signing key cannot open the keystore, and nothing is
+	// replaced.
+	conf = remoteConfig(t, "")
+	if code, _, errs := runCmd("issuer", "init", "-config", conf); code != 0 {
+		t.Fatalf("init: %s", errs)
+	}
+	pw = filepath.Join(filepath.Dir(conf), "passwords.d", "POOL")
+	if err := os.WriteFile(pw, []byte("another-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := runCmd("issuer", "list", "-config", conf); code != 1 || !strings.Contains(errs, "cannot be opened") {
+		t.Errorf("wrong signing key: %d %q", code, errs)
+	}
+}
+
+// serve's REMOTE setup: the keystore gets its first key, and the mounted
+// routes publish it while everything else reaches the API handler.
+func TestRemoteIssuerSetup(t *testing.T) {
+	conf := remoteConfig(t, "")
+	cfg, err := config.LoadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	iss, closeIssuer, err := remoteIssuer(context.Background(), cfg, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeIssuer()
+	api := 0
+	h := iss.Mount(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { api++ }))
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/issuer/jwks", nil))
+	var set jose.JSONWebKeySet
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &set) != nil || len(set.Keys) != 1 {
+		t.Fatalf("jwks: %d %s", rec.Code, rec.Body)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/issuer/.well-known/openid-configuration", nil))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"jwks_uri": "https://iri.example.org:8443/issuer/jwks"`) {
+		t.Fatalf("metadata: %d %s", rec.Code, rec.Body)
+	}
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v2/facility", nil))
+	if api != 1 {
+		t.Errorf("API handler called %d times", api)
+	}
+	tok, err := iss.UserToken(context.Background(), "alice")
+	if err != nil || strings.Count(tok, ".") != 2 {
+		t.Errorf("UserToken: %v", err)
+	}
+	if tok, err := iss.ServiceToken(context.Background()); err != nil || tok == "" {
+		t.Errorf("ServiceToken: %v", err)
+	}
+}
