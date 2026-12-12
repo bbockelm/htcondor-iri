@@ -39,8 +39,11 @@ export function ActivityTable({
   id,
   filter,
   empty,
+  queue,
 }: {
   rows: Row[];
+  /** Rows in the queue: no Finished column. */
+  queue?: boolean;
   showOwner?: boolean;
   details?: boolean;
   id?: string;
@@ -76,7 +79,12 @@ export function ActivityTable({
           <>
             {r.kind === 'task' ? (
               <>
-                <code>{r.operation}</code> {r.path && <span className="mono">{r.path}</span>}
+                <code>{r.operation}</code>{' '}
+                {r.path && (
+                  <span className="mono path-tail" title={r.path}>
+                    <bdi>{r.path}</bdi>
+                  </span>
+                )}
               </>
             ) : (
               r.name || <span className="muted">(no name)</span>
@@ -97,17 +105,21 @@ export function ActivityTable({
         sort: (r) => r.state,
         render: (r) => <StateBadge state={r.state} />,
       },
-      { key: 'exit', label: 'Exit', width: '4rem', sort: (r) => r.exit_code, render: (r) => <span className="num">{r.exit_code ?? ''}</span> },
-      { key: 'submitted', label: 'Submitted', width: '8.5rem', sort: (r) => r.submitted, text: (r) => fmtShort(r.submitted), render: (r) => <When t={r.submitted} /> },
+      { key: 'exit', label: 'Exit', width: '4rem', wideOnly: true, sort: (r) => r.exit_code, render: (r) => <span className="num">{r.exit_code ?? ''}</span> },
+      { key: 'submitted', label: 'Submitted', width: '8.5rem', wideOnly: !queue, sort: (r) => r.submitted, text: (r) => fmtShort(r.submitted), render: (r) => <When t={r.submitted} /> },
       { key: 'started', label: 'Started', width: '8.5rem', wideOnly: true, sort: (r) => r.started, text: (r) => fmtShort(r.started), render: (r) => <When t={r.started} /> },
-      {
-        key: 'finished',
-        label: 'Finished',
-        width: '8.5rem',
-        sort: (r) => r.finished,
-        text: (r) => fmtShort(r.finished),
-        render: (r) => (r.leaving ? <span className="muted small-text">leaving the queue</span> : <When t={r.finished} />),
-      },
+      ...(queue
+        ? []
+        : [
+            {
+              key: 'finished',
+              label: 'Finished',
+              width: '8.5rem',
+              sort: (r: Row) => r.finished,
+              text: (r: Row) => fmtShort(r.finished),
+              render: (r: Row) => (r.leaving ? <span className="muted small-text">leaving the queue</span> : <When t={r.finished} />),
+            },
+          ]),
       {
         key: 'details',
         label: 'Details',
@@ -119,7 +131,7 @@ export function ActivityTable({
       },
     );
     return cols;
-  }, [showOwner, details]);
+  }, [showOwner, details, queue]);
   return (
     <DataTable
       id={id}
@@ -129,6 +141,7 @@ export function ActivityTable({
       rowAttrs={(r) => ({ 'data-kind': r.kind, 'data-owner': r.owner, 'data-id': r.id })}
       filter={filter}
       empty={empty ?? 'None.'}
+      scroll={rows.length > 12}
     />
   );
 }

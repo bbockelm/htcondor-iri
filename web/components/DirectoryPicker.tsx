@@ -15,6 +15,7 @@ export function DirectoryPicker({
   open,
   fs,
   root,
+  rootLabel,
   user,
   start,
   onPick,
@@ -23,6 +24,7 @@ export function DirectoryPicker({
   open: boolean;
   fs: string;
   root: string;
+  rootLabel?: string;
   user: string;
   start?: string;
   onPick: (dir: string) => void;
@@ -46,7 +48,7 @@ export function DirectoryPicker({
         </button>
       </div>
       <div className="modal-body">
-        <Crumbs b={b} root={root} id="dir-picker-path" />
+        <Crumbs b={b} root={root} rootLabel={rootLabel} id="dir-picker-path" />
         <div className="statusline" id="dir-picker-status">
           {b.status && (
             <>
@@ -84,7 +86,9 @@ export function DirectoryPicker({
         )}
       </div>
       <div className="modal-foot">
-        <span className="chosen">{b.dir}</span>
+        <span className="chosen" title={b.dir}>
+          {b.dir}
+        </span>
         <button type="button" className="secondary" onClick={onClose}>
           Cancel
         </button>

@@ -30,6 +30,11 @@ export function Nav() {
           ☰
         </button>
         <span className="name">{title}</span>
+        {!loading && !session && (
+          <a className="button" id="login-top" href={loginHref('/activity')}>
+            Log in
+          </a>
+        )}
       </div>
       <div className={'backdrop' + (open ? ' open' : '')} aria-hidden="true" onClick={() => setOpen(false)} />
       <header className={'sidebar' + (open ? ' open' : '')}>

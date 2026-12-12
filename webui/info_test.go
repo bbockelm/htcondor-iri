@@ -22,7 +22,7 @@ func TestResourcesOfQueuesAndRoots(t *testing.T) {
 		{"AP list", mapParams{"IRI_COMPUTE_RESOURCES": "pool", "IRI_COMPUTE_pool_QUEUE": "short, long"}, []string{"short", "long"}, false, ""},
 		{"AP any", mapParams{"IRI_COMPUTE_RESOURCES": "pool", "IRI_COMPUTE_pool_QUEUE": "short *"}, []string{"short"}, true, ""},
 		{"CE", mapParams{
-			"IRI_BACKEND": "ce",
+			"IRI_BACKEND":           "ce",
 			"IRI_COMPUTE_RESOURCES": "pool", "IRI_COMPUTE_pool_QUEUE": "debug",
 		}, nil, false, "debug"},
 	}

@@ -167,7 +167,7 @@ export default function Submit() {
       if (m) out[k] = m;
     }
     if (!out.nodes && res && !res.multinode && Number(form.nodes) > 1) out.nodes = 'This resource runs single-node jobs.';
-    if (pairProblems(form.env).size) out.env = 'Fix the environment variables marked below.';
+    if (pairProblems(form.env).size) out.env = 'Fix the variables marked above.';
     const big = inputs.find((f) => limit && f.size > limit);
     if (big) out.inputs = `${big.name} is ${fmtBytes(big.size)}, over the upload limit of ${fmtBytes(limit)}.`;
     else if (inputs.length && (!fsRes || !form.directory)) out.inputs = 'Input files need a working directory on a filesystem resource.';
@@ -373,7 +373,7 @@ export default function Submit() {
                 </Field>
                 <Field label="Job name" htmlFor="js-name" optional help="Shown in your activity, to tell jobs apart.">
                   <div className="control">
-                    <input id="js-name" value={form.name} onChange={set('name')} placeholder="my-analysis" />
+                    <input id="js-name" value={form.name} onChange={set('name')} placeholder="e.g. my-analysis" />
                   </div>
                 </Field>
                 <Field
@@ -390,7 +390,7 @@ export default function Submit() {
                       required
                       value={form.executable}
                       onChange={set('executable')}
-                      placeholder="/bin/echo"
+                      placeholder="e.g. /bin/echo"
                       aria-invalid={!!shown('executable')}
                     />
                   </div>
@@ -470,7 +470,7 @@ export default function Submit() {
             </Panel>
 
             <Panel title="Resources">
-              <div className="fields">
+              <div className="fields cols-3">
                 {queueField()}
                 <Field
                   label="Duration"
@@ -480,7 +480,7 @@ export default function Submit() {
                   help={dur && !problems.duration ? `${fmtDuration(dur)}: the job is stopped after this.` : 'The longest the job may run, in seconds.'}
                 >
                   <div className="control">
-                    <input id="js-duration" type="number" min={1} value={form.duration} onChange={set('duration')} placeholder="3600" aria-invalid={!!shown('duration')} />
+                    <input id="js-duration" type="number" min={1} value={form.duration} onChange={set('duration')} placeholder="e.g. 3600" aria-invalid={!!shown('duration')} />
                     <span className="unit">seconds</span>
                   </div>
                 </Field>
@@ -504,7 +504,7 @@ export default function Submit() {
                   help={int(form.memory) && !problems.memory ? `${fmtBytes(int(form.memory)! * mib)} for each process.` : 'For each process, in MiB.'}
                 >
                   <div className="control">
-                    <input id="js-memory" type="number" min={1} value={form.memory} onChange={set('memory')} placeholder="1024" aria-invalid={!!shown('memory')} />
+                    <input id="js-memory" type="number" min={1} value={form.memory} onChange={set('memory')} placeholder="e.g. 1024" aria-invalid={!!shown('memory')} />
                     <span className="unit">MiB</span>
                   </div>
                 </Field>
@@ -536,12 +536,12 @@ export default function Submit() {
                 </Field>
                 <Field label="Standard output" htmlFor="js-stdout" optional help="A file for the program's output, relative to the working directory.">
                   <div className="control">
-                    <input id="js-stdout" className="mono" value={form.stdout} onChange={set('stdout')} placeholder="job.out" />
+                    <input id="js-stdout" className="mono" value={form.stdout} onChange={set('stdout')} placeholder="e.g. job.out" />
                   </div>
                 </Field>
                 <Field label="Standard error" htmlFor="js-stderr" optional help="A file for the program's errors, relative to the working directory.">
                   <div className="control">
-                    <input id="js-stderr" className="mono" value={form.stderr} onChange={set('stderr')} placeholder="job.err" />
+                    <input id="js-stderr" className="mono" value={form.stderr} onChange={set('stderr')} placeholder="e.g. job.err" />
                   </div>
                 </Field>
                 <Field label="Environment variables" wide optional problem={shown('env')} help="Set in the job's environment. Names are letters, digits and _.">
@@ -592,6 +592,7 @@ export default function Submit() {
               open={picking}
               fs={fsRes.id}
               root={fsRes.root ?? ''}
+              rootLabel={fsRes.name}
               user={session.user}
               start={form.directory || undefined}
               onPick={(d) => setForm((f) => ({ ...f, directory: d }))}

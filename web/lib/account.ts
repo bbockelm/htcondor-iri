@@ -110,6 +110,6 @@ export function useAccounts(enabled: boolean): Accounts | null {
 /** A number of allocation units, to at most 3 significant decimals. */
 export function fmtUnits(n?: number): string {
   if (n === undefined) return '—';
-  if (Math.abs(n) >= 100) return Math.round(n).toLocaleString();
-  return Number(n.toPrecision(3)).toLocaleString();
+  if (Math.abs(n) >= 100) return n.toLocaleString(undefined, { maximumFractionDigits: 1 });
+  return Number(n.toPrecision(3)).toLocaleString(undefined, { maximumFractionDigits: 3 });
 }

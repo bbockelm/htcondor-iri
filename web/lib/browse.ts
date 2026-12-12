@@ -143,17 +143,30 @@ export function useBrowser(fs: string, root: string, user: string, enabled: bool
       // Quietly list the ancestors above the user's directory, nearest
       // first, stopping at the first that cannot be listed.
       if (!h || !root || !live) return;
-      const above = chain(root, h).slice(0, -1).reverse();
-      for (const a of above) {
+      // Kept for the tab's session: each listing is a task of its own.
+      const memo = `iri-browse-above:${fs}:${h}`;
+      const known = sessionStorage.getItem(memo);
+      if (known) {
+        const { ok, no } = JSON.parse(known) as { ok: string[]; no: string[] };
+        ok.forEach((a) => mark(setListable, a));
+        no.forEach((a) => mark(setRefused, a));
+        return;
+      }
+      const seen = { ok: [] as string[], no: [] as string[] };
+      for (const a of chain(root, h).slice(0, -1).reverse()) {
         try {
           await ls(fs, a, undefined, { dereference: true });
           if (!live) return;
           mark(setListable, a);
+          seen.ok.push(a);
         } catch {
-          if (live) mark(setRefused, a);
-          return;
+          if (!live) return;
+          mark(setRefused, a);
+          seen.no.push(a);
+          break;
         }
       }
+      sessionStorage.setItem(memo, JSON.stringify(seen));
     })();
     return () => {
       live = false;

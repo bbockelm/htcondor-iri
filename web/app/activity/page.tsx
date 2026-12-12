@@ -33,13 +33,13 @@ export default function Activity() {
   }
   const { user, window_days, truncated } = list.data;
   const pick = (kind: string, inQueue: boolean) => rows.filter((r: Row) => r.kind === kind && r.in_queue === inQueue);
-  const section = (id: string, title: string, items: Row[], empty: string) => (
+  const section = (id: string, title: string, items: Row[], empty: string, queue = false) => (
     <>
       <div className="section-head">
         <h2>{title}</h2>
         <span className="count">{items.length}</span>
       </div>
-      <ActivityTable id={id} rows={items} details filter={filter} empty={empty} />
+      <ActivityTable id={id} rows={items} details filter={filter} empty={empty} queue={queue} />
     </>
   );
   return (
@@ -69,9 +69,9 @@ export default function Activity() {
           There are more than this page can show; these are the newest.
         </p>
       )}
-      {section('jobs-current', 'Jobs in the queue', pick('job', true), 'No jobs in the queue.')}
+      {section('jobs-current', 'Jobs in the queue', pick('job', true), 'No jobs in the queue.', true)}
       {section('jobs-history', 'Job history', pick('job', false), `No jobs finished in the last ${window_days} days.`)}
-      {section('tasks-current', 'Filesystem tasks in the queue', pick('task', true), 'No tasks in the queue.')}
+      {section('tasks-current', 'Filesystem tasks in the queue', pick('task', true), 'No tasks in the queue.', true)}
       {section('tasks-history', 'Filesystem task history', pick('task', false), `No tasks finished in the last ${window_days} days.`)}
     </section>
   );

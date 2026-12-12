@@ -7,12 +7,13 @@ import type { FileEntry } from '@/lib/fs';
  * The open directory's path. Each ancestor inside the filesystem's root
  * that can be listed is a button; the others are plain text.
  */
-export function Crumbs({ b, root, id }: { b: Browser; root: string; id?: string }) {
+export function Crumbs({ b, root, rootLabel, id }: { b: Browser; root: string; rootLabel?: string; id?: string }) {
   if (!b.dir) return <div className="crumbs-bar" id={id} />;
   const r = root && inside(root, b.dir) ? root : '/';
   const inRoot = chain(r, b.dir);
   // The root's own path, shown whole as the first crumb.
-  const parts = inRoot.map((p, i) => ({ path: p, label: i === 0 ? p : p.slice(p.lastIndexOf('/') + 1) }));
+  // The root by the filesystem's name when the open directory is inside it.
+  const parts = inRoot.map((p, i) => ({ path: p, label: i === 0 ? (r === root && rootLabel ? rootLabel : p) : p.slice(p.lastIndexOf('/') + 1) }));
   return (
     <div className="crumbs-bar" id={id} data-path={b.dir}>
       {parts.map((c, i) => {
@@ -29,7 +30,7 @@ export function Crumbs({ b, root, id }: { b: Browser; root: string; id?: string 
           <span key={c.path}>
             {sep}
             {crumbOpen(b, c.path) ? (
-              <button type="button" data-crumb={c.path} onClick={() => void b.open(c.path)}>
+              <button type="button" data-crumb={c.path} title={c.path} onClick={() => void b.open(c.path)}>
                 {c.label}
               </button>
             ) : (

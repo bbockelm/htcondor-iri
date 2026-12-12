@@ -41,14 +41,18 @@ test('a job with an uploaded input runs to completion, followed live, and its ou
   // The job may run in a sandbox of its own: the input by its full path.
   const dir = await page.locator('#js-directory').inputValue();
   const input = `${dir}/input-${stamp}.txt`;
-  await page.locator('#js-args').fill(`-c\ncat ${input} ${input}`);
+  await page.locator('#js-args-add').click();
+  await page.locator('#js-args-add').click();
+  await page.locator('#js-args input').nth(0).fill('-c');
+  await page.locator('#js-args input').nth(1).fill(`cat ${input} ${input}`);
+  await page.locator('#js-advanced summary').click();
   await page.locator('#js-stdout').fill('out-' + stamp + '.txt');
   await page.locator('#js-inputs').setInputFiles({ name: `input-${stamp}.txt`, mimeType: 'text/plain', buffer: Buffer.from('hello input\n') });
   await expect(page.locator('#js-preview')).toContainText(`"stdout_path": "out-${stamp}.txt"`);
   await shot(page, 'files-01-submit');
   await page.locator('#js-submit').click();
   await expect(page.locator(`#js-input-progress li[data-file="input-${stamp}.txt"]`)).toContainText(/uploaded|completed|sending|submitted|active|pending/);
-  await expect(page).toHaveURL(new RegExp('/activity/job/[0-9]+\\.0$'), { timeout: 60_000 });
+  await expect(page).toHaveURL(new RegExp('/activity/job/[0-9]+\\.0\\?submitted=[0-9]+$'), { timeout: 60_000 });
   await expect(page.locator('#live')).toHaveAttribute('data-live', 'on');
   // Through the stream: no reload.
   await expect(page.locator('#detail-title .state')).toHaveText('completed', { timeout: 180_000 });
@@ -58,8 +62,9 @@ test('a job with an uploaded input runs to completion, followed live, and its ou
   await listed(page);
   const row = page.locator(`#fb-list tr[data-name="out-${stamp}.txt"]`);
   await expect(row).toBeVisible();
+  await row.click();
   const dl = page.waitForEvent('download');
-  await row.locator('.fb-download').click();
+  await page.locator('#fb-viewer .fb-download').click();
   const file = await dl;
   expect(file.suggestedFilename()).toBe(`out-${stamp}.txt`);
   const got = fs.readFileSync(await file.path());
@@ -89,14 +94,15 @@ test('a directory downloads as an archive that touches nothing beside it; an upl
   await page.locator('#fb-mkdir-name').fill(d);
   await page.locator('#fb-mkdir').click();
   await listed(page);
-  await page.locator(`#fb-list tr[data-name="${d}"] a`).click();
+  await page.locator(`#fb-list tr[data-name="${d}"] .fb-open`).click();
   await listed(page);
   await page.locator('#fb-upload-files').setInputFiles({ name: 'inside.txt', mimeType: 'text/plain', buffer: Buffer.from('inside\n') });
   await expect(page.locator('#fb-uploads li[data-path="inside.txt"] .upload-status')).toHaveText('uploaded', { timeout: 60_000 });
   await page.locator('#fb-up').click();
   await listed(page);
   const dl = page.waitForEvent('download', { timeout: 120_000 });
-  await page.locator(`#fb-list tr[data-name="${d}"] .fb-download`).click();
+  await page.locator(`#fb-list tr[data-name="${d}"]`).click();
+  await page.locator('#fb-viewer .fb-download').click();
   const file = await dl;
   expect(file.suggestedFilename()).toBe(`${d}.tar.gz`);
   expect(fs.statSync(await file.path()).size).toBeGreaterThan(20);
@@ -150,13 +156,14 @@ test('a directory dropped on the file browser is uploaded whole', async ({ page 
   }
   await shot(page, 'files-03-drop');
   await listed(page);
-  await page.locator(`#fb-list tr[data-name="drop-${stamp}"] a`).click();
+  await page.locator(`#fb-list tr[data-name="drop-${stamp}"] .fb-open`).click();
   await listed(page);
   await expect(page.locator('#fb-list tr[data-name="a.txt"]')).toBeVisible();
-  await page.locator('#fb-list tr[data-name="sub"] a').click();
+  await page.locator('#fb-list tr[data-name="sub"] .fb-open').click();
   await listed(page);
   const b = page.locator('#fb-list tr[data-name="b.txt"]');
-  await b.locator('.fb-view').click();
+  await b.click();
+  await page.locator('#fb-viewer .fb-view').click();
   await expect(page.locator('#fb-view pre')).toHaveText('file b\n', { timeout: 60_000 });
   fs.rmSync(local, { recursive: true, force: true });
   expect(problems).toEqual([]);
@@ -173,7 +180,8 @@ test('the file browser makes, renames and deletes a directory', async ({ page })
   await listed(page);
   const made = page.locator(`#fb-list tr[data-name="${name}"]`);
   await expect(made).toHaveAttribute('data-type', 'directory');
-  await made.locator('.fb-rename').click();
+  await made.click();
+  await page.locator('#fb-viewer .fb-rename').click();
   await page.locator('#fb-rename-to').fill(name + '-renamed');
   await page.locator('#fb-rename-yes').click();
   await listed(page);
@@ -181,11 +189,12 @@ test('the file browser makes, renames and deletes a directory', async ({ page })
   const renamed = page.locator(`#fb-list tr[data-name="${name}-renamed"]`);
   await expect(renamed).toBeVisible();
   await shot(page, 'files-04-renamed');
-  await renamed.locator('.fb-delete').click();
+  await renamed.click();
+  await page.locator('#fb-viewer .fb-delete').click();
   await expect(page.locator('#fb-confirm')).toContainText(`${name}-renamed`);
   await page.locator('#fb-confirm-no').click();
   await expect(renamed).toBeVisible();
-  await renamed.locator('.fb-delete').click();
+  await page.locator('#fb-viewer .fb-delete').click();
   await page.locator('#fb-confirm-yes').click();
   await listed(page);
   await expect(renamed).toHaveCount(0);

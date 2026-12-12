@@ -6,7 +6,7 @@ import { Crumbs, entryIcon } from '@/components/Crumbs';
 import { DataTable, type Column } from '@/components/DataTable';
 import { DropZone, type Pending } from '@/components/DropZone';
 import { PageHead, Panel, Spinner } from '@/components/ui';
-import { loginHref, useSession } from '@/lib/api';
+import { fmtShort, loginHref, useSession } from '@/lib/api';
 import { crumbOpen, enterable, inside, useBrowser, type Access } from '@/lib/browse';
 import { entrySize, fmtBytes, fmtLimit, useFacility } from '@/lib/facility';
 import { download, join, ls, parentOf, runOp, upload, type FileEntry } from '@/lib/fs';
@@ -19,8 +19,8 @@ interface Upload {
 
 /** A modification time as the browser's local date and time. */
 function fmtModified(s: string): string {
-  const d = new Date(s);
-  return Number.isNaN(d.getTime()) ? s : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  const t = Date.parse(s);
+  return Number.isNaN(t) ? s : fmtShort(t / 1000);
 }
 
 /** An entry's size for display: directories and links have none worth showing. */
@@ -195,7 +195,7 @@ export default function Files() {
       {
         key: 'modified',
         label: 'Modified',
-        width: '11rem',
+        width: '9rem',
         wideOnly: true,
         sort: (e) => e.last_modified,
         text: (e) => e.last_modified,
@@ -317,7 +317,10 @@ export default function Files() {
                 ↑ Up
               </button>
             )}
-            <Crumbs b={b} root={root} id="fb-path" />
+            <Crumbs b={b} root={root} rootLabel={current?.name} id="fb-path" />
+          </div>
+          <div className="fullpath" id="fb-fullpath" title="The open directory's full path">
+            {dir}
           </div>
           <div className="toolbar">
             <input
@@ -343,6 +346,9 @@ export default function Files() {
               selected={selected ?? undefined}
               onRowClick={(e) => {
                 setSelected(e.name);
+                // Stacked panels: bring the file's panel into view.
+                if (window.matchMedia('(max-width: 1100px)').matches)
+                  requestAnimationFrame(() => document.getElementById('fb-viewer')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
                 if (view && view.path !== join(dir, e.name)) setView(null);
               }}
               empty="This directory is empty."
