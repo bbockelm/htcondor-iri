@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/bbockelm/htcondor-iri/internal/config"
+	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
 	"github.com/bbockelm/htcondor-iri/iri"
 )
 
@@ -48,6 +49,7 @@ const wantMapfileLine = `SCITOKENS ^https://iri\.example\.org:8443/issuer,([A-Za
 
 func TestIssuerCLI(t *testing.T) {
 	conf := remoteConfig(t, "")
+	reported := reports(t)
 	issuer := func(args ...string) (int, string, string) {
 		return runCmd(append(append([]string{"issuer"}, args...), "-config", conf)...)
 	}
@@ -79,6 +81,16 @@ func TestIssuerCLI(t *testing.T) {
 
 	if code, out, errs = issuer("rotate"); code != 0 || !strings.Contains(out, "added RS256 key") || !strings.Contains(out, "added ML-DSA-44 key") {
 		t.Fatalf("rotate: %d %s %s", code, out, errs)
+	}
+	var actions []string
+	for _, e := range *reported {
+		if e.Type != iriaudit.IssuerKey || e.Subject == "" {
+			t.Errorf("reported %+v", e)
+		}
+		actions = append(actions, e.Details["Action"].(string)+" "+e.Details["Algorithm"].(string))
+	}
+	if strings.Join(actions, ", ") != "init RS256, init ML-DSA-44, rotated RS256, rotated ML-DSA-44" {
+		t.Errorf("reported %q", actions)
 	}
 	code, out, _ = issuer("list")
 	if code != 0 || !strings.Contains(out, "pending") || !strings.Contains(out, "retiring (signing)") {
@@ -206,7 +218,7 @@ func TestHostSigningKeyAtFirstNeed(t *testing.T) {
 				t.Fatal(err)
 			}
 			var log strings.Builder
-			_, closeIssuer, err := remoteIssuer(context.Background(), cfg, slog.New(slog.NewTextHandler(&log, nil)))
+			_, closeIssuer, err := remoteIssuer(context.Background(), cfg, slog.New(slog.NewTextHandler(&log, nil)), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -269,7 +281,7 @@ func TestRemoteIssuerSetup(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	iss, closeIssuer, err := remoteIssuer(context.Background(), cfg, log)
+	iss, closeIssuer, err := remoteIssuer(context.Background(), cfg, log, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,14 +357,13 @@ func TestIssuerScheddConfigCE(t *testing.T) {
 		}
 		cfgLines++
 	}
-	if cfgLines != 3 {
-		t.Errorf("%d configuration lines, want 3:\n%s", cfgLines, out)
+	// Three, and the six table owners for the off-host account.
+	if cfgLines != 3+len(ownedTables) {
+		t.Errorf("%d configuration lines, want %d:\n%s", cfgLines, 3+len(ownedTables), out)
 	}
 	// The package's 60-htcondor-iri.conf gives htcondordb's tables to
-	// htcondor-iri; schedd-config names another service account itself.
-	if strings.Contains(out, "_OWNER") {
-		t.Errorf("schedd-config repeats the packaged table owners:\n%s", out)
-	}
+	// condor, the co-located server; schedd-config names the off-host
+	// server's account, htcondor-iri, itself.
 	pkg60, err := os.ReadFile(filepath.Join("..", "..", "packaging", "condor-ce", "60-htcondor-iri.conf"))
 	if err != nil {
 		t.Fatal(err)
@@ -372,9 +383,12 @@ func TestIssuerScheddConfigCE(t *testing.T) {
 	for _, table := range ownedTables {
 		knob := "HTCONDORDB_TABLE_" + strings.ToUpper(table) + "_OWNER = "
 		for name, pkg := range map[string][]byte{"CE": pkg60, "AP": pkgAP} {
-			if !strings.Contains(string(pkg), "\n"+knob+"htcondor-iri@$(UID_DOMAIN)\n") {
+			if !strings.Contains(string(pkg), "\n"+knob+"condor@$(UID_DOMAIN)\n") {
 				t.Errorf("the %s package's 60-htcondor-iri.conf lacks %s", name, knob)
 			}
+		}
+		if !strings.Contains(out, "\n"+knob+"htcondor-iri@$(UID_DOMAIN)\n") {
+			t.Errorf("schedd-config lacks %shtcondor-iri@$(UID_DOMAIN):\n%s", knob, out)
 		}
 		if !strings.Contains(otherOut, "\n"+knob+"iri@$(UID_DOMAIN)\n") {
 			t.Errorf("schedd-config with IRI_SERVICE_USER = iri lacks %siri@$(UID_DOMAIN):\n%s", knob, otherOut)
@@ -408,7 +422,7 @@ func TestIssuerIgnoresRequestOrigin(t *testing.T) {
 		t.Fatalf("public %q proxies %v", cfg.PublicURL, cfg.TrustedProxies)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	iss, closeIssuer, err := remoteIssuer(context.Background(), cfg, log)
+	iss, closeIssuer, err := remoteIssuer(context.Background(), cfg, log, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

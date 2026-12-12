@@ -1,6 +1,6 @@
 # Configuration reference
 
-htcondor-iri reads its settings from HTCondor configuration: the AP's when co-located, the CE's (`/etc/condor-ce/config.d/`) on an HTCondor-CE, and `/etc/htcondor-iri/condor_config` with `/etc/htcondor-iri/config.d/` off-host. `condor_config_val` reads the same values, and `htcondor-iri config check` validates them and names every knob at fault. The server reads its configuration once, at start.
+htcondor-iri reads its settings from HTCondor configuration: the AP's when co-located, the CE's (`/etc/condor-ce/config.d/`) on an HTCondor-CE, and `/etc/htcondor-iri/condor_config` with `/etc/htcondor-iri/config.d/` off-host. `condor_config_val` reads the same values, and `htcondor-iri config check` validates them and names every knob at fault. The server reads its configuration at start and again on `condor_reconfig` (or `SIGHUP`); the knobs marked *restart* below take effect only at the next start.
 
 Names in the list knobs (`IRI_COMPUTE_RESOURCES`, `IRI_FILESYSTEMS`, `IRI_AUTH_PROVIDERS`) become part of other knob names, written `<name>` below; they may hold letters, digits and `_`, and are compared without regard to case. Lists are separated by spaces or commas. Times are in seconds.
 
@@ -8,30 +8,44 @@ Names in the list knobs (`IRI_COMPUTE_RESOURCES`, `IRI_FILESYSTEMS`, `IRI_AUTH_P
 
 | Knob | Default | Meaning |
 |---|---|---|
-| `IRI_BACKEND` | `AP` | `AP` (an Access Point) or `CE` (an HTCondor-CE). |
-| `IRI_TOPOLOGY` | `COLOCATED` | `COLOCATED`: on the schedd's host, under its `condor_master`. `REMOTE`: on a host of its own ([Off-host](offhost.md)). |
-| `IRI_SCHEDD_NAME` | | The schedd's name, located through the collector. Empty: the collector's only, or local, schedd. `REMOTE` needs this or `IRI_SCHEDD_ADDRESS`. |
-| `IRI_SCHEDD_ADDRESS` | | The schedd's address (a sinful string); the collector is not asked. |
-| `IRI_HTCONDORDB_ADDRESS` | | htcondordb's address. Empty: located through the collector. |
-| `IRI_SERVICE_USER` | `htcondor-iri` | The server's own local account: the account it runs as after start, and its identity toward htcondordb, which owns the incident and event tables. |
-| `IRI_DROP_PRIVILEGES` | `true` | Started as root on Linux, the server reads what needs root and then runs as `IRI_SERVICE_USER` for good. `false` keeps root. |
-| `IRI_LOG` | co-located: `$(LOG)/IriLog`; off-host: none | The file the server appends its log to. Set to nothing: standard error, which `condor_master` sends to `/dev/null` and `htcondor-iri.service` to the journal. |
-| `IRI_STATE_DIR` | `/var/lib/htcondor-iri` | Off-host: where the issuer's keystore, `issuer.json`, lives. |
-| `IRI_STATUS_STORE` | `htcondordb` | Where incidents and events are kept: `htcondordb`, or `memory` (lost on restart; for development). |
+| `IRI_BACKEND` | `AP` | `AP` (an Access Point) or `CE` (an HTCondor-CE). *Restart.* |
+| `IRI_TOPOLOGY` | `COLOCATED` | `COLOCATED`: on the schedd's host, under its `condor_master`. `REMOTE`: on a host of its own ([Off-host](offhost.md)). *Restart.* |
+| `IRI_SCHEDD_NAME` | | The schedd's name, located through the collector. Empty: the collector's only, or local, schedd. `REMOTE` needs this or `IRI_SCHEDD_ADDRESS`. *Restart.* |
+| `IRI_SCHEDD_ADDRESS` | | The schedd's address (a sinful string); the collector is not asked. *Restart.* |
+| `IRI_HTCONDORDB_ADDRESS` | | htcondordb's address. Empty: located through the collector. *Restart.* |
+| `IRI_SERVICE_USER` | co-located: `condor`; off-host: `htcondor-iri` | The server's own local account: started as root, it runs with this account's user and group as its effective ids and root as its saved user id, as HTCondor's daemons do; and its identity toward htcondordb, which owns the iri_* tables. *Restart.* |
+| `IRI_DROP_PRIVILEGES` | `true` | Started as root on Linux, the server reads what needs root and then runs as `IRI_SERVICE_USER` with root saved. `false` keeps root. *Restart.* |
+| `IRI_STATE_DIR` | co-located: `$(SPOOL)/iri`; off-host: `/var/lib/htcondor-iri` | The web interface's sessions and, off-host, the issuer's keystore, `issuer.json`. *Restart.* |
+| `IRI_STATUS_STORE` | `htcondordb` | Where incidents and events are kept: `htcondordb`, or `memory` (lost on restart; for development). *Restart.* |
+
+## Daemon
+
+The server is an HTCondor daemon with the subsystem name `IRI`. These knobs follow HTCondor's per-daemon conventions; `MAX_IRI_LOG`, `MAX_NUM_IRI_LOG`, `MAX_IRI_AUDIT_LOG`, `MAX_NUM_IRI_AUDIT_LOG`, `AUDIT_FLUSH_INTERVAL`, `AUDIT_LOG_COMPRESS` and `UPDATE_INTERVAL` apply as they do to other daemons.
+
+| Knob | Default | Meaning |
+|---|---|---|
+| `IRI_LOG` | co-located: `$(LOG)/IriLog`; off-host: none | The file the server appends its log to and rotates at `MAX_IRI_LOG`, in a directory `IRI_SERVICE_USER` can write. Set to nothing: standard error, which `condor_master` sends to `/dev/null` and `htcondor-iri.service` to the journal. *Restart.* |
+| `IRI_DEBUG` | | Log levels, as for other daemons: a level (`D_FULLDEBUG`, `D_ALWAYS`) or per-destination levels. |
+| `IRI_AUDIT_LOG` | `$(LOG)/IriAuditLog` | The audit journal ([Co-located: audit journal](colocated.md#audit-journal)). Defined but empty turns it off. *Restart.* |
+| `IRI_ADDRESS_FILE` | `$(LOG)/.iri_address` | Where the server writes its command address. HTCondor's tools (`condor_restart -daemon IRI`) find the server only when this knob is set; the `incident`, `event` and `issuer` commands read the default too. |
+| `IRI_COMMAND_LISTEN` | `127.0.0.1:0` | Where the command socket listens when `condor_master` does not hand one over and no shared port server takes it. *Restart.* |
+| `IRI_ADVERTISE` | `true` | Send the server's daemon ad (`MyType` `IRI`) to the collectors in `COLLECTOR_HOST`. *Restart.* |
+| `IRI_NAME` | `iri@<host>` | The ad's `Name`. |
+| `IRI_UPDATE_INTERVAL` | `UPDATE_INTERVAL` | Seconds between ads. |
 
 ## HTTP
 
 | Knob | Default | Meaning |
 |---|---|---|
-| `IRI_LISTEN` | `:8443` | The address the server listens on, such as `:443`. A port below 1024 works when the server starts as root (under `condor_master`) and under the package's `htcondor-iri.service`, which grants `CAP_NET_BIND_SERVICE`. |
+| `IRI_LISTEN` | `:8443` | The address the server listens on, such as `:443`. A port below 1024 works when the server starts as root (under `condor_master`) and under the package's `htcondor-iri.service`, which grants `CAP_NET_BIND_SERVICE`. *Restart.* |
 | `IRI_PUBLIC_URL` | | The URL clients reach the server at, without `/api/v2`, such as `https://iri.example.org`. It appears in links and in the OpenAPI document. Empty: derived from each request ([Behind a reverse proxy](#behind-a-reverse-proxy)). |
 | `IRI_TRUSTED_PROXIES` | | IP addresses and CIDR networks, such as `127.0.0.1, 10.0.0.0/8`. A request from one of them is rate-limited as the client its `X-Forwarded-For` names and, with `IRI_PUBLIC_URL` empty, takes its URL from the `X-Forwarded-Host`, `X-Forwarded-Proto` and `X-Forwarded-Prefix` headers. Requests from any other address ignore those headers. |
-| `IRI_TLS_CERTIFICATE_FILE` | `AUTH_SSL_SERVER_CERTFILE` | PEM certificate chains, a comma-separated list; the n-th goes with the n-th `IRI_TLS_KEY_FILE`, and the last pair whose files are readable is served. Set both knobs or neither; both set to nothing serve plain HTTP. When pairs are named and none is readable, the server does not start ([HTTPS](colocated.md#https)). |
-| `IRI_TLS_KEY_FILE` | `AUTH_SSL_SERVER_KEYFILE` | PEM private keys, a list like `IRI_TLS_CERTIFICATE_FILE`. Read before the server gives up root. |
+| `IRI_TLS_CERTIFICATE_FILE` | `AUTH_SSL_SERVER_CERTFILE` | PEM certificate chains, a comma-separated list; the n-th goes with the n-th `IRI_TLS_KEY_FILE`, and the last pair whose files are readable is served. Set both knobs or neither; both set to nothing serve plain HTTP. When pairs are named and none is readable, the server does not start ([HTTPS](colocated.md#https)). *Restart.* |
+| `IRI_TLS_KEY_FILE` | `AUTH_SSL_SERVER_KEYFILE` | PEM private keys, a list like `IRI_TLS_CERTIFICATE_FILE`. Read as root at start. *Restart.* |
 | `IRI_MAX_REQUEST_BYTES` | `1048576` | The largest JSON request body; a larger one answers `422`. An upload is bounded by `IRI_TASK_UPLOAD_SIZE_LIMIT` instead. |
-| `IRI_HTTP_READ_TIMEOUT` | `300` | Time to read a whole request, body included. |
-| `IRI_HTTP_WRITE_TIMEOUT` | `300` | Time from the end of a request's headers to the end of its answer. |
-| `IRI_HTTP_IDLE_TIMEOUT` | `120` | How long a kept-alive connection waits for its next request. |
+| `IRI_HTTP_READ_TIMEOUT` | `300` | Time to read a whole request, body included. *Restart.* |
+| `IRI_HTTP_WRITE_TIMEOUT` | `300` | Time from the end of a request's headers to the end of its answer. *Restart.* |
+| `IRI_HTTP_IDLE_TIMEOUT` | `120` | How long a kept-alive connection waits for its next request. *Restart.* |
 
 ### Behind a reverse proxy
 
@@ -66,18 +80,18 @@ Every request the server answers, the web interface and the issuer's endpoints i
 
 | Knob | Default | Meaning |
 |---|---|---|
-| `IRI_RATE_LIMIT_GLOBAL_RATE`, `IRI_RATE_LIMIT_GLOBAL_BURST` | `1000`, `3000` | Every request the server answers, all clients together, the web interface's files included. |
-| `IRI_RATE_LIMIT_IN_FLIGHT` | `256` | Requests in progress at once; past it, a request answers `503`. `0`: no cap. |
-| `IRI_RATE_LIMIT_CLIENT_RATE`, `IRI_RATE_LIMIT_CLIENT_BURST` | `20`, `200` | Each client's requests. An API request whose token authenticates, and a web interface request of a logged-in session, is counted for its account; any other, for the client's address. The web interface's scripts, styles, page payloads and prefetches and its documentation are not counted: a page view costs its address one or two tokens. |
-| `IRI_RATE_LIMIT_WRITE_RATE`, `IRI_RATE_LIMIT_WRITE_BURST` | `5`, `50` | Each account's job submits, updates and cancels, filesystem operations (uploads among them) and task deletes, counted once the request is valid. |
-| `IRI_RATE_LIMIT_LOGIN_RATE`, `IRI_RATE_LIMIT_LOGIN_BURST` | `2`, `60` | Each address's requests to the web interface's login and the off-host issuer's discovery document and key set. |
-| `IRI_RATE_LIMIT_AUTH_FAILURE_RATE`, `IRI_RATE_LIMIT_AUTH_FAILURE_BURST` | `1`, `30` | Each address's requests answered `401` despite a token. Once spent, the address's requests with a token answer `429` until it refills. |
-| `IRI_RATE_LIMIT_CLIENTS` | `10000` | Clients each limit tracks. Past it, the client seen least recently is forgotten and starts again with a full burst. |
-| `IRI_RATE_LIMIT_SCHEDD_CONCURRENCY` | `8` | Schedd operations (a submit, query, job action or file transfer) in progress at once. `0`: no cap. |
-| `IRI_RATE_LIMIT_SCHEDD_RATE`, `IRI_RATE_LIMIT_SCHEDD_BURST` | `20`, `40` | How often schedd operations start. |
-| `IRI_RATE_LIMIT_HTCONDORDB_CONCURRENCY` | `64` | htcondordb reads and writes in progress at once. `0`: no cap. |
-| `IRI_RATE_LIMIT_HTCONDORDB_RATE`, `IRI_RATE_LIMIT_HTCONDORDB_BURST` | `500`, `1000` | How often htcondordb calls start. |
-| `IRI_RATE_LIMIT_QUEUE_TIMEOUT` | `10` | Seconds an operation waits for room under the schedd or htcondordb limits. Past it, the request answers `503`. |
+| `IRI_RATE_LIMIT_GLOBAL_RATE`, `IRI_RATE_LIMIT_GLOBAL_BURST` | `1000`, `3000` | Every request the server answers, all clients together, the web interface's files included. *Restart.* |
+| `IRI_RATE_LIMIT_IN_FLIGHT` | `256` | Requests in progress at once; past it, a request answers `503`. `0`: no cap. *Restart.* |
+| `IRI_RATE_LIMIT_CLIENT_RATE`, `IRI_RATE_LIMIT_CLIENT_BURST` | `20`, `200` | Each client's requests. An API request whose token authenticates, and a web interface request of a logged-in session, is counted for its account; any other, for the client's address. The web interface's scripts, styles, page payloads and prefetches and its documentation are not counted: a page view costs its address one or two tokens. *Restart.* |
+| `IRI_RATE_LIMIT_WRITE_RATE`, `IRI_RATE_LIMIT_WRITE_BURST` | `5`, `50` | Each account's job submits, updates and cancels, filesystem operations (uploads among them) and task deletes, counted once the request is valid. *Restart.* |
+| `IRI_RATE_LIMIT_LOGIN_RATE`, `IRI_RATE_LIMIT_LOGIN_BURST` | `2`, `60` | Each address's requests to the web interface's login and the off-host issuer's discovery document and key set. *Restart.* |
+| `IRI_RATE_LIMIT_AUTH_FAILURE_RATE`, `IRI_RATE_LIMIT_AUTH_FAILURE_BURST` | `1`, `30` | Each address's requests answered `401` despite a token. Once spent, the address's requests with a token answer `429` until it refills. *Restart.* |
+| `IRI_RATE_LIMIT_CLIENTS` | `10000` | Clients each limit tracks. Past it, the client seen least recently is forgotten and starts again with a full burst. *Restart.* |
+| `IRI_RATE_LIMIT_SCHEDD_CONCURRENCY` | `8` | Schedd operations (a submit, query, job action or file transfer) in progress at once. `0`: no cap. *Restart.* |
+| `IRI_RATE_LIMIT_SCHEDD_RATE`, `IRI_RATE_LIMIT_SCHEDD_BURST` | `20`, `40` | How often schedd operations start. *Restart.* |
+| `IRI_RATE_LIMIT_HTCONDORDB_CONCURRENCY` | `64` | htcondordb reads and writes in progress at once. `0`: no cap. *Restart.* |
+| `IRI_RATE_LIMIT_HTCONDORDB_RATE`, `IRI_RATE_LIMIT_HTCONDORDB_BURST` | `500`, `1000` | How often htcondordb calls start. *Restart.* |
+| `IRI_RATE_LIMIT_QUEUE_TIMEOUT` | `10` | Seconds an operation waits for room under the schedd or htcondordb limits. Past it, the request answers `503`. *Restart.* |
 
 A request a limit refuses answers `429` (`503` for `IRI_RATE_LIMIT_IN_FLIGHT` and the outgoing limits) with `Retry-After` and a problem body. The server log gets one warning per limit every ten seconds, with the number of refusals left out of the log since the last one, and every five minutes in which a limit refused or delayed something, an `INFO` line `rate limits` with the counts since start.
 
@@ -86,7 +100,7 @@ A request a limit refuses answers `429` (`503` for `IRI_RATE_LIMIT_IN_FLIGHT` an
 | Knob | Default | Meaning |
 |---|---|---|
 | `IRI_FACILITY_NAME` | required | The facility's name, such as `Example Facility`. |
-| `IRI_FACILITY_SHORT_NAME` | required | Letters, digits and `_`. Every resource id is derived from it and the resource's name, so changing it changes every id. |
+| `IRI_FACILITY_SHORT_NAME` | required | Letters, digits and `_`. Every resource id is derived from it and the resource's name, so changing it changes every id. *Restart:* a reconfig that changes it applies nothing until the server restarts. |
 | `IRI_FACILITY_URL` | | The facility's support URL. |
 | `IRI_SITE_NAME` | `IRI_FACILITY_NAME` | The site's name. |
 | `IRI_SITE_LOCATION` | | `<locality>[, <state or province>[, <country>]]`, such as `Madison, WI, United States`. |
@@ -170,12 +184,12 @@ A request a limit refuses answers `429` (`503` for `IRI_RATE_LIMIT_IN_FLIGHT` an
 
 | Knob | Default | Meaning |
 |---|---|---|
-| `IRI_ACCOUNT_SOURCE` | `none` | Where projects and allocations come from: `none`, `htcondor` or `slurm` ([Accounts and projects](accounts.md)). |
-| `IRI_ACCOUNT_ATTRIBUTE` | `ProjectName` | The job attribute `attributes.account` is stored in and usage is summed by. |
+| `IRI_ACCOUNT_SOURCE` | `none` | Where projects and allocations come from: `none`, `htcondor` or `slurm` ([Accounts and projects](accounts.md)). *Restart.* |
+| `IRI_ACCOUNT_ATTRIBUTE` | `ProjectName` | The job attribute `attributes.account` is stored in and usage is summed by. *Restart.* |
 | `IRI_ACCOUNT_PROJECT_MAP` | | `htcondor`: the file listing each local account's projects, in `CLASSAD_USER_MAPFILE` format. |
-| `IRI_ACCOUNT_ALLOCATIONS` | | `htcondor`: `project:node-hours` entries, imported once into `iri_allocations` ([Allocations](allocations.md#configuration-import)). |
+| `IRI_ACCOUNT_ALLOCATIONS` | | `htcondor`: `project:node-hours` entries, imported once into `iri_allocations` ([Allocations](allocations.md#configuration-import)). *Restart.* |
 | `IRI_ACCOUNT_DEFAULT_ALLOCATION` | `0` | `htcondor`: node-hours given to a project that never had an allocation; `0` gives none. |
-| `IRI_ACCOUNT_CORES_PER_NODE` | `0` | `htcondor`: cores in a node, to turn core-hours into node-hours; `0` counts each job as one node. |
+| `IRI_ACCOUNT_CORES_PER_NODE` | `0` | `htcondor`: cores in a node, to turn core-hours into node-hours; `0` counts each job as one node. *Restart.* |
 | `IRI_ACCOUNT_HISTORY_LIMIT` | `100000` | `htcondor`: queue and history records one read of a caller's projects takes. |
 
 ## Allocations
@@ -184,14 +198,14 @@ Read with `IRI_ACCOUNT_SOURCE = htcondor` ([Allocations](allocations.md)).
 
 | Knob | Default | Meaning |
 |---|---|---|
-| `IRI_ALLOCATION_ENFORCEMENT` | `warn` | A job submitted or updated through the API that asks for more than its project has left, or whose project has no allocation: `warn` (accepted, with a warning), `deny` (`403`) or `none`. |
-| `IRI_ALLOCATION_OVERDRAFT` | `0` | How far a project may go beyond its allocation: node-hours, or a percentage of the allocation (`10%`). |
-| `IRI_ALLOCATION_HOLD_IDLE_JOBS` | `false` | Hold idle jobs submitted through the API that what their project has left does not cover; release them when it does. Other jobs are never held. |
-| `IRI_ALLOCATION_RECONCILE_INTERVAL` | `300` | Seconds between reconciler passes. |
-| `IRI_ALLOCATION_RECONCILE_PAGE_SIZE` | `500` | History records one read and one ledger write hold. |
-| `IRI_ALLOCATION_RECONCILE_MAX_PAGES` | `200` | Pages one pass reads at most. |
-| `IRI_ALLOCATION_RECONCILE_FALLBACK_WINDOW` | `86400` | Seconds of history read by time when htcondordb's history log no longer holds the reconciler's position. |
-| `IRI_ALLOCATION_DEPARTED_TTL` | `604800` | Seconds a job that left the queue may be missing from the history before it is charged from its last queue snapshot. |
+| `IRI_ALLOCATION_ENFORCEMENT` | `warn` | A job submitted or updated through the API that asks for more than its project has left, or whose project has no allocation: `warn` (accepted, with a warning), `deny` (`403`) or `none`. *Restart.* |
+| `IRI_ALLOCATION_OVERDRAFT` | `0` | How far a project may go beyond its allocation: node-hours, or a percentage of the allocation (`10%`). *Restart.* |
+| `IRI_ALLOCATION_HOLD_IDLE_JOBS` | `false` | Hold idle jobs submitted through the API that what their project has left does not cover; release them when it does. Other jobs are never held. *Restart.* |
+| `IRI_ALLOCATION_RECONCILE_INTERVAL` | `300` | Seconds between reconciler passes. *Restart.* |
+| `IRI_ALLOCATION_RECONCILE_PAGE_SIZE` | `500` | History records one read and one ledger write hold. *Restart.* |
+| `IRI_ALLOCATION_RECONCILE_MAX_PAGES` | `200` | Pages one pass reads at most. *Restart.* |
+| `IRI_ALLOCATION_RECONCILE_FALLBACK_WINDOW` | `86400` | Seconds of history read by time when htcondordb's history log no longer holds the reconciler's position. *Restart.* |
+| `IRI_ALLOCATION_DEPARTED_TTL` | `604800` | Seconds a job that left the queue may be missing from the history before it is charged from its last queue snapshot. *Restart.* |
 
 ## Off-host issuer
 
@@ -219,10 +233,10 @@ Read only with `IRI_WEB_ENABLE = true` ([Web interface](web-interface.md)).
 
 | Knob | Default | Meaning |
 |---|---|---|
-| `IRI_WEB_ENABLE` | `false` | Serve the web interface beside the API. Needs `IRI_PUBLIC_URL`: `https`, or `http` for `localhost`, with no path. |
+| `IRI_WEB_ENABLE` | `false` | Serve the web interface beside the API. Needs `IRI_PUBLIC_URL`: `https`, or `http` for `localhost`, with no path. *Restart.* |
 | `IRI_WEB_PROVIDER` | required | The entry of `IRI_AUTH_PROVIDERS`, of type `oidc`, that browsers log in through. Its mapfile maps the identity to an account. It must read a discovery document: not `JWKS_URL` without `DISCOVERY_URL`. |
 | `IRI_WEB_CLIENT_ID` | required | The OAuth2 client registered with that issuer, with redirect URI `IRI_PUBLIC_URL` + `/login/callback`. |
-| `IRI_WEB_CLIENT_SECRET_FILE` | | Absolute path of a file holding the client's secret. Empty: a public client. |
+| `IRI_WEB_CLIENT_SECRET_FILE` | | Absolute path of a file holding the client's secret. Read as root at start. Empty: a public client. *Restart.* |
 | `IRI_WEB_SCOPES` | `openid` | Scopes requested at login, a list; must include `openid`. |
 | `IRI_WEB_ADMINS` | | Local accounts that see the admin views. |
 | `IRI_WEB_SESSION_LIFETIME` | `28800` | How long a login lasts. |

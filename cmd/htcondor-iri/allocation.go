@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -15,13 +16,15 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/htcondor/golang-htcondor"
+	htcondor "github.com/htcondor/golang-htcondor"
+	"github.com/htcondor/golang-htcondor/audit"
 
 	"github.com/bbockelm/htcondor-iri/account/allocation"
 	htcacct "github.com/bbockelm/htcondor-iri/account/htcondor"
 	"github.com/bbockelm/htcondor-iri/condor"
 	"github.com/bbockelm/htcondor-iri/internal/config"
-	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
+	"github.com/bbockelm/htcondor-iri/internal/daemoncmd"
+	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
 	"github.com/bbockelm/htcondor-iri/store"
 )
 
@@ -32,25 +35,34 @@ var (
 	background   []func(ctx context.Context)
 )
 
-// runInBackground adds work that startBackground runs, each in its own
-// goroutine, until the server's context ends.
+// runInBackground adds work the server runs, each in its own goroutine,
+// until it stops (takeBackground).
 func runInBackground(f func(ctx context.Context)) {
 	backgroundMu.Lock()
 	defer backgroundMu.Unlock()
 	background = append(background, f)
 }
 
-// startBackground starts the work the backends registered. serve calls
-// it once, after the server has given up root.
-func startBackground(ctx context.Context) {
+// takeBackground returns the work the backends registered and forgets
+// it. The server runs it once, on the outgoing limits' background lane
+// (ratelimit.Background), and waits for it to end when it stops.
+func takeBackground() []func(ctx context.Context) {
 	backgroundMu.Lock()
 	defer backgroundMu.Unlock()
-	// Background work takes the outgoing limits' background lane.
-	ctx = ratelimit.Background(ctx)
-	for _, f := range background {
-		go f(ctx)
-	}
+	bg := background
 	background = nil
+	return bg
+}
+
+// discardBackground drops the work registered since takeBackground,
+// and reports how much: a reconfig rebuilds the backends, and the work
+// started with the server keeps running.
+func discardBackground() int {
+	backgroundMu.Lock()
+	defer backgroundMu.Unlock()
+	n := len(background)
+	background = nil
+	return n
 }
 
 // ---- the allocation tables over the server's connection ----
@@ -254,6 +266,9 @@ func runAllocation(args []string, stdout, stderr io.Writer) int {
 	if !ok {
 		return usage()
 	}
+	if changes[args[0]] {
+		run = reported(args[0], run)
+	}
 	if err := run(args[1:], stdout, stderr); err != nil {
 		if errors.Is(err, flag.ErrHelp) || errors.Is(err, errUsage) {
 			return 2
@@ -262,6 +277,57 @@ func runAllocation(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// changes are the subcommands that change the allocation tables.
+var changes = map[string]bool{"create": true, "set": true, "adjust": true, "expire": true, "delete": true, "reconcile-now": true}
+
+// reported runs sub and then reports the change to the running server for
+// its audit journal (app.iri.allocation): the subcommand, the id it
+// printed, and its -project and -reason.
+func reported(sub string, run func([]string, io.Writer, io.Writer) error) func([]string, io.Writer, io.Writer) error {
+	return func(args []string, stdout, stderr io.Writer) error {
+		var out bytes.Buffer
+		err := run(args, io.MultiWriter(stdout, &out), stderr)
+		if errors.Is(err, flag.ErrHelp) || errors.Is(err, errUsage) {
+			return err
+		}
+		cfg, cerr := loadConfig(flagValue(args, "config"))
+		if cerr != nil {
+			return err
+		}
+		subject, _, _ := strings.Cut(strings.TrimSpace(out.String()), "\n")
+		if sub == "reconcile-now" {
+			subject = ""
+		}
+		e := daemoncmd.Event{Type: iriaudit.Allocation, Subject: subject, Details: map[string]any{"Action": sub}}
+		if p := flagValue(args, "project"); p != "" {
+			e.Details["Project"] = p
+		}
+		if r := flagValue(args, "reason"); r != "" {
+			e.Details["ChangeReason"] = r
+		}
+		if err != nil {
+			e.Outcome, e.Reason, e.Details["Failure"] = audit.OutcomeFailure, "failed", err.Error()
+		}
+		report(stderr, cfg, e)
+		return err
+	}
+}
+
+// flagValue is the value of -name (or --name, -name=V) in args, "" when
+// absent.
+func flagValue(args []string, name string) string {
+	for i, a := range args {
+		a = strings.TrimPrefix(strings.TrimPrefix(a, "-"), "-")
+		if a == name && i+1 < len(args) {
+			return args[i+1]
+		}
+		if v, ok := strings.CutPrefix(a, name+"="); ok {
+			return v
+		}
+	}
+	return ""
 }
 
 func allocFlags(name string, stderr io.Writer) (*flag.FlagSet, *string) {

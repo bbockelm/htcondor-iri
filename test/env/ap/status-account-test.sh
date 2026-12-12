@@ -2,11 +2,11 @@
 # Status, account and storage against the running `ap` environment with its
 # real htcondordb:
 #
-#   - `htcondor-iri incident` (as root, so as htcondor-iri@iri-ap.test, the
+#   - `htcondor-iri incident` (as root, so as condor@iri-ap.test, the
 #     tables' owner) writes an incident; GET /status/incidents and
 #     /status/resources show it, and after `incident resolve` the resources
 #     are up again.
-#   - The same CLI run as another identity (IRI_SERVICE_USER=alice, condor)
+#   - The same CLI run as another identity (IRI_SERVICE_USER=alice, htcondor-iri)
 #     is refused by htcondordb and writes nothing.
 #   - The project map (IRI_ACCOUNT_PROJECT_MAP) gives alice and bob their
 #     projects; their jobs' ProjectName gives node-hour usage under
@@ -198,7 +198,7 @@ if poll resolved; then ok "incident completed with 5 events"; else bad "incident
 
 # --- ownership: other identities cannot write the tables ------------------
 forged="Forged $run"
-for who in alice condor; do
+for who in alice htcondor-iri; do
     out=$(cli _CONDOR_IRI_SERVICE_USER=$who $DIR/htcondor-iri incident open -name "$forged" -resource pool 2>&1) && rc=0 || rc=$?
     if [[ $rc == 1 && $out == *"read-only table"*"not permitted"* ]]; then ok "incident open as $who refused"; else bad "incident open as $who refused" "rc=$rc $out"; fi
     out=$(cli _CONDOR_IRI_SERVICE_USER=$who $DIR/htcondor-iri event add -resource pool -status down -name "$forged" 2>&1) && rc=0 || rc=$?

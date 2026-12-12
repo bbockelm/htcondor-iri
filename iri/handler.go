@@ -60,6 +60,13 @@ type Deps struct {
 	// Logger receives the access log (one line per request) and errors.
 	// nil means slog.Default().
 	Logger *slog.Logger
+
+	// AuthRefused, when set, is called for every request a secured
+	// operation answers 401: err wraps ErrNoBearerToken when the request
+	// carried no usable Authorization header, otherwise the
+	// authenticators' errors. The request context carries RequestID and
+	// ClientAddr.
+	AuthRefused func(ctx context.Context, err error)
 }
 
 type handler struct {
@@ -207,8 +214,11 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	slot := &principalSlot{}
 	rw := &statusWriter{ResponseWriter: w}
+	id := newRequestID()
+	w.Header().Set(RequestIDHeader, id)
 	ctx := context.WithValue(r.Context(), principalSlotKey{}, slot)
 	ctx = context.WithValue(ctx, originKey{}, h.origin(r))
+	ctx = context.WithValue(ctx, requestKey{}, requestInfo{id: id, client: r.RemoteAddr})
 	r = r.WithContext(ctx)
 	if h.deps.PublicURL == "" && h.fromTrustedProxy(r) {
 		// The URLs in the answer depend on these headers.
@@ -227,6 +237,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"status", rw.code(),
 			"principal", who,
 			"duration_ms", float64(time.Since(start).Microseconds()) / 1000,
+			"request_id", id,
 		}
 		if slot.p != nil {
 			attrs = append(attrs, "provider", slot.p.Provider)
@@ -310,6 +321,7 @@ func (h *handler) authenticate(r *http.Request) (principal.Principal, *Error) {
 	scheme, token, ok := strings.Cut(authz, " ")
 	token = strings.TrimSpace(token)
 	if authz == "" || !ok || !strings.EqualFold(scheme, "Bearer") || token == "" {
+		h.authRefused(r.Context(), ErrNoBearerToken)
 		e := NewError(http.StatusUnauthorized, "Bearer token is missing or invalid.")
 		e.Header = http.Header{"WWW-Authenticate": []string{`Bearer`}}
 		return principal.Principal{}, e
@@ -326,9 +338,14 @@ func (h *handler) authenticate(r *http.Request) (principal.Principal, *Error) {
 		}
 		errs = append(errs, err)
 	}
-	if len(errs) > 0 {
-		h.log.DebugContext(r.Context(), "bearer token refused", "path", r.URL.Path, "error", errors.Join(errs...))
+	refusal := errors.Join(errs...)
+	if refusal == nil {
+		refusal = errNoAuthenticator
 	}
+	if len(errs) > 0 {
+		h.log.DebugContext(r.Context(), "bearer token refused", "path", r.URL.Path, "error", refusal)
+	}
+	h.authRefused(r.Context(), refusal)
 	e := NewError(http.StatusUnauthorized, "Bearer token is missing or invalid.")
 	e.Header = http.Header{"WWW-Authenticate": []string{`Bearer error="invalid_token"`}}
 	return principal.Principal{}, e

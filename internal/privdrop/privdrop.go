@@ -1,11 +1,16 @@
-// Package privdrop gives up root for good: a co-located server started by
-// condor_master as root reads what only root may read, then becomes its
-// service account (IRI_SERVICE_USER) for the rest of its life.
+// Package privdrop is the glue between the server and golang-htcondor's
+// privilege handling. A server started as root runs as HTCondor's daemons
+// do: the daemon package (droppriv) makes its effective ids those of
+// IRI_SERVICE_USER (condor) and keeps root as the saved id, and droppriv
+// raises one locked thread back to root only to open a root-only file
+// (OpenAsRoot), never the whole process. This package resolves the
+// account (Lookup), says whether the switch applies (Applies), checks it
+// happened (Check), and, for a server started without root
+// (htcondor-iri.service off-host), sheds the one capability its unit
+// grants once its sockets are bound (ReleaseBindCapability).
 //
-// This is not golang-htcondor's droppriv.Manager, which changes only the
-// effective ids and keeps root as the saved id so a thread can raise
-// itself again to read a credential. Here real, effective and saved ids
-// all change, so nothing in the process can become root again.
+// The server's request handlers do no file work on paths a request names:
+// filesystem tasks run as jobs owned by the user.
 package privdrop
 
 import (
@@ -18,20 +23,25 @@ import (
 	"github.com/htcondor/golang-htcondor/droppriv"
 )
 
-// Identity is the account the process becomes.
+// Identity is a local account.
 type Identity struct {
 	Name string
 	UID  int
 	GID  int
 }
 
-// Applies reports whether the process can and should give up root:
-// enabled, on Linux, and running as root.
+// Applies reports whether the process switches to its service account:
+// enabled, on Linux, and root in any of its real, effective or saved
+// user ids.
 func Applies(enabled bool) bool {
-	return enabled && runtime.GOOS == "linux" && os.Geteuid() == 0
+	if !enabled || runtime.GOOS != "linux" {
+		return false
+	}
+	r, e, s, err := resUID()
+	return err != nil || r == 0 || e == 0 || s == 0
 }
 
-// Lookup resolves the local account name.
+// Lookup resolves the local account name; root is refused.
 func Lookup(ctx context.Context, name string) (Identity, error) {
 	if name == "" {
 		return Identity{}, errors.New("no account to run as")
@@ -47,21 +57,17 @@ func Lookup(ctx context.Context, name string) (Identity, error) {
 	return id, nil
 }
 
-// To makes every thread of the process id, with id's primary group as its
-// only supplementary group, and checks that root cannot be regained.
-func To(id Identity) error {
-	if id.UID == 0 || id.GID == 0 {
-		return fmt.Errorf("refusing to drop to uid %d gid %d", id.UID, id.GID)
+// Check verifies the process runs as id with root kept only as its saved
+// user id: effective uid and gid id's, saved uid root.
+func Check(id Identity) error {
+	_, euid, suid, err := resUID()
+	if err != nil {
+		return err
 	}
-	if err := setIDs(id); err != nil {
-		return fmt.Errorf("becoming %s (%d:%d): %w", id.Name, id.UID, id.GID, err)
-	}
-	if os.Getuid() != id.UID || os.Geteuid() != id.UID || os.Getgid() != id.GID || os.Getegid() != id.GID {
-		return fmt.Errorf("after the drop the process is uid %d/%d gid %d/%d, not %d:%d",
-			os.Getuid(), os.Geteuid(), os.Getgid(), os.Getegid(), id.UID, id.GID)
-	}
-	if regained() {
-		return errors.New("the process could become root again after the drop")
+	egid := os.Getegid()
+	if euid != id.UID || egid != id.GID || suid != 0 {
+		return fmt.Errorf("the process runs as euid %d egid %d with saved uid %d, not as %s (%d:%d) with root saved",
+			euid, egid, suid, id.Name, id.UID, id.GID)
 	}
 	return nil
 }
