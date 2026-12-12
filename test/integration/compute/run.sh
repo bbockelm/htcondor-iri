@@ -77,7 +77,7 @@ grep -q "^USERS = {(\"$ISS\"," "$COMPUTE_DIR/mapping-service.py" &&
     grep -q "^USERS\[(\"$KISS\"," "$COMPUTE_DIR/mapping-service.py" ||
     { echo "mapping service example not found in the docs" >&2; exit 1; }
 
-if ! docker image inspect iri-ap:dev >/dev/null 2>&1; then
+if ! docker image inspect "${IRI_AP_IMAGE:-iri-ap:dev}" >/dev/null 2>&1; then
     "$envdir/env.sh" build
 fi
 

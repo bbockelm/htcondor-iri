@@ -70,7 +70,7 @@ up() {
 	} >"$IRI_SLOT_DIR/config.d/clients.conf"
 	cp "$here/amsc_projects.json" "$IRI_SLOT_DIR/etc/amsc_projects.json"
 
-	if ! docker image inspect iri-ap:dev >/dev/null 2>&1; then
+	if ! docker image inspect "${IRI_AP_IMAGE:-iri-ap:dev}" >/dev/null 2>&1; then
 		"$envdir/env.sh" build
 	fi
 	echo "== starting $AP (IRI_ENABLE: condor_master starts htcondor-iri)"

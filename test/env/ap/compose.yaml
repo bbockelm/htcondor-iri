@@ -2,7 +2,7 @@
 name: iri-ap
 
 x-image: &image
-  image: iri-ap:dev
+  image: ${IRI_AP_IMAGE:-iri-ap:dev}
 
 services:
   ap:

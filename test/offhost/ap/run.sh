@@ -84,13 +84,13 @@ export PATH="$HOME/sdk/go1.26.8/bin:$PATH"
 cp "$here/ap.conf" "$IRI_SLOT_DIR/config.d/offhost.conf"
 cp "$here/remote.conf" "$OFFHOST_DIR/remote.conf"
 
-if ! docker image inspect iri-ap:dev >/dev/null 2>&1; then
+if ! docker image inspect "${IRI_AP_IMAGE:-iri-ap:dev}" >/dev/null 2>&1; then
     "$envdir/env.sh" build
 fi
 
 echo "== test CA and host certificates"
 # Throwaway test material, made with the image's OpenSSL 3.
-docker run --rm -v "$OFFHOST_DIR/certs:/certs" --entrypoint bash iri-ap:dev -ec '
+docker run --rm -v "$OFFHOST_DIR/certs:/certs" --entrypoint bash "${IRI_AP_IMAGE:-iri-ap:dev}" -ec '
 cd /certs
 rm -f ./*.crt ./*.key ./*.csr ./*.srl
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 \
