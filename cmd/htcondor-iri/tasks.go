@@ -34,6 +34,7 @@ func buildTasks(cfg *config.Config, conn *condor.Conn, log *slog.Logger) (iri.Ta
 			Download: tc.DownloadLimit, Upload: tc.UploadLimit, LsEntries: tc.LsEntries,
 		},
 		Retention: tc.Retention,
+		Linger:    tc.Linger,
 		Logger:    log,
 	})
 	if err != nil {

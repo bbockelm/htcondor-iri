@@ -20,6 +20,10 @@ type Tasks struct {
 	// finished task whose result has not been moved into its job ad stays
 	// in the queue, and how far back the task listing reaches.
 	Retention time.Duration
+	// Linger (IRI_TASK_LINGER, seconds, default 300) is how long a
+	// finished task stays in the queue once its result has been read
+	// into the job ad, so that it can still be deleted.
+	Linger time.Duration
 	// Size limits in bytes. IRI_TASK_SIZE_LIMIT (default 5242880) sets
 	// all five; IRI_TASK_<OP>_SIZE_LIMIT overrides one (OP is VIEW, HEAD,
 	// TAIL, DOWNLOAD or UPLOAD).
@@ -35,6 +39,7 @@ func (r *reader) tasks() Tasks {
 		r.errf("IRI_TASK_EXECUTABLE", "%q is not an absolute path", t.Executable)
 	}
 	t.Retention = time.Duration(r.positive("IRI_TASK_RETENTION", 86400)) * time.Second
+	t.Linger = time.Duration(r.positive("IRI_TASK_LINGER", 300)) * time.Second
 	all := r.positive("IRI_TASK_SIZE_LIMIT", DefaultTaskSizeLimit)
 	t.ViewLimit = r.positive("IRI_TASK_VIEW_SIZE_LIMIT", all)
 	t.HeadLimit = r.positive("IRI_TASK_HEAD_SIZE_LIMIT", all)

@@ -32,6 +32,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bbockelm/htcondor-iri/api"
@@ -67,6 +68,11 @@ type Options struct {
 	// spool is kept in the queue, and how far back List reaches into
 	// history. Default 24 hours.
 	Retention time.Duration
+	// Linger is how long a finished task stays in the queue after its
+	// result has been read into the job ad, so that it can still be
+	// deleted. Default 5 minutes. The schedd lets it go on its first
+	// periodic pass after that.
+	Linger time.Duration
 	// Logger receives errors that do not fail a request. nil means
 	// slog.Default().
 	Logger *slog.Logger
@@ -81,9 +87,20 @@ type Tasks struct {
 	exe       string
 	limits    fsop.Limits
 	retention time.Duration
+	linger    time.Duration
 	log       *slog.Logger
 	now       func() time.Time
+
+	// deleted holds the tasks this process deleted in the last
+	// deletedMemory, by id: the mirror shows IriTaskDeleted a moment
+	// after the edit, and a read in between must not find the task.
+	mu      sync.Mutex
+	deleted map[string]time.Time
 }
+
+// deletedMemory is how long a deletion is remembered in the process,
+// far longer than the mirror's lag.
+const deletedMemory = time.Minute
 
 var _ iri.Tasks = (*Tasks)(nil)
 
@@ -91,6 +108,9 @@ var _ iri.Tasks = (*Tasks)(nil)
 // job ad once read. A larger result stays in the spool, and its job in the
 // queue, until Retention passes.
 const InlineResultLimit = 16 << 10
+
+// DefaultLinger is Options.Linger's default.
+const DefaultLinger = 5 * time.Minute
 
 // ListLimit bounds the tasks List returns.
 const ListLimit = 1000
@@ -115,14 +135,19 @@ func New(o Options) (*Tasks, error) {
 		exe:       o.Executable,
 		limits:    o.Limits,
 		retention: o.Retention,
+		linger:    o.Linger,
 		log:       o.Logger,
 		now:       o.Now,
+		deleted:   map[string]time.Time{},
 	}
 	if t.exe == "" {
 		t.exe = "/usr/sbin/htcondor-iri"
 	}
 	if t.retention <= 0 {
 		t.retention = 24 * time.Hour
+	}
+	if t.linger <= 0 {
+		t.linger = DefaultLinger
 	}
 	if t.log == nil {
 		t.log = slog.Default()
@@ -255,7 +280,8 @@ func expectedType(op iri.FilesystemOp, request any) bool {
 //
 // The job stays in the queue after it completes so its result can be
 // fetched from the spool: until the result is read and copied into the ad
-// (Get then sets LeaveJobInQueue = false), or until the retention passes.
+// (Get then lets it go once Linger has passed), or until the retention
+// passes.
 // condor_submit's own remote default keys this on StageOutFinish, which a
 // golang-htcondor sandbox download never sets. A held task is removed
 // after heldTaskLifetime, including one whose input never arrived.
@@ -309,7 +335,8 @@ func (t *Tasks) List(ctx context.Context, p principal.Principal) ([]api.Task, er
 		return nil, &iri.Error{Status: http.StatusServiceUnavailable, Detail: "Tasks cannot be listed right now.", Err: err}
 	}
 	jobs = slices.DeleteFunc(jobs, func(j Job) bool {
-		return !j.Task || j.Deleted || j.Owner != p.LocalUser || j.Nonce == ""
+		return !j.Task || j.Deleted || j.Owner != p.LocalUser || j.Nonce == "" ||
+			t.wasDeleted(FormatID(j.Cluster, j.Proc, j.Nonce))
 	})
 	slices.SortFunc(jobs, func(a, b Job) int {
 		if a.Cluster != b.Cluster {
@@ -353,6 +380,7 @@ func (t *Tasks) Delete(ctx context.Context, p principal.Principal, taskID string
 					return "", &iri.Error{Status: http.StatusServiceUnavailable, Detail: "The task could not be removed.", Err: err}
 				}
 			}
+			t.noteDeleted(taskID)
 			return fmt.Sprintf("Task %s deleted successfully", taskID), nil
 		case !errors.Is(err, ErrGone):
 			return "", &iri.Error{Status: http.StatusServiceUnavailable, Detail: "The task could not be deleted.", Err: err}
@@ -371,10 +399,29 @@ func (t *Tasks) find(ctx context.Context, p principal.Principal, taskID string) 
 	if err != nil {
 		return nil, &iri.Error{Status: http.StatusServiceUnavailable, Detail: "The task cannot be read right now.", Err: err}
 	}
-	if j == nil || !j.Task || j.Deleted || j.Nonce != nonce || j.Owner != p.LocalUser {
+	if j == nil || !j.Task || j.Deleted || j.Nonce != nonce || j.Owner != p.LocalUser || t.wasDeleted(taskID) {
 		return nil, iri.NotFound("Task %s not found", taskID)
 	}
 	return j, nil
+}
+
+func (t *Tasks) noteDeleted(id string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := t.now()
+	for k, at := range t.deleted {
+		if now.Sub(at) > deletedMemory {
+			delete(t.deleted, k)
+		}
+	}
+	t.deleted[id] = now
+}
+
+func (t *Tasks) wasDeleted(id string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	at, ok := t.deleted[id]
+	return ok && t.now().Sub(at) <= deletedMemory
 }
 
 // state maps a task job to the task's status. When the result must come
@@ -444,13 +491,20 @@ func (t *Tasks) result(ctx context.Context, user string, j *Job) (*map[string]an
 	if len(raw) <= InlineResultLimit {
 		err := t.q.Edit(ctx, user, j.Cluster, j.Proc, map[string]string{
 			AttrResult:        `"` + base64.StdEncoding.EncodeToString(raw) + `"`,
-			"LeaveJobInQueue": "false",
+			"LeaveJobInQueue": t.leaveAfterRead(),
 		})
 		if err != nil && !errors.Is(err, ErrGone) {
 			t.log.WarnContext(ctx, "task result not copied into the job ad", "job", fmt.Sprintf("%d.%d", j.Cluster, j.Proc), "error", err)
 		}
 	}
 	return res, nil
+}
+
+// leaveAfterRead is the LeaveJobInQueue expression set once a result is
+// in the job ad: true until Linger has passed. The schedd re-evaluates it
+// on each periodic pass.
+func (t *Tasks) leaveAfterRead() string {
+	return fmt.Sprintf("time() < %d", t.now().Add(t.linger).Unix())
 }
 
 func (t *Tasks) task(id string, j *Job, status api.TaskStatus, res *map[string]any) api.Task {

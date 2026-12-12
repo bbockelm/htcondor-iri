@@ -6,11 +6,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bbockelm/htcondor-iri/api"
 	"github.com/bbockelm/htcondor-iri/fsop"
@@ -185,7 +187,8 @@ func TestSubmitFileAndRequest(t *testing.T) {
 }
 
 func TestLifecycle(t *testing.T) {
-	e := newEnv(t)
+	now := time.Unix(1797000000, 0)
+	e := newEnv(t, func(o *Options) { o.Now = func() time.Time { return now } })
 	e.write("a.txt", "one\ntwo\n")
 	id, c := e.submit(alice, iri.OpStat, api.PostStatRequest{Path: e.path("a.txt")})
 
@@ -216,8 +219,8 @@ func TestLifecycle(t *testing.T) {
 	}
 	// Read once: the result is in the ad and the job may go.
 	j := e.q.get(c)
-	if j.Result == "" || j.leave {
-		t.Errorf("after the read: result in ad %v, LeaveJobInQueue %v", j.Result != "", j.leave)
+	if want := fmt.Sprintf("time() < %d", now.Add(DefaultLinger).Unix()); j.Result == "" || j.leaveExpr != want {
+		t.Errorf("after the read: result in ad %v, LeaveJobInQueue %q, want %q", j.Result != "", j.leaveExpr, want)
 	}
 	// Gone from the queue (and its spool), the task still answers, from
 	// its record alone, as after a server restart.
@@ -467,6 +470,19 @@ func TestDelete(t *testing.T) {
 	tasks, err := e.ts.List(ctx, alice)
 	if err != nil || len(tasks) != 1 || tasks[0].Id != id3 {
 		t.Errorf("list after deletes = %v %v", tasks, err)
+	}
+
+	// The mirror shows the deletion a moment later; until it does, the
+	// task is still not found.
+	id4, c4 := e.submit(alice, iri.OpLs, api.PostLsRequest{Path: e.root})
+	if _, err := e.ts.Delete(ctx, alice, id4); err != nil {
+		t.Fatal(err)
+	}
+	e.q.set(c4, func(j *fakeJob) { j.Deleted = false })
+	_, err = e.ts.Get(ctx, alice, id4)
+	wantStatus(t, err, http.StatusNotFound)
+	if tasks, _ := e.ts.List(ctx, alice); len(tasks) != 1 {
+		t.Errorf("a lagging deletion is listed: %d tasks", len(tasks))
 	}
 }
 

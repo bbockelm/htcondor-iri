@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,12 +33,13 @@ type fakeQueue struct {
 
 type fakeJob struct {
 	Job
-	submit string
-	files  map[string][]byte
-	leave  bool // LeaveJobInQueue
-	result []byte
-	exe    string
-	args   string
+	submit    string
+	files     map[string][]byte
+	leave     bool   // LeaveJobInQueue is true
+	leaveExpr string // LeaveJobInQueue as last edited
+	result    []byte
+	exe       string
+	args      string
 }
 
 func newFakeQueue() *fakeQueue {
@@ -194,7 +194,7 @@ func (q *fakeQueue) Edit(_ context.Context, user string, cluster, _ int, attrs m
 	for k, v := range attrs {
 		switch k {
 		case "LeaveJobInQueue":
-			j.leave, _ = strconv.ParseBool(v)
+			j.leave, j.leaveExpr = v == "true", v
 		case AttrResult:
 			j.Result = strings.Trim(v, `"`)
 		case AttrDeleted:

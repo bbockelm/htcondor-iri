@@ -1,0 +1,15 @@
+# Overrides test/env/ap/compose.yaml so this test's AP can run beside
+# another copy of the environment: its own container name and network, and
+# the server and test issuer published on loopback ports Docker picks.
+services:
+  ap:
+    container_name: ${IRI_TASKS_CONTAINER:-iri-tasks-ap}
+    environment:
+      IRI_ENABLE: "false"
+    ports:
+      - "127.0.0.1::8443"
+      - "127.0.0.1::8900"
+
+networks:
+  iri-ap:
+    name: ${IRI_TASKS_NETWORK:-iri-tasks}

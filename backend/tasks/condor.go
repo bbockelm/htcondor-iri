@@ -94,10 +94,15 @@ func (c *CondorQueue) Submit(ctx context.Context, user, submitFile string, files
 	return cluster, nil
 }
 
-// Find implements Queue.
+// Find implements Queue. A task the mirror shows settled (finished, or
+// held for a reason other than spooling) is answered from the mirror. One
+// it does not have yet, or shows still pending or running, is read from
+// the schedd: the mirror trails the schedd's status changes by seconds,
+// which a task lasting about one second would otherwise spend waiting.
 func (c *CondorQueue) Find(ctx context.Context, user string, cluster, proc int, nonce string) (*Job, error) {
 	cons := fmt.Sprintf(`ClusterId == %d && ProcId == %d && %s == %q`, cluster, proc, AttrNonce, nonce)
 	var mirrorErr error
+	var unsettled *Job
 	if m := c.conn.Mirror(); m != nil {
 		for _, table := range []string{tableJobs, tableHistory} {
 			ads, err := mirrorQuery(ctx, m, table, cons, jobAttrs, 1)
@@ -106,11 +111,15 @@ func (c *CondorQueue) Find(ctx context.Context, user string, cluster, proc int, 
 				break
 			}
 			if len(ads) > 0 {
-				return jobOf(ads[0], table == tableJobs), nil
+				j := jobOf(ads[0], table == tableJobs)
+				if !j.InQueue || settled(j) {
+					return j, nil
+				}
+				unsettled = j
+				break
 			}
 		}
 	}
-	// Not in the mirror yet (a task submitted moments ago), or no mirror.
 	uctx, s, err := c.schedd(ctx, user)
 	if err != nil {
 		return nil, err
@@ -121,6 +130,11 @@ func (c *CondorQueue) Find(ctx context.Context, user string, cluster, proc int, 
 	}
 	if len(ads) > 0 {
 		return jobOf(ads[0], true), nil
+	}
+	if unsettled != nil {
+		// It left the queue after the mirror read; the mirror's history
+		// will have it on a later read.
+		return unsettled, nil
 	}
 	if c.conn.Mirror() == nil {
 		hist, err := s.QueryHistoryWithOptions(uctx, cons, &htcondor.HistoryQueryOptions{Projection: jobAttrs, Limit: 1, Backwards: true})
@@ -264,6 +278,11 @@ func (c *CondorQueue) Remove(ctx context.Context, user string, cluster, proc int
 		return fmt.Errorf("the schedd refused to remove %d.%d: permission denied", cluster, proc)
 	}
 	return fmt.Errorf("the schedd did not remove %d.%d (%+v)", cluster, proc, *res)
+}
+
+// settled reports whether a job's state no longer changes by itself.
+func settled(j *Job) bool {
+	return j.Status == 3 || j.Status == 4 || (j.Status == 5 && j.HoldCode != spoolHoldCode)
 }
 
 // gone reports whether the job is certainly not in the queue.

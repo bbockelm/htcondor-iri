@@ -15,6 +15,7 @@ func TestTaskDefaults(t *testing.T) {
 	want := Tasks{
 		Executable: "/usr/sbin/htcondor-iri",
 		Retention:  24 * time.Hour,
+		Linger:     5 * time.Minute,
 		ViewLimit:  DefaultTaskSizeLimit, HeadLimit: DefaultTaskSizeLimit, TailLimit: DefaultTaskSizeLimit,
 		DownloadLimit: DefaultTaskSizeLimit, UploadLimit: DefaultTaskSizeLimit,
 		LsEntries: 100000,
@@ -28,6 +29,7 @@ func TestTaskKnobs(t *testing.T) {
 	c, err := FromParams(with(minimal(),
 		"IRI_TASK_EXECUTABLE", "/opt/iri/bin/htcondor-iri",
 		"IRI_TASK_RETENTION", "600",
+		"IRI_TASK_LINGER", "7",
 		"IRI_TASK_SIZE_LIMIT", "1000",
 		"IRI_TASK_DOWNLOAD_SIZE_LIMIT", "2000",
 		"IRI_TASK_LS_LIMIT", "50",
@@ -38,6 +40,7 @@ func TestTaskKnobs(t *testing.T) {
 	want := Tasks{
 		Executable: "/opt/iri/bin/htcondor-iri",
 		Retention:  10 * time.Minute,
+		Linger:     7 * time.Second,
 		ViewLimit:  1000, HeadLimit: 1000, TailLimit: 1000, DownloadLimit: 2000, UploadLimit: 1000,
 		LsEntries: 50,
 	}
