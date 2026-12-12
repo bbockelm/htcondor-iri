@@ -37,15 +37,15 @@ IRI_WEB_SCOPES = openid email profile org.cilogon.userinfo
 IRI_WEB_ADMINS = alice
 ```
 
-The ID token's audience is the client ID, so `IRI_AUTH_<name>_AUDIENCE` does not need to list it. `IRI_WEB_CLIENT_SECRET_FILE` is read once at start, before the server gives up root; leave it empty for a public client.
+The provider must read the issuer's discovery document, which names the authorization and token endpoints: `IRI_AUTH_<name>_JWKS_URL` alone is refused. The ID token's audience is the client ID, so `IRI_AUTH_<name>_AUDIENCE` does not need to list it. `IRI_WEB_CLIENT_SECRET_FILE` is read once at start, before the server gives up root; leave it empty for a public client.
 
 `IRI_PUBLIC_URL` is required, at the root of its host (no path), and `https`: session cookies are `Secure`. Plain `http` is accepted only for `localhost`.
 
-A login lasts `IRI_WEB_SESSION_LIFETIME`. Sessions are kept in memory: restarting the server logs every browser out.
+A login lasts `IRI_WEB_SESSION_LIFETIME`. Logins are saved in `web-sessions.json` in `IRI_STATE_DIR` (mode 0600, the service account's), so they outlive a restart; the file holds a hash of each session cookie, never the cookie. An account has at most 20 logins at once: a new one ends its oldest.
 
 ## Activity
 
-The activity pages read the jobs and their history from [htcondordb](htcondordb.md), as the server's own account, and show only those whose `Owner` is the logged-in user. History goes back `IRI_WEB_ACTIVITY_WINDOW`. Without htcondordb the pages say activity is unavailable.
+The activity pages read the jobs and their history from [htcondordb](htcondordb.md), as the server's own account, and show only those whose `Owner` is the logged-in user. History holds the jobs that left the queue within `IRI_WEB_ACTIVITY_WINDOW`. One read takes at most 5000 jobs and tasks from the queue and 5000 from history, the newest; when more match, the page says so. Without htcondordb the pages say activity is unavailable.
 
 The admin views show a failed task's result and leave out the results of other tasks, which hold users' file contents and listings.
 

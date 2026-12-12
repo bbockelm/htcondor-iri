@@ -26,6 +26,7 @@ button, .button { font: inherit; padding: 0.3rem 0.8rem; border: 1px solid var(-
 button:hover, .button:hover { filter: brightness(1.1); }
 .muted { color: var(--muted); }
 .error { color: var(--bad); }
+.notice { border-left: 3px solid var(--warn, #b7791f); padding: 0.4rem 0.75rem; background: #fdf8ec; }
 .empty { color: var(--muted); font-style: italic; }
 table { border-collapse: collapse; width: 100%; margin: 0.5rem 0 1.5rem; font-size: 0.9rem; }
 th, td { text-align: left; padding: 0.35rem 0.5rem; border-bottom: 1px solid var(--line); vertical-align: top; }

@@ -85,7 +85,7 @@ func taskAd(owner string, cluster, status, exit int, op, path, output string) st
 		`IriTaskOp = "` + op + `"`, `IriTaskNonce = "0123456789abcdef0123456789abcdef"`,
 		`IriTaskArgs = "` + b64(map[string]any{"path": path}) + `"`,
 		"JobStatus = " + itoa(status), "ExitCode = " + itoa(exit), "QDate = " + itoa(1700000000+cluster),
-		`IriResource = "res-home"`,
+		`IriResource = "res-home"`, "EnteredCurrentStatus = 1700000100",
 	}
 	if output != "" {
 		lines = append(lines, `IriTaskResult = "`+b64(map[string]any{"output": output})+`"`)
@@ -162,13 +162,14 @@ func newEnv(t *testing.T, mod ...func(*Options)) *env {
 			Provider: prov, ProviderName: "stub", ClientID: testClientID, ClientSecret: testSecret,
 			Scopes: []string{"openid"}, RedirectURL: e.http.URL + "/login/callback",
 		},
-		Admins:    []string{"ops"},
-		Mirror:    e.mirror,
-		Resources: []Resource{{ID: "res-compute", Name: "pool", Kind: "compute"}, {ID: "res-home", Name: "home", Kind: "filesystem"}},
-		Pages:     testPages,
-		Docs:      &Docs{FS: testDocs, Values: testValues},
-		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Now:       func() time.Time { return time.Unix(1700001000, 0) },
+		Admins:      []string{"ops"},
+		SessionFile: filepath.Join(dir, "state", "web-sessions.json"),
+		Mirror:      e.mirror,
+		Resources:   []Resource{{ID: "res-compute", Name: "pool", Kind: "compute"}, {ID: "res-home", Name: "home", Kind: "filesystem"}},
+		Pages:       testPages,
+		Docs:        &Docs{FS: testDocs, Values: testValues},
+		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Now:         func() time.Time { return time.Unix(1700001000, 0) },
 	}
 	for _, m := range mod {
 		m(&o)
@@ -178,6 +179,7 @@ func newEnv(t *testing.T, mod ...func(*Options)) *env {
 		t.Fatal(err)
 	}
 	e.srv = srv
+	t.Cleanup(srv.Close)
 	e.http.Config.Handler = srv.Mount(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusTeapot)
 	}))

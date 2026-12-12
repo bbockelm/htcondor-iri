@@ -100,6 +100,7 @@ IRI_FACILITY_NAME = Web Test Facility
 IRI_FACILITY_SHORT_NAME = webtest
 IRI_SCHEDD_NAME = ap.webtest.test
 IRI_STATUS_STORE = memory
+IRI_STATE_DIR = $dir/state
 IRI_DROP_PRIVILEGES = false
 IRI_AUTH_PROVIDERS = stub
 IRI_AUTH_stub_TYPE = oidc

@@ -66,11 +66,13 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request, _ *
 		})
 	}
 	run("activity", func() (any, error) {
-		rows, err := s.act.rows(ctx, "", true)
+		rows, truncated, err := s.act.rows(ctx, "", true)
 		if err != nil {
 			return nil, err
 		}
-		return summarize(rows), nil
+		sum := summarize(rows)
+		sum.Truncated = truncated
+		return sum, nil
 	})
 	run("health", func() (any, error) {
 		if s.o.Health == nil {
@@ -145,6 +147,9 @@ type summary struct {
 	Users          []userCounts `json:"users"`
 	RecentFailures []Row        `json:"recent_failures"`
 	Total          int          `json:"total"`
+	// Truncated: more rows matched than one read takes; the counts are
+	// of the newest.
+	Truncated bool `json:"truncated"`
 }
 
 func summarize(rows []Row) summary {
@@ -206,7 +211,7 @@ func adminView(r Row) Row {
 // user's with ?user=.
 func (s *Server) handleAdminActivity(w http.ResponseWriter, r *http.Request, _ *session) {
 	user := r.URL.Query().Get("user")
-	rows, err := s.act.rows(r.Context(), user, user == "")
+	rows, truncated, err := s.act.rows(r.Context(), user, user == "")
 	if err != nil {
 		s.activityError(w, r, err)
 		return
@@ -218,5 +223,6 @@ func (s *Server) handleAdminActivity(w http.ResponseWriter, r *http.Request, _ *
 		"user":        user,
 		"window_days": int(s.o.ActivityWindow / (24 * time.Hour)),
 		"rows":        rows,
+		"truncated":   truncated,
 	})
 }

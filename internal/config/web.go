@@ -73,6 +73,9 @@ func (r *reader) web(c *Config) Web {
 			r.errf("IRI_WEB_PROVIDER", "%q is not an entry of IRI_AUTH_PROVIDERS", w.Provider)
 		case found.Type != AuthOIDC:
 			r.errf("IRI_WEB_PROVIDER", "%q is of type %s; browser login needs an oidc provider", w.Provider, found.Type)
+		case r.str(found.Knob("JWKS_URL"), "") != "" && r.str(found.Knob("DISCOVERY_URL"), "") == "":
+			r.errf("IRI_WEB_PROVIDER", "%q has %s and no %s: browser login needs the discovery document's authorization and token endpoints",
+				w.Provider, found.Knob("JWKS_URL"), found.Knob("DISCOVERY_URL"))
 		default:
 			w.Provider = found.Name
 		}

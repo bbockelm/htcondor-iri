@@ -98,6 +98,7 @@ func TestWebRefusals(t *testing.T) {
 		{"public url with path", []string{"IRI_PUBLIC_URL", "https://gw.example.org/iri"}, "IRI_PUBLIC_URL"},
 		{"plain http", []string{"IRI_PUBLIC_URL", "http://iri.example.org"}, "IRI_PUBLIC_URL"},
 		{"bad enable", []string{"IRI_WEB_ENABLE", "maybe"}, "IRI_WEB_ENABLE"},
+		{"keys without discovery", []string{"IRI_AUTH_cilogon_JWKS_URL", "https://cilogon.org/oauth2/certs"}, "IRI_WEB_PROVIDER"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -117,6 +118,17 @@ func TestWebRefusals(t *testing.T) {
 // syntax: a deployment can keep them in place while it is off.
 func TestWebDisabledIgnoresProvider(t *testing.T) {
 	if _, err := FromParams(webParams("IRI_WEB_ENABLE", "false", "IRI_WEB_PROVIDER", "nope", "IRI_PUBLIC_URL", "")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestWebProviderWithDiscovery: JWKS_URL is fine beside a DISCOVERY_URL,
+// which names the endpoints browser login needs.
+func TestWebProviderWithDiscovery(t *testing.T) {
+	_, err := FromParams(webParams(
+		"IRI_AUTH_cilogon_JWKS_URL", "https://cilogon.org/oauth2/certs",
+		"IRI_AUTH_cilogon_DISCOVERY_URL", "https://cilogon.org/.well-known/openid-configuration"))
+	if err != nil {
 		t.Fatal(err)
 	}
 }

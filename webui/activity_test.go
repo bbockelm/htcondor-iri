@@ -70,7 +70,7 @@ func TestActivityIsTheUsersOwn(t *testing.T) {
 			t.Errorf("constraint %q", c)
 		}
 	}
-	if !strings.Contains(cons[1], "QDate >= ") {
+	if !strings.Contains(cons[1], "EnteredHistoryTime") || strings.Contains(cons[1], "QDate") {
 		t.Errorf("history constraint has no window: %q", cons[1])
 	}
 

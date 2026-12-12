@@ -19,7 +19,7 @@ interface UserCounts {
 
 interface Overview {
   window_days: number;
-  activity?: { users: UserCounts[]; recent_failures: Row[]; total: number };
+  activity?: { users: UserCounts[]; recent_failures: Row[]; total: number; truncated?: boolean };
   health?: { name: string; status: string; detail?: string }[];
   resources?: { name: string; kind: string; status: string }[];
   incidents?: {
@@ -59,6 +59,11 @@ export default function Admin() {
     <section>
       <h1>Admin overview</h1>
       <p className="muted">IRI jobs and tasks of every user, in the queue or finished in the last {d.window_days} days. Read-only.</p>
+      {d.activity?.truncated && (
+        <p className="notice" id="truncated">
+          More jobs and tasks matched than one read takes: the counts below are of the newest.
+        </p>
+      )}
 
       <h2>Backend health</h2>
       {unavailable('health')}
@@ -194,6 +199,9 @@ function UserActivity({ user, onClose }: { user: string; onClose: () => void }) 
       </h3>
       {act.state === 'loading' && <p>Loading…</p>}
       {act.state === 'error' && <p className="error">{act.error.message}</p>}
+      {act.state === 'ok' && act.data.truncated && (
+        <p className="notice">More matched than one read takes; these are the newest.</p>
+      )}
       {act.state === 'ok' && <ActivityTable rows={act.data.rows} showOwner />}
     </div>
   );

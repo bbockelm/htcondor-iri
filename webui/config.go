@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/bbockelm/htcondor-iri/auth"
@@ -59,11 +60,15 @@ func FromConfig(cfg *config.Config, chain *auth.Chain) (Options, error) {
 		},
 		Admins:          w.Admins,
 		SessionLifetime: w.SessionLifetime,
+		SessionFile:     filepath.Join(cfg.StateDir, SessionFileName),
 		ActivityWindow:  w.ActivityWindow,
 		Resources:       resources,
 		Docs:            &Docs{FS: docs.FS, Values: DocsValues(cfg)},
 	}, nil
 }
+
+// SessionFileName is the session file's name in IRI_STATE_DIR.
+const SessionFileName = "web-sessions.json"
 
 // DocsValues are this deployment's values for the documentation's
 // canonical examples. The issuer URL is given only in the REMOTE topology,

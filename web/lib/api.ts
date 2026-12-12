@@ -43,6 +43,8 @@ export interface ActivityResponse {
   user: string;
   window_days: number;
   rows: Row[];
+  /** More rows matched than one read takes; these are the newest. */
+  truncated?: boolean;
 }
 
 export class HTTPError extends Error {

@@ -2,6 +2,9 @@ package webui
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
@@ -12,7 +15,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/bbockelm/htcondor-iri/auth/oidc"
@@ -43,8 +45,9 @@ const (
 	// pendingLifetime is how long a user has to finish logging in at the
 	// issuer.
 	pendingLifetime = 10 * time.Minute
-	// maxPending bounds the logins in progress; /login is unauthenticated.
-	maxPending = 10000
+	// maxNext bounds the path a login returns to; a longer one is
+	// replaced by the default.
+	maxNext = 2048
 	// maxTokenResponse bounds the token endpoint's answer.
 	maxTokenResponse = 1 << 20
 )
@@ -58,42 +61,60 @@ const (
 	errLoginUnavailable = "unavailable" // the issuer cannot be reached
 )
 
-// pending is a login sent to the issuer and not yet back.
+// pending is a login sent to the issuer and not yet back. It travels in
+// the browser's login cookie, sealed, so the server keeps nothing per
+// login.
 type pending struct {
-	nonce    string
-	verifier string
-	next     string
-	expires  time.Time
+	State    string `json:"s"`
+	Nonce    string `json:"n"`
+	Verifier string `json:"v"`
+	Next     string `json:"x"`
+	Expires  int64  `json:"e"` // Unix seconds
 }
 
-type logins struct {
-	mu sync.Mutex
-	m  map[string]pending // by state
+// sealer seals pending logins with AES-256-GCM under a key made at start:
+// a login begun before a restart cannot be finished after it.
+type sealer struct {
+	aead cipher.AEAD
 }
 
-// put records a login, refusing when too many are in progress.
-func (l *logins) put(state string, p pending, now time.Time) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for k, v := range l.m {
-		if now.After(v.expires) {
-			delete(l.m, k)
-		}
+func newSealer() *sealer {
+	key := make([]byte, 32)
+	_, _ = rand.Read(key) // crypto/rand.Read never fails
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		panic(err) // a 32-byte key is always valid
 	}
-	if len(l.m) >= maxPending {
-		return false
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		panic(err)
 	}
-	l.m[state] = p
-	return true
+	return &sealer{aead: aead}
 }
 
-// take removes and returns the login for state.
-func (l *logins) take(state string, now time.Time) (pending, bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	p, ok := l.m[state]
-	delete(l.m, state)
-	if !ok || now.After(p.expires) {
+// seal returns p as a cookie value: base64url(nonce || ciphertext).
+func (s *sealer) seal(p pending) string {
+	plain, _ := json.Marshal(p)
+	nonce := make([]byte, s.aead.NonceSize())
+	_, _ = rand.Read(nonce)
+	out := s.aead.Seal(nonce, nonce, plain, []byte(loginCookie))
+	return base64.RawURLEncoding.EncodeToString(out)
+}
+
+// open returns the pending login a cookie value holds, if it was sealed
+// by this process and has not expired.
+func (s *sealer) open(v string, now time.Time) (pending, bool) {
+	raw, err := base64.RawURLEncoding.DecodeString(v)
+	ns := s.aead.NonceSize()
+	if err != nil || len(raw) < ns+s.aead.Overhead() {
+		return pending{}, false
+	}
+	plain, err := s.aead.Open(nil, raw[:ns], raw[ns:], []byte(loginCookie))
+	if err != nil {
+		return pending{}, false
+	}
+	var p pending
+	if json.Unmarshal(plain, &p) != nil || p.State == "" || now.Unix() >= p.Expires {
 		return pending{}, false
 	}
 	return p, true
@@ -116,12 +137,12 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state, nonce, verifier := randomToken(), randomToken(), randomToken()
-	now := s.now()
-	if !s.logins.put(state, pending{nonce: nonce, verifier: verifier, next: localPath(r.URL.Query().Get("next")), expires: now.Add(pendingLifetime)}, now) {
-		http.Error(w, "too many logins in progress; try again shortly", http.StatusServiceUnavailable)
-		return
+	p := pending{
+		State: state, Nonce: nonce, Verifier: verifier,
+		Next:    localPath(r.URL.Query().Get("next")),
+		Expires: s.now().Add(pendingLifetime).Unix(),
 	}
-	setCookie(w, loginCookie, state, pendingLifetime)
+	setCookie(w, loginCookie, s.sealer.seal(p), pendingLifetime)
 	sum := sha256.Sum256([]byte(verifier))
 	q := authz.Query()
 	q.Set("response_type", "code")
@@ -147,12 +168,12 @@ func (s *Server) handleCallback(w http.ResponseWriter, r *http.Request) {
 	state := q.Get("state")
 	c, err := r.Cookie(loginCookie)
 	setCookie(w, loginCookie, "", 0)
-	if err != nil || state == "" || subtle.ConstantTimeCompare([]byte(c.Value), []byte(state)) != 1 {
+	if err != nil || state == "" {
 		s.loginError(w, r, errLoginExpired)
 		return
 	}
-	p, ok := s.logins.take(state, s.now())
-	if !ok {
+	p, ok := s.sealer.open(c.Value, s.now())
+	if !ok || subtle.ConstantTimeCompare([]byte(p.State), []byte(state)) != 1 {
 		s.loginError(w, r, errLoginExpired)
 		return
 	}
@@ -166,13 +187,13 @@ func (s *Server) handleCallback(w http.ResponseWriter, r *http.Request) {
 		s.loginError(w, r, errLoginFailed)
 		return
 	}
-	idToken, err := s.exchange(r.Context(), code, p.verifier)
+	idToken, err := s.exchange(r.Context(), code, p.Verifier)
 	if err != nil {
 		s.log.WarnContext(r.Context(), "web login: code exchange failed", "error", err)
 		s.loginError(w, r, errLoginFailed)
 		return
 	}
-	pr, err := s.idTokens.Verify(r.Context(), idToken, p.nonce)
+	pr, err := s.idTokens.Verify(r.Context(), idToken, p.Nonce)
 	if err != nil {
 		if errors.Is(err, oidc.ErrUnmapped) {
 			// The identity is in err; an administrator adds it to the mapfile.
@@ -189,7 +210,7 @@ func (s *Server) handleCallback(w http.ResponseWriter, r *http.Request) {
 	setCookie(w, sessionCookie, id, s.o.SessionLifetime)
 	s.log.InfoContext(r.Context(), "web login", "user", pr.LocalUser, "provider", pr.Provider, "admin", s.isAdmin(pr.LocalUser))
 	w.Header().Set("Cache-Control", "no-store")
-	http.Redirect(w, r, p.next, http.StatusFound)
+	http.Redirect(w, r, p.Next, http.StatusFound)
 }
 
 // exchange redeems code at the token endpoint and returns the ID token.
@@ -273,8 +294,11 @@ const csrfHeader = "X-CSRF-Token"
 // same-origin. A request with neither header (not from a browser) passes;
 // the CSRF token is still required.
 func (s *Server) sameOrigin(r *http.Request) bool {
-	if o := r.Header.Get("Origin"); o != "" && o != s.origin {
-		return false
+	if o := r.Header.Get("Origin"); o != "" {
+		u, err := url.Parse(o)
+		if err != nil || origin(u) != s.origin {
+			return false
+		}
 	}
 	if sf := r.Header.Get("Sec-Fetch-Site"); sf != "" && sf != "same-origin" {
 		return false
@@ -288,11 +312,12 @@ func (s *Server) loginError(w http.ResponseWriter, r *http.Request, code string)
 	http.Redirect(w, r, "/?login_error="+code, http.StatusFound)
 }
 
-// localPath returns p when it is a path on this server, else /activity.
-// "//host" and "/\host" are refused: browsers treat both as another host.
+// localPath returns p when it is a path on this server of at most maxNext
+// bytes, else /activity. "//host" and "/\host" are refused: browsers
+// treat both as another host.
 func localPath(p string) string {
 	const def = "/activity"
-	if p == "" || !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || strings.ContainsAny(p, "\\\r\n") {
+	if p == "" || len(p) > maxNext || !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || strings.ContainsAny(p, "\\\r\n") {
 		return def
 	}
 	u, err := url.Parse(p)

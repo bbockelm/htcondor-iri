@@ -2,12 +2,19 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
+	"time"
 
 	"github.com/bbockelm/htcondor-iri/auth"
+	"github.com/bbockelm/htcondor-iri/auth/jwtauth"
 	"github.com/bbockelm/htcondor-iri/backend/apcompute"
 	"github.com/bbockelm/htcondor-iri/backend/status"
 	"github.com/bbockelm/htcondor-iri/internal/config"
+	"github.com/bbockelm/htcondor-iri/internal/privdrop"
 	"github.com/bbockelm/htcondor-iri/iri"
 	"github.com/bbockelm/htcondor-iri/webui"
 )
@@ -49,11 +56,68 @@ func buildWeb(cfg *config.Config, chain *auth.Chain, conn *conditionalConn, st i
 	if err != nil {
 		return nil, err
 	}
+	// The server saves sessions after it has given up root.
+	if privdrop.Applies(cfg.DropPrivileges) {
+		id, err := privdrop.Lookup(context.Background(), cfg.ServiceUser)
+		if err == nil {
+			err = s.ChownSessions(id.UID, id.GID)
+		}
+		if err != nil {
+			s.Close()
+			return nil, fmt.Errorf("web session file: %w", err)
+		}
+	}
+	if err := checkLoginEndpoints(o.Login, log); err != nil {
+		s.Close()
+		return nil, err
+	}
 	if webui.DistFS() == nil {
 		log.Warn("IRI_WEB_ENABLE: this binary carries no web pages (build it with make build); only login and /web/api are served")
 	}
 	log.Info("web interface", "provider", cfg.Web.Provider, "client_id", cfg.Web.ClientID, "admins", cfg.Web.Admins)
 	return s, nil
+}
+
+// checkLoginEndpoints reads the login provider's discovery document once
+// at start. A document without authorization and token endpoints is a
+// configuration error; an issuer that cannot be reached now is only
+// logged, since it may be back before anyone logs in. The document is
+// fetched apart from the provider's own cache, so a failure here does not
+// hold back the provider's first fetch.
+func checkLoginEndpoints(l webui.Login, log *slog.Logger) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	url := l.Provider.DiscoveryURL()
+	d, err := fetchDiscovery(ctx, l.Provider.HTTPClient(), url)
+	if err != nil {
+		log.Warn("web interface: the login provider's discovery document cannot be read now", "provider", l.ProviderName, "url", url, "error", err)
+		return nil
+	}
+	if d.AuthorizationEndpoint == "" || d.TokenEndpoint == "" {
+		return fmt.Errorf("IRI_WEB_PROVIDER: the discovery document of %s (%s) names no authorization_endpoint or token_endpoint", l.ProviderName, url)
+	}
+	return nil
+}
+
+func fetchDiscovery(ctx context.Context, client *http.Client, url string) (jwtauth.Discovery, error) {
+	var d jwtauth.Discovery
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return d, err
+	}
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return d, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return d, fmt.Errorf("%s answered %s", url, resp.Status)
+	}
+	err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&d)
+	return d, err
 }
 
 // mirrorCheck asks htcondordb for nothing: it answers when it is reachable

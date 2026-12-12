@@ -26,7 +26,7 @@ export default function Activity() {
       </section>
     );
   }
-  const { rows, user, window_days } = act.data;
+  const { rows, user, window_days, truncated } = act.data;
   const pick = (kind: string, inQueue: boolean) => rows.filter((r) => r.kind === kind && r.in_queue === inQueue);
   return (
     <section>
@@ -35,6 +35,11 @@ export default function Activity() {
         Jobs and filesystem tasks you submitted through the IRI API: those in the queue now, and those that finished in the
         last {window_days} days. Select an id for details.
       </p>
+      {truncated && (
+        <p className="notice" id="truncated">
+          There are more than this page can show; these are the newest.
+        </p>
+      )}
       <h2>Jobs in the queue</h2>
       <ActivityTable id="jobs-current" rows={pick('job', true)} details />
       <h2>Job history</h2>

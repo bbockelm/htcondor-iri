@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bbockelm/htcondor-iri/auth/oidc"
 )
 
 type sessionInfo struct {
@@ -46,7 +48,9 @@ func TestLogin(t *testing.T) {
 		t.Fatalf("authorization request: %s", authz)
 	}
 	lc := b.cookies[loginCookie]
-	if lc == nil || lc.Value != q.Get("state") || !lc.HttpOnly || !lc.Secure || lc.SameSite != http.SameSiteLaxMode || lc.Path != "/" {
+	// The login cookie carries the state, nonce and verifier sealed: none
+	// of them readable in it.
+	if lc == nil || strings.Contains(lc.Value, q.Get("state")) || strings.Contains(lc.Value, q.Get("nonce")) || !lc.HttpOnly || !lc.Secure || lc.SameSite != http.SameSiteLaxMode || lc.Path != "/" {
 		t.Fatalf("login cookie: %+v", lc)
 	}
 
@@ -103,13 +107,30 @@ func TestLoginRefused(t *testing.T) {
 			start(b) // this browser's own login, with its own state
 			return b.callback(cb)
 		}, "expired"},
-		{"replayed callback", func(b *browser) string {
-			authz := start(b)
-			cb := b.authorize(authz, "alice-sub", "allow")
+		{"replayed callback, cookie and all", func(b *browser) string {
+			cb := b.authorize(start(b), "alice-sub", "allow")
+			sealed := *b.cookies[loginCookie]
 			b.callback(cb)
 			delete(b.cookies, sessionCookie)
+			b.cookies[loginCookie] = &sealed
+			return b.callback(cb) // the issuer's code is single-use
+		}, "failed"},
+		{"a state in place of the sealed cookie", func(b *browser) string {
+			authz := start(b)
+			cb := b.authorize(authz, "alice-sub", "allow")
 			u, _ := url.Parse(authz)
 			b.cookies[loginCookie] = &http.Cookie{Name: loginCookie, Value: u.Query().Get("state")}
+			return b.callback(cb)
+		}, "expired"},
+		{"altered cookie", func(b *browser) string {
+			cb := b.authorize(start(b), "alice-sub", "allow")
+			v := []byte(b.cookies[loginCookie].Value)
+			if i := len(v) / 2; v[i] == 'A' {
+				v[i] = 'B'
+			} else {
+				v[i] = 'A'
+			}
+			b.cookies[loginCookie] = &http.Cookie{Name: loginCookie, Value: string(v)}
 			return b.callback(cb)
 		}, "expired"},
 		{"denied at the issuer", func(b *browser) string {
@@ -139,7 +160,7 @@ func TestLoginRefused(t *testing.T) {
 			t.Errorf("%s: logged in", c.name)
 		}
 	}
-	if len(cases) != 6 {
+	if len(cases) != 8 {
 		t.Fatal("cases lost")
 	}
 }
@@ -276,6 +297,13 @@ func TestNewRefusesBadOptions(t *testing.T) {
 		"no provider":        func(o *Options) { o.Login.Provider = nil },
 		"no client id":       func(o *Options) { o.Login.ClientID = "" },
 		"no redirect":        func(o *Options) { o.Login.RedirectURL = "" },
+		"provider without discovery": func(o *Options) {
+			p, err := oidc.New(oidc.Config{Name: "keys-only", Issuer: e.iss.URL(), JWKSURL: e.iss.JWKSURL(), Audiences: []string{"a"}, Mapfile: "/dev/null"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			o.Login.Provider = p
+		},
 	} {
 		o := good
 		mod(&o)

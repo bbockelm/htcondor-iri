@@ -40,6 +40,9 @@ type Options struct {
 	Admins []string
 	// SessionLifetime is how long a login lasts (default 8 hours).
 	SessionLifetime time.Duration
+	// SessionFile, when set, keeps the sessions across restarts: hashes of
+	// the cookie values with each session's account and expiry.
+	SessionFile string
 	// Mirror is the htcondordb mirror the activity pages read; nil makes
 	// them answer 503.
 	Mirror Mirror
@@ -78,7 +81,8 @@ type Server struct {
 	origin   string
 	idTokens *oidc.IDTokens
 	sessions *sessions
-	logins   *logins
+	sealer   *sealer
+	hsts     bool
 	act      *activity
 	pages    http.Handler
 	mux      *http.ServeMux
@@ -92,6 +96,9 @@ func New(o Options) (*Server, error) {
 	}
 	if o.Login.Provider == nil || o.Login.ClientID == "" || o.Login.RedirectURL == "" {
 		return nil, errors.New("webui: login needs a provider, a client id and a redirect URL")
+	}
+	if !o.Login.Provider.HasDiscovery() {
+		return nil, fmt.Errorf("webui: provider %s has no discovery document (JWKS_URL without DISCOVERY_URL), so no authorization or token endpoint", o.Login.ProviderName)
 	}
 	if !slices.Contains(o.Login.Scopes, "openid") {
 		o.Login.Scopes = append([]string{"openid"}, o.Login.Scopes...)
@@ -116,10 +123,11 @@ func New(o Options) (*Server, error) {
 		o:        o,
 		log:      o.Logger,
 		now:      o.Now,
-		origin:   u.Scheme + "://" + u.Host,
+		origin:   origin(u),
 		idTokens: ids,
-		sessions: newSessions(o.SessionLifetime, o.Now),
-		logins:   &logins{m: map[string]pending{}},
+		sessions: newSessions(o.SessionLifetime, o.Now, o.SessionFile, o.Logger),
+		sealer:   newSealer(),
+		hsts:     u.Scheme == "https",
 	}
 	names := map[string]string{}
 	for _, r := range o.Resources {
@@ -156,8 +164,16 @@ func New(o Options) (*Server, error) {
 	})
 	mux.Handle("/", s.pages)
 	s.mux = mux
+	s.sessions.start()
 	return s, nil
 }
+
+// Close stops the server's background work (the session purge).
+func (s *Server) Close() { s.sessions.close() }
+
+// ChownSessions gives the session file, its lock file and their
+// directory to uid and gid; call it before giving up root.
+func (s *Server) ChownSessions(uid, gid int) error { return s.sessions.chown(uid, gid) }
 
 // Mount returns a handler that sends the IRI API's paths (/api/ and
 // /openapi.json) to api and every other path to the web interface.
@@ -175,6 +191,9 @@ func (s *Server) Mount(api http.Handler) http.Handler {
 // response.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	securityHeaders(w.Header())
+	if s.hsts {
+		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+	}
 	start := s.now()
 	sw := &statusWriter{ResponseWriter: w}
 	s.mux.ServeHTTP(sw, r)
@@ -209,6 +228,22 @@ func securityHeaders(h http.Header) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+}
+
+// origin is u's origin as a browser sends it in Origin: scheme and host
+// in lower case, without the scheme's default port.
+func origin(u *url.URL) string {
+	scheme, host, port := strings.ToLower(u.Scheme), strings.ToLower(u.Hostname()), u.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	return scheme + "://" + host
 }
 
 // user wraps a handler that needs a logged-in browser: 401 without one.
@@ -265,7 +300,7 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 
 // handleActivity lists the logged-in user's own IRI jobs and tasks.
 func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request, sess *session) {
-	rows, err := s.act.rows(r.Context(), sess.p.LocalUser, false)
+	rows, truncated, err := s.act.rows(r.Context(), sess.p.LocalUser, false)
 	if err != nil {
 		s.activityError(w, r, err)
 		return
@@ -274,6 +309,7 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request, sess *se
 		"user":        sess.p.LocalUser,
 		"window_days": int(s.o.ActivityWindow / (24 * time.Hour)),
 		"rows":        rows,
+		"truncated":   truncated,
 	})
 }
 

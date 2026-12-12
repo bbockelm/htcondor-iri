@@ -121,6 +121,7 @@ func runServe(args []string, _, stderr io.Writer) int {
 	}
 	handler := iri.New(deps)
 	if web != nil {
+		defer web.Close()
 		handler = web.Mount(handler)
 	}
 	if iss != nil {
