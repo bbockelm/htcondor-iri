@@ -21,13 +21,14 @@ test -x /usr/sbin/htcondor-iri
 test "$(stat -c %U:%a /var/lib/htcondor-iri)" = htcondor-iri:700
 test "$(stat -c %U:%a /etc/htcondor-iri/passwords.d)" = htcondor-iri:700
 for f in /etc/condor/config.d/60-htcondor-iri.conf /etc/condor-ce/config.d/60-htcondor-iri.conf \
-	/etc/condor-ce/config.d/61-htcondor-iri-idtokens.conf /etc/htcondor-iri/condor_config \
+	/etc/condor-ce/config.d/61-htcondor-iri-idtokens.conf /etc/condor-ce/config.d/62-htcondor-iri-offhost.conf \
+	/etc/htcondor-iri/condor_config \
 	/usr/lib/systemd/system/htcondor-iri.service /usr/share/doc/htcondor-iri/examples/ap-colocated.conf; do
 	test -s "$f"
 done
 # Disabled until the admin enables them.
 ! grep -q "^DAEMON_LIST" /etc/condor/config.d/60-htcondor-iri.conf /etc/condor-ce/config.d/60-htcondor-iri.conf
-! grep -q "^[^#]" /etc/condor-ce/config.d/61-htcondor-iri-idtokens.conf'
+! grep -q "^[^#]" /etc/condor-ce/config.d/61-htcondor-iri-idtokens.conf /etc/condor-ce/config.d/62-htcondor-iri-offhost.conf'
 
 run() { # image package install-command
 	local image=$1 pkg=$2 install=$3 n

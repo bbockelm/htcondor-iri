@@ -4,7 +4,7 @@
 #
 #   run_generated_client.sh BASE_URL TOKEN [generated_client_all_ops.py options...]
 #
-# e.g. --fs-dir /tmp --job-dir /tmp --allow-not-ok chown,getIncident
+# e.g. --fs-dir /tmp --job-dir /tmp --unimplemented test/contract/unimplemented.txt
 # Output: $HCACHE/runs/generated-*/ (results.json, exchanges.jsonl, run.log).
 . "$(dirname "$0")/../lib/common.sh"
 

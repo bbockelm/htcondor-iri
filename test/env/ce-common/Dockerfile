@@ -10,7 +10,7 @@
 # Build context: test/env/ce-common. `prepare.sh` puts the htcondordb snapshot
 # in .cache/ first.
 
-# --- htcondordb, from a snapshot of origin/main --------------------------------
+# --- htcondordb, from the snapshot prepare.sh took ------------------------------
 # Runs on the build host and cross-compiles for the image's platform.
 FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS htcondordb
 ARG TARGETOS TARGETARCH

@@ -31,7 +31,7 @@ An IRI Facility API v2 server in Go in front of one HTCondor schedd (an Access P
 
 - Unit: `make test`. Each package's tests run without HTCondor.
 - Contract and clients: `test/run_all.sh BASE_URL TOKEN OUT_DIR` runs the AmSC toolkit's own integration test, the generated `amsc-iri-v2` client over all 48 operations, the example scripts, IRI's validator and schemathesis against a running server. Each runner gates on its own counts. `test/differential/` compares against the reference implementation.
-- Docker integration: `test/env/ap/env.sh up` brings up an AP with htcondordb; `test/integration/{compute,tasks,clients,ce}/run.sh` and `test/offhost/ap/run.sh` run the server against real daemons (`KEEP=1` keeps the environment). Give compose projects and containers your own names (`COMPOSE_PROJECT_NAME`) and tear down what you start. Results land under `.cache/`.
+- Docker integration: `test/env/ap/env.sh up` brings up an AP with htcondordb; `test/integration/{compute,tasks,clients,ce}/run.sh` and `test/offhost/{ap,ce}/run.sh` run the server against real daemons (`KEEP=1` keeps the environment). Give compose projects and containers your own names (`COMPOSE_PROJECT_NAME`) and tear down what you start. Results land under `.cache/`.
 
 ## Generated code
 

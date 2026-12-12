@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build, start and stop the `ap` test environment.
 #
-#   ./env.sh build   snapshot htcondordb (origin/main) and build iri-ap:dev
+#   ./env.sh build   snapshot htcondordb (the version test/deps/go.mod requires) and build iri-ap:dev
 #   ./env.sh up      build if needed, start, and wait for the pool to be ready
 #   ./env.sh wait    wait for the pool to be ready
 #   ./env.sh down    stop and remove containers, network and volumes
@@ -10,13 +10,22 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here"
 HTCONDORDB_REPO=${HTCONDORDB_REPO:-$HOME/projects/htcondordb}
-HTCONDORDB_REF=${HTCONDORDB_REF:-origin/main}
+# HTCONDORDB_REF: any ref of HTCONDORDB_REPO; default the tag of the version
+# test/deps/go.mod requires.
+HTCONDORDB_REF=${HTCONDORDB_REF:-}
 # The AP container's name; set it (with a compose override, see README) to
 # run a second copy of the environment beside the first.
 AP_CONTAINER=${IRI_AP_CONTAINER:-iri-ap-ap}
 
 snapshot() {
     mkdir -p .build/firsttests iri
+    if [[ -z $HTCONDORDB_REF ]]; then
+        HTCONDORDB_REF=$("$here/../../deps/version.sh" github.com/htcondor/htcondordb)
+    fi
+    git -C "$HTCONDORDB_REPO" rev-parse -q --verify "$HTCONDORDB_REF^{commit}" >/dev/null || {
+        echo "htcondordb: no $HTCONDORDB_REF in $HTCONDORDB_REPO (git -C $HTCONDORDB_REPO fetch --tags)" >&2
+        return 1
+    }
     # A tarball of the committed tree; the repo itself is never touched.
     git -C "$HTCONDORDB_REPO" archive --format=tar.gz -o "$here/.build/htcondordb.tar.gz" "$HTCONDORDB_REF"
     HTCONDORDB_VERSION=$(git -C "$HTCONDORDB_REPO" describe --tags --always "$HTCONDORDB_REF")
