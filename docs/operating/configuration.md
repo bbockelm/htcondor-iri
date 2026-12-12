@@ -60,7 +60,7 @@ IRI_TRUSTED_PROXIES = 127.0.0.1
 
 ## Rate limits
 
-Every request passes through these limits before the server reads it, and every call the server makes to the schedd or htcondordb passes through the outgoing ones. Each `_RATE` is requests (or calls) per second on average, and its `_BURST` the number allowed at once; a `_RATE` of `0` turns that limit off.
+Every request the server answers, the web interface and the issuer's endpoints included, passes through the request limits, and every call the server makes to the schedd or htcondordb through the outgoing ones. Each `_RATE` is requests (or calls) per second on average, and its `_BURST` the number allowed at once; a `_RATE` of `0` turns that limit off.
 
 | Knob | Default | Meaning |
 |---|---|---|
