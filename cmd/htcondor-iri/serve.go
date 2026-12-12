@@ -80,9 +80,23 @@ func runServe(args []string, _, stderr io.Writer) int {
 		Logger:         log,
 	}
 
+	handler := iri.New(deps)
+	if cfg.Topology == config.TopologyRemote {
+		// Off-host: the SciTokens issuer is how the server acts as a
+		// user toward the schedd, and its metadata and JWKS are served
+		// beside the API for the schedd host to fetch.
+		iss, closeIssuer, err := remoteIssuer(context.Background(), cfg, log)
+		if err != nil {
+			log.Error("SciTokens issuer setup failed", "error", err)
+			return 1
+		}
+		defer closeIssuer()
+		handler = iss.Mount(handler)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := serve(ctx, cfg, iri.New(deps), log); err != nil {
+	if err := serve(ctx, cfg, handler, log); err != nil {
 		log.Error("server failed", "error", err)
 		return 1
 	}
