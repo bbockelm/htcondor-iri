@@ -512,7 +512,7 @@ func TestBackendErrors(t *testing.T) {
 	r = e.do("DELETE", "/api/v2/compute/cancel/"+computeID+"/7.0", goodToken, nil)
 	checkProblem(t, r, http.StatusInternalServerError)
 	if strings.Contains(string(r.body), "secret") {
-		t.Errorf("500 leaks the cause: %s", r.body)
+		t.Errorf("500 includes the cause: %s", r.body)
 	}
 	if !strings.Contains(e.log.String(), "secret message") {
 		t.Errorf("cause not logged")

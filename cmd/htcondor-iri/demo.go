@@ -27,13 +27,14 @@ func runDemo(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("demo", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "usage: htcondor-iri demo [-dir D] [-port P] [-users alice,bob] [-admin alice] [-seed] [-htcondordb PATH]")
+		fmt.Fprintln(stderr, "usage: htcondor-iri demo [-dir D] [-port P] [-listen ADDR] [-users alice,bob] [-admin alice] [-seed] [-htcondordb PATH]")
 		fmt.Fprintln(stderr, "       htcondor-iri demo token -dir D [-user alice]")
 		fmt.Fprintln(stderr)
 		fs.PrintDefaults()
 	}
 	dir := fs.String("dir", "", "state directory, kept across runs (default: a temporary directory removed on exit)")
-	port := fs.Int("port", 0, fmt.Sprintf("loopback port of the web interface, API and issuer (default: the last run's, else %d)", demo.DefaultPort))
+	port := fs.Int("port", 0, fmt.Sprintf("port of the web interface, API and issuer (default: the last run's, else %d)", demo.DefaultPort))
+	listen := fs.String("listen", "", "an IP address to listen on besides loopback, such as 0.0.0.0 in a container (default: loopback only)")
 	users := fs.String("users", "", "demo users, comma-separated (default: the last run's, else "+strings.Join(demo.DefaultUsers, ",")+")")
 	admin := fs.String("admin", "", "the demo user who sees the admin views (default: the first user)")
 	seed := fs.Bool("seed", false, "submit example jobs and filesystem tasks for each user once ready")
@@ -45,7 +46,7 @@ func runDemo(args []string, stdout, stderr io.Writer) int {
 		fs.Usage()
 		return 2
 	}
-	o := demo.Options{Dir: *dir, Port: *port, Admin: *admin, Seed: *seed, HTCondorDB: *htcondordb, Out: stdout}
+	o := demo.Options{Dir: *dir, Port: *port, Listen: *listen, Admin: *admin, Seed: *seed, HTCondorDB: *htcondordb, Out: stdout}
 	for u := range strings.SplitSeq(*users, ",") {
 		if u = strings.TrimSpace(u); u != "" {
 			o.Users = append(o.Users, u)

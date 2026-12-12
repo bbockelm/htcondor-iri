@@ -25,7 +25,7 @@ A job's project is stored in the job attribute `IRI_ACCOUNT_ATTRIBUTE` (default 
 
 ## Holding `ProjectName` to a user's projects
 
-Users can set `ProjectName` on their own jobs with `condor_submit` and `condor_qedit`. The server never counts such a value as one of a user's projects, but a project's usage counts every job that names it, so any user can add to another project's usage unless the schedd refuses it. Use the same map on the AP:
+Users can set `ProjectName` on their own jobs with `condor_submit` and `condor_qedit`. The server never counts such a value as one of a user's projects, but a project's usage counts every job that names it, whoever submitted it. To have the schedd refuse a project outside the submitter's projects, use the same map on the AP:
 
 ```
 SCHEDD_CLASSAD_USER_MAP_NAMES = $(SCHEDD_CLASSAD_USER_MAP_NAMES) Projects

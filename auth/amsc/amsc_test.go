@@ -122,7 +122,7 @@ func TestKeycardRefused(t *testing.T) {
 			t.Extra = map[string]any{"iat": time.Now().Add(time.Hour).Unix()}
 		}), jwtauth.ErrNotYetValid},
 		{"no exp", kc(func(t *tokenissuer.Token) { t.Bad = tokenissuer.NoExpiry }), jwtauth.ErrNoExpiry},
-		{"wrong iss", kc(func(t *tokenissuer.Token) { t.Issuer = "https://evil.example.org" }), jwtauth.ErrIssuer},
+		{"wrong iss", kc(func(t *tokenissuer.Token) { t.Issuer = "https://elsewhere.example.org" }), jwtauth.ErrIssuer},
 		{"iss with trailing slash", kc(func(t *tokenissuer.Token) { t.Issuer = "SELF/" }), jwtauth.ErrIssuer},
 		{"aud superset of ours", kc(func(t *tokenissuer.Token) { t.Audience = []string{aud, "https://other.example.org"} }), jwtauth.ErrAudience},
 		{"aud someone else's", kc(func(t *tokenissuer.Token) { t.Audience = []string{"https://other.example.org"} }), jwtauth.ErrAudience},

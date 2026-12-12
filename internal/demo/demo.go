@@ -55,9 +55,12 @@ type Options struct {
 	// Dir holds the demo's state. Empty: a new temporary directory,
 	// removed when the demo stops.
 	Dir string
-	// Port is the loopback port of the URL. Zero: the port of the last
-	// run in Dir, else DefaultPort.
+	// Port is the port of the URL. Zero: the port of the last run in
+	// Dir, else DefaultPort.
 	Port int
+	// Listen is an IP address the front end listens on besides
+	// loopback, such as 0.0.0.0 in a container. Empty: loopback only.
+	Listen string
 	// Users are the demo users. Empty: the last run's, else DefaultUsers.
 	Users []string
 	// Admin is the user who sees every user's activity in the web
@@ -71,6 +74,10 @@ type Options struct {
 	Executable string
 	// Seed submits example jobs and tasks for each user once ready.
 	Seed bool
+	// Config is HTCondor configuration appended to the demo's own, after
+	// every setting the demo makes; files in <dir>/config.d still come
+	// after it.
+	Config string
 	// Out receives progress and the banner.
 	Out io.Writer
 }
@@ -96,170 +103,247 @@ var reserved = []string{"root", "condor", "htcondor-iri", "nobody"}
 
 // Run starts the demo and keeps it running until ctx ends, then stops
 // every process it started.
-func Run(ctx context.Context, o Options) (err error) {
+func Run(ctx context.Context, o Options) error {
+	if o.Out == nil {
+		o.Out = io.Discard
+	}
+	in, err := Start(ctx, o)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return err
+	}
+	defer in.Stop()
+	if o.Seed {
+		if err := seed(ctx, in.client(), in.Info, in.Dir, in.State.Users, o.Out); err != nil {
+			fmt.Fprintf(o.Out, "Seeding example activity failed: %v\n", err)
+		}
+	}
+	printBanner(o.Out, bannerInfo{State: in.State, Dir: in.Dir, Temp: in.temp, Password: in.Password, Config: in.ConfigFile, Info: in.Info, Self: in.self})
+
+	select {
+	case <-ctx.Done():
+		return nil
+	case <-in.m.done:
+		logTails(o.Out, in.Dir)
+		return fmt.Errorf("condor_master exited: %v", in.m.err)
+	}
+}
+
+// Instance is a running demo, from Start.
+type Instance struct {
+	// State is what the run recorded in demo.json.
+	State State
+	// Dir is the demo's state directory.
+	Dir string
+	// ConfigFile is the HTCondor configuration every daemon reads.
+	ConfigFile string
+	// Password is the demo users' password at the provider.
+	Password string
+	// Info is what the running server answered when it became ready.
+	Info Info
+
+	provider *idp.IdP
+	m        *master
+	out      io.Writer
+	self     string
+	temp     bool
+	cleanups []func()
+}
+
+// Start starts the demo and returns once the pool and the server answer
+// (or ctx ends, or readiness takes longer than three minutes). Stop the
+// returned Instance to stop every process it started.
+func Start(ctx context.Context, o Options) (in *Instance, err error) {
 	if o.Out == nil {
 		o.Out = io.Discard
 	}
 	if os.Geteuid() == 0 {
-		return errors.New("the demo runs as an ordinary user, and everything in it runs as that user; do not run it as root")
+		return nil, errors.New("the demo runs as an ordinary user, and everything in it runs as that user; do not run it as root")
 	}
-	temp := o.Dir == ""
-	if temp {
-		if o.Dir, err = os.MkdirTemp("", "htcondor-iri-demo-"); err != nil {
-			return err
+	in = &Instance{out: o.Out}
+	// On failure, undo what was done so far.
+	defer func() {
+		if err != nil {
+			in.Stop()
+			in = nil
 		}
-		defer removeAll(o.Dir, o.Out)
+	}()
+	in.temp = o.Dir == ""
+	if in.temp {
+		if o.Dir, err = os.MkdirTemp("", "htcondor-iri-demo-"); err != nil {
+			return in, err
+		}
+		tmp := o.Dir
+		in.cleanups = append(in.cleanups, func() { removeAll(tmp, o.Out) })
 	}
-	dir, err := filepath.Abs(o.Dir)
-	if err != nil {
-		return err
+	if in.Dir, err = filepath.Abs(o.Dir); err != nil {
+		return in, err
 	}
+	dir := in.Dir
 	if err := makeLayout(dir); err != nil {
-		return err
+		return in, err
 	}
 	unlock, err := lockDir(dir)
 	if err != nil {
-		return err
+		return in, err
 	}
-	defer unlock()
+	in.cleanups = append(in.cleanups, unlock)
 
 	prev, _ := ReadState(dir)
 	st, err := settle(o, prev)
 	if err != nil {
-		return err
+		return in, err
 	}
+	in.State = st
 	self := o.Executable
 	if self == "" {
 		if self, err = os.Executable(); err != nil {
-			return err
+			return in, err
 		}
 	}
-	if self, err = filepath.Abs(self); err != nil {
-		return err
+	if in.self, err = filepath.Abs(self); err != nil {
+		return in, err
 	}
-	bins, err := findBinaries(self, o.HTCondorDB)
+	bins, err := findBinaries(in.self, o.HTCondorDB)
 	if err != nil {
-		return err
+		return in, err
 	}
 	cleanStale(dir, o.Out)
 
-	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(st.Port)))
+	listeners, err := listenFront(o.Listen, st.Port)
 	if err != nil {
-		return fmt.Errorf("port %d: %w (choose another with -port)", st.Port, err)
+		return in, err
 	}
-	listeners := []net.Listener{ln}
-	// Browsers may try localhost's IPv6 address first.
-	if ln6, err := net.Listen("tcp", net.JoinHostPort("::1", strconv.Itoa(st.Port))); err == nil {
-		listeners = append(listeners, ln6)
+	if ip := net.ParseIP(o.Listen); ip != nil && !ip.IsLoopback() {
+		fmt.Fprintf(o.Out, "Listening on %s port %d besides loopback: whoever reaches it there can log in with the demo password.\n", o.Listen, st.Port)
 	}
-	defer func() {
+	in.cleanups = append(in.cleanups, func() {
 		for _, l := range listeners {
 			_ = l.Close()
 		}
-	}()
+	})
 	collectorPort, err := freePort()
 	if err != nil {
-		return err
+		return in, err
 	}
 	iriPort, err := freePort()
 	if err != nil {
-		return err
+		return in, err
 	}
 
-	password, err := loadOrCreatePassword(filepath.Join(dir, "idp", "password"))
-	if err != nil {
-		return err
+	if in.Password, err = loadOrCreatePassword(filepath.Join(dir, "idp", "password")); err != nil {
+		return in, err
 	}
 	key, err := idp.LoadOrCreateKey(filepath.Join(dir, "idp", "key.json"))
 	if err != nil {
-		return err
+		return in, err
 	}
 	osUser, err := user.Current()
 	if err != nil {
-		return err
+		return in, err
 	}
 	if err := writeUserFiles(dir, st); err != nil {
-		return err
+		return in, err
 	}
 	if err := ensureSigningKey(filepath.Join(dir, "passwords.d")); err != nil {
-		return err
+		return in, err
 	}
-	configFile := filepath.Join(dir, "condor_config")
-	if err := writeConfig(configFile, configParams{
+	in.ConfigFile = filepath.Join(dir, "condor_config")
+	if err := writeConfig(in.ConfigFile, configParams{
 		Dir: dir, Bin: bins, OSUser: osUser.Username, CollectorPort: collectorPort, IRIPort: iriPort,
 		PublicURL: st.URL, Issuer: st.Issuer, Users: st.Users, Admin: st.Admin, WebClientID: WebClientID,
+		Extra: o.Config,
 	}); err != nil {
-		return err
+		return in, err
 	}
-	if _, err := config.LoadFile(configFile); err != nil {
-		return fmt.Errorf("the demo's configuration (%s) is refused: %w", configFile, err)
+	if _, err := config.LoadFile(in.ConfigFile); err != nil {
+		return in, fmt.Errorf("the demo's configuration (%s) is refused: %w", in.ConfigFile, err)
 	}
 	if err := WriteState(dir, st); err != nil {
-		return err
+		return in, err
 	}
 
-	provider, err := idp.New(idp.Options{
-		Issuer: st.Issuer, Users: st.Users, Password: password, Key: key, Audience: st.URL,
+	in.provider, err = idp.New(idp.Options{
+		Issuer: st.Issuer, Users: st.Users, Password: in.Password, Key: key, Audience: st.URL,
 		Clients: []idp.Client{
 			{ID: WebClientID, RedirectURIs: []string{st.URL + "/login/callback"}},
 			{ID: CLIClientID, Password: true},
 		},
 	})
 	if err != nil {
-		return err
+		return in, err
 	}
 	backend := &url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(iriPort))}
-	front := &http.Server{Handler: frontHandler(provider.Handler(), backend, dir), ReadHeaderTimeout: 10 * time.Second}
+	front := &http.Server{Handler: frontHandler(in.provider.Handler(), backend, dir), ReadHeaderTimeout: 10 * time.Second}
 	for _, l := range listeners {
 		go func() { _ = front.Serve(l) }()
 	}
-	defer func() {
+	in.cleanups = append(in.cleanups, func() {
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = front.Shutdown(sctx)
-	}()
+	})
 
-	env, dropped := conditionEnv(os.Environ(), configFile)
+	env, dropped := conditionEnv(os.Environ(), in.ConfigFile)
 	if len(dropped) > 0 {
 		fmt.Fprintf(o.Out, "Ignoring %s from the environment: the demo uses its own configuration.\n", strings.Join(dropped, ", "))
 	}
 	fmt.Fprintf(o.Out, "Starting a personal HTCondor AP and htcondor-iri in %s\n", dir)
-	m, err := startMaster(dir, bins.Master, configFile, env)
-	if err != nil {
-		return err
+	if in.m, err = startMaster(dir, bins.Master, in.ConfigFile, env); err != nil {
+		return in, err
 	}
-	defer func() {
-		fmt.Fprintln(o.Out, "Stopping the demo's HTCondor daemons and htcondor-iri...")
-		m.stop(o.Out)
-		fmt.Fprintln(o.Out, "Stopped.")
-	}()
 
-	c := &client{base: st.URL, http: &http.Client{Timeout: 30 * time.Second}, token: provider.Token}
 	rctx, cancel := context.WithTimeout(ctx, readyTimeout)
-	info, err := waitReady(rctx, c, st.Users[0], m)
+	in.Info, err = waitReady(rctx, in.client(), st.Users[0], in.m)
 	cancel()
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil
+		if ctx.Err() == nil {
+			logTails(o.Out, dir)
 		}
-		logTails(o.Out, dir)
-		return fmt.Errorf("the demo did not become ready: %w", err)
+		return in, fmt.Errorf("the demo did not become ready: %w", err)
 	}
-	if o.Seed {
-		if err := seed(ctx, c, info, dir, st.Users, o.Out); err != nil {
-			fmt.Fprintf(o.Out, "Seeding example activity failed: %v\n", err)
-		}
-	}
-	printBanner(o.Out, bannerInfo{State: st, Dir: dir, Temp: temp, Password: password, Config: configFile, Info: info, Self: self})
-
-	select {
-	case <-ctx.Done():
-		return nil
-	case <-m.done:
-		logTails(o.Out, dir)
-		return fmt.Errorf("condor_master exited: %v", m.err)
-	}
+	return in, nil
 }
+
+// Token returns a bearer token for the demo user from the demo's
+// provider, as the password grant would.
+func (in *Instance) Token(user string) (string, error) { return in.provider.Token(user) }
+
+// Done is closed when condor_master exits.
+func (in *Instance) Done() <-chan struct{} { return in.m.done }
+
+// MasterPid is condor_master's process id.
+func (in *Instance) MasterPid() int { return in.m.cmd.Process.Pid }
+
+// DaemonPids are the processes condor_master logged starting.
+func (in *Instance) DaemonPids() []int { return startedPids(in.Dir) }
+
+// Stop stops condor_master and every daemon it started, then the front
+// end; a temporary directory is removed. Stop it once.
+func (in *Instance) Stop() {
+	if in.m != nil {
+		fmt.Fprintln(in.out, "Stopping the demo's HTCondor daemons and htcondor-iri...")
+		in.m.stop(in.out)
+		fmt.Fprintln(in.out, "Stopped.")
+	}
+	for i := len(in.cleanups) - 1; i >= 0; i-- {
+		in.cleanups[i]()
+	}
+	in.cleanups = nil
+}
+
+func (in *Instance) client() *client {
+	return &client{base: in.State.URL, http: &http.Client{Timeout: 30 * time.Second}, token: in.provider.Token}
+}
+
+// Alive reports whether pid still exists.
+func Alive(pid int) bool { return alive(pid) }
+
+// LogTails writes the end of the logs that explain most failures to
+// start.
+func (in *Instance) LogTails(w io.Writer) { logTails(w, in.Dir) }
 
 // settle fills the options' blanks from the previous run, else defaults.
 func settle(o Options, prev *State) (State, error) {
@@ -392,6 +476,49 @@ func WriteState(dir string, st State) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(dir, stateFile), append(b, '\n'), 0o644)
+}
+
+// listenFront opens the front end's listeners on port: 127.0.0.1, ::1
+// where the host has it (browsers may try localhost's IPv6 address
+// first), and extra, an IP address, when it is not empty. An
+// unspecified extra (0.0.0.0 or ::) includes loopback.
+func listenFront(extra string, port int) ([]net.Listener, error) {
+	var ip net.IP
+	if extra != "" {
+		if ip = net.ParseIP(extra); ip == nil {
+			return nil, fmt.Errorf("-listen %q is not an IP address", extra)
+		}
+	}
+	var addrs []string
+	switch {
+	case ip == nil, ip.IsLoopback():
+		addrs = []string{"127.0.0.1"}
+	case ip.IsUnspecified():
+		addrs = []string{ip.String()}
+	default:
+		addrs = []string{"127.0.0.1", ip.String()}
+	}
+	var listeners []net.Listener
+	closeAll := func() {
+		for _, l := range listeners {
+			_ = l.Close()
+		}
+	}
+	for _, a := range addrs {
+		ln, err := net.Listen("tcp", net.JoinHostPort(a, strconv.Itoa(port)))
+		if err != nil {
+			closeAll()
+			return nil, fmt.Errorf("port %d on %s: %w (choose another with -port)", port, a, err)
+		}
+		listeners = append(listeners, ln)
+	}
+	// :: covers ::1 already.
+	if ipv6Any := ip != nil && ip.IsUnspecified() && ip.To4() == nil; !ipv6Any {
+		if ln6, err := net.Listen("tcp", net.JoinHostPort("::1", strconv.Itoa(port))); err == nil {
+			listeners = append(listeners, ln6)
+		}
+	}
+	return listeners, nil
 }
 
 // freePort returns a loopback port nothing listens on now.

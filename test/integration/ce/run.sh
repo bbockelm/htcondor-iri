@@ -165,7 +165,7 @@ phase_slurm() {
 	# One node: every field reaches Slurm; arguments, environment, directory and output arrive exactly.
 	r=$(cat "$CACHE/one.out")
 	expect_eq one submit_status 200 "$(kv SUBMIT_STATUS "$r")"
-	expect_eq one states "queued active completed" "$(kv STATES "$r")"
+	expect_match one states '^queued (active )?completed$' "$(kv STATES "$r")"
 	expect_eq one exit_code 0 "$(jqv .status.exit_code "$(kv FINAL "$r")")"
 	expect_eq one route Slurm_short "$(jqv .status.meta_data.route "$(kv FINAL "$r")")"
 	expect_eq one sbatch "$(printf '%s\n' '-A alice-proj' '-t 2' '--mem=500' '-p short' '-n 2' '-N 1')" "$(kvall SBATCH "$r")"
@@ -186,7 +186,7 @@ EOF
 	# Two nodes: HostNumber through the changed route.
 	r=$(cat "$CACHE/two.out")
 	expect_eq two submit_status 200 "$(kv SUBMIT_STATUS "$r")"
-	expect_eq two states "queued active completed" "$(kv STATES "$r")"
+	expect_match two states '^queued (active )?completed$' "$(kv STATES "$r")"
 	expect_eq two sbatch "$(printf '%s\n' '-A iri-shared' '-t 5' '--mem=256' '-p debug' '-n 4' '--ntasks-per-node 2')" "$(kvall SBATCH "$r")"
 	expect_eq two sacct "alice|iri-shared|debug|2|4|256M|5|COMPLETED|0:0" "$(kv SACCT "$r")"
 	expect_eq two memory_per_node_total 512M "$(kv ALLOCMEM "$r")"
@@ -195,8 +195,8 @@ EOF
 
 	# Non-zero exit.
 	r=$(cat "$CACHE/fail.out")
-	# A job that fails at once can go from queued to failed between polls;
-	# the exit code and sacct show it ran.
+	# A short job can go from queued to its end between polls; the exit
+	# code and sacct show it ran.
 	expect_match fail states '^queued (active )?failed$' "$(kv STATES "$r")"
 	expect_eq fail exit_code 3 "$(jqv .status.exit_code "$(kv FINAL "$r")")"
 	expect_eq fail sacct_state "FAILED|3:0" "$(kv SACCT "$r" | cut -d'|' -f8-)"

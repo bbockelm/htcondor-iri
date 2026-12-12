@@ -15,6 +15,7 @@
 #     gives the other project its allocation. bob cannot see alice's project, even after labelling a job
 #     of his own with it.
 #   - /storage/locations gives alice her home directory.
+#   - A compute job alice submits through the API runs as her OS account.
 #
 # Needs `env.sh up` first. Builds htcondor-iri and iri-test-issuer for the
 # container, copies them and a test configuration in, starts both on ports of
@@ -261,6 +262,27 @@ get "$ALICE" "/storage/access-endpoints/$HOME_ID"
 if [[ $CODE == 200 && $(py 'len(d)') == 0 ]]; then ok "storage access endpoints: none"; else bad "storage access endpoints" "$CODE $BODY"; fi
 get "$ALICE" "/storage/locations/$POOL"
 if [[ $CODE == 404 ]]; then ok "compute resource has no storage locations (404)"; else bad "compute storage locations" "$CODE"; fi
+
+# --- a compute job runs as the user's OS account -------------------------
+# The Go compute tests (test/integration/compute) run every job as the one
+# account running them; this checks the mapping to alice's uid.
+post() { # TOKEN PATH JSON: as get, with JSON posted
+    local out
+    out=$(dx curl -s -w '\n%{http_code}' -H "Authorization: Bearer $1" -H 'Content-Type: application/json' \
+        -d "$3" "http://127.0.0.1:$PORT/api/v2$2")
+    CODE=${out##*$'\n'}
+    BODY=${out%$'\n'*}
+}
+uidout=iri-sa-uid-$run.out
+post "$ALICE" "/compute/job/$POOL" "{\"name\": \"uid\", \"executable\": \"/bin/sh\", \"arguments\": [\"-c\", \"id -un; id -u\"],
+    \"directory\": \"/home/alice\", \"stdout_path\": \"$uidout\", \"resources\": {\"exclusive_node_use\": false}}"
+JOB=$(py 'd["id"]' 2>/dev/null || true)
+finished() { get "$ALICE" "/compute/status/$POOL/$JOB"; [[ $CODE == 200 && $(py 'd["status"]["state"]') == completed ]]; }
+if [[ -n $JOB ]] && POLL_TIMEOUT=180 poll finished &&
+    [[ $(dx cat "/home/alice/$uidout" | tr '\n' ' ') == "alice 2001 " && $(dx stat -c %U "/home/alice/$uidout") == alice ]]; then
+    ok "API job $JOB ran as alice (id -un, id -u 2001; its output owned by alice)"
+else bad "API job as alice's OS account" "$CODE $JOB $(dx cat "/home/alice/$uidout" 2>&1)"; fi
+dx rm -f "/home/alice/$uidout"
 
 echo "status-account: $pass passed, $fail failed"
 ((fail == 0))

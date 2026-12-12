@@ -109,8 +109,8 @@ const (
 	// the address's auth-failure bucket.
 	Bearer
 	// Session: a web session cookie, looked up by the web interface. One
-	// that names no session is charged to the address and spends no
-	// auth-failure token: an expired browser session is not an attack.
+	// that names no session, such as an expired browser session, is
+	// charged to the address and spends no auth-failure token.
 	Session
 )
 

@@ -223,7 +223,7 @@ func TestAuthorizeRefusals(t *testing.T) {
 		errc   string // error= in the redirect
 	}{
 		{"unknown client", func(v url.Values) { v.Set("client_id", "nobody") }, 400, ""},
-		{"unregistered redirect", func(v url.Values) { v.Set("redirect_uri", "http://evil.example.com/cb") }, 400, ""},
+		{"unregistered redirect", func(v url.Values) { v.Set("redirect_uri", "http://elsewhere.example.com/cb") }, 400, ""},
 		{"cli client has no redirect", func(v url.Values) { v.Set("client_id", cliClient) }, 400, ""},
 		{"no PKCE", func(v url.Values) { v.Del("code_challenge") }, 302, "invalid_request"},
 		{"plain PKCE", func(v url.Values) { v.Set("code_challenge_method", "plain") }, 302, "invalid_request"},

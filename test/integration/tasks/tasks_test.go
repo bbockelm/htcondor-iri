@@ -314,7 +314,7 @@ func TestTasksEndToEnd(t *testing.T) {
 		"dotdot":     {"checksum", map[string]any{"path": dir + "/../../../etc/passwd"}, ".."},
 		"symlink":    {"view", map[string]any{"path": dir + "/escape"}, "escapes"},
 		"other user": {"download", map[string]any{"path": "/home/bob/secret"}, "permission denied"},
-		"cp escape":  {"cp", map[string]any{"path": dir + "/hello.bin", "target_path": "/tmp/stolen"}, "outside"},
+		"cp outside": {"cp", map[string]any{"path": dir + "/hello.bin", "target_path": "/tmp/copied-out"}, "outside"},
 	} {
 		id := c.submit(tc.op, tc.body)
 		note(tc.op+" "+name, id)
@@ -324,8 +324,8 @@ func TestTasksEndToEnd(t *testing.T) {
 			t.Errorf("confinement %s: %s %q", name, tk.Status, out)
 		}
 	}
-	if out := c.exec("bash", "-c", "ls /tmp/stolen 2>&1 || true"); !strings.Contains(out, "No such file") {
-		t.Errorf("cp escape left %q", out)
+	if out := c.exec("bash", "-c", "ls /tmp/copied-out 2>&1 || true"); !strings.Contains(out, "No such file") {
+		t.Errorf("cp outside the root left %q", out)
 	}
 
 	// A foreign user's task is not found, for reading, deleting and listing.

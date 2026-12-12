@@ -11,10 +11,10 @@ import (
 	"github.com/bbockelm/htcondor-iri/principal"
 )
 
-// FuzzReview_Handler drives the whole handler with arbitrary methods,
+// FuzzHandler drives the whole handler with arbitrary methods,
 // paths, content types and bodies as an authenticated caller. It must
 // never panic or answer 5xx for a request the backends would accept.
-func FuzzReview_Handler(f *testing.F) {
+func FuzzHandler(f *testing.F) {
 	for _, s := range [][4]string{
 		{"POST", "/api/v2/filesystem/ls/" + fsID, "application/json", `{"path":"/home/alice"}`},
 		{"POST", "/api/v2/compute/job/" + computeID, "application/json", `{"executable":"/bin/true"}`},

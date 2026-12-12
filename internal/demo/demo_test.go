@@ -31,13 +31,18 @@ import (
 // process behind. With IRI_DEMO_BROWSER=1 it also runs the Playwright
 // login test, web/e2e/demo.spec.ts, against it.
 //
-// IRI_DEMO_BINARY and IRI_DEMO_HTCONDORDB name the binaries (make
-// test-demo sets both); otherwise the test builds them.
+// IRI_DEMO_BINARY (else IRI_TEST_BINARY) and IRI_DEMO_HTCONDORDB (else
+// IRI_TEST_HTCONDORDB) name the binaries; otherwise the test builds
+// htcondor-iri and takes htcondordb from PATH, else builds it. With
+// IRI_REQUIRE_CONDOR=1 a missing condor_master fails the test.
 func TestDemo(t *testing.T) {
 	if testing.Short() {
 		t.Skip("-short")
 	}
 	if _, err := exec.LookPath("condor_master"); err != nil {
+		if os.Getenv("IRI_REQUIRE_CONDOR") == "1" {
+			t.Fatal("IRI_REQUIRE_CONDOR=1 and condor_master is not on PATH")
+		}
 		t.Skip("condor_master is not on PATH")
 	}
 	checks := 0
@@ -338,8 +343,10 @@ func repoRoot(t *testing.T) string {
 
 func demoBinary(t *testing.T) string {
 	t.Helper()
-	if p := os.Getenv("IRI_DEMO_BINARY"); p != "" {
-		return p
+	for _, v := range []string{"IRI_DEMO_BINARY", "IRI_TEST_BINARY"} {
+		if p := os.Getenv(v); p != "" {
+			return p
+		}
 	}
 	out := filepath.Join(t.TempDir(), "htcondor-iri")
 	cmd := exec.Command("go", "build", "-o", out, "./cmd/htcondor-iri")
@@ -350,12 +357,14 @@ func demoBinary(t *testing.T) string {
 	return out
 }
 
-// htcondordbBinary is IRI_DEMO_HTCONDORDB, else htcondordb on PATH, else
-// one built at the version test/deps pins.
+// htcondordbBinary is IRI_DEMO_HTCONDORDB, else IRI_TEST_HTCONDORDB, else
+// htcondordb on PATH, else one built at the version test/deps pins.
 func htcondordbBinary(t *testing.T) string {
 	t.Helper()
-	if p := os.Getenv("IRI_DEMO_HTCONDORDB"); p != "" {
-		return p
+	for _, v := range []string{"IRI_DEMO_HTCONDORDB", "IRI_TEST_HTCONDORDB"} {
+		if p := os.Getenv(v); p != "" {
+			return p
+		}
 	}
 	if p, err := exec.LookPath("htcondordb"); err == nil {
 		return p

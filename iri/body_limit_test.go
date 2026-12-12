@@ -29,11 +29,10 @@ func (f fill) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// TestReview_JSONBodyIsBounded: an authenticated caller's JSON request
-// body is read whole into memory, by the schema validator and again by the
-// generated decoder, with no size limit. Expected: a body far larger than
-// any IRI request is refused (413) after reading at most a bounded prefix.
-func TestReview_JSONBodyIsBounded(t *testing.T) {
+// TestJSONBodyIsBounded: a JSON request body far larger than any IRI
+// request is refused (422 naming body) after the handler reads at most a
+// bounded prefix of it.
+func TestJSONBodyIsBounded(t *testing.T) {
 	e := newEnv(t, allDeps)
 	const filler = 64 << 20
 	body := &countingReader{r: io.MultiReader(

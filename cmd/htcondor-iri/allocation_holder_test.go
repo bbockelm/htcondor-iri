@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/htcondor/golang-htcondor"
+	htcondor "github.com/htcondor/golang-htcondor"
 )
 
 func TestNothingToDo(t *testing.T) {

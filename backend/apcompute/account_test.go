@@ -9,15 +9,11 @@ import (
 	"github.com/bbockelm/htcondor-iri/principal"
 )
 
-// TestReview_AccountMustBeTheCallers: attributes.account must be one of
-// the caller's projects. Nothing enforces
-// it: jobspec.Options.CheckAccount was never set by cmd/htcondor-iri
-// (newAPCompute), and its signature carried no caller to check against,
-// so the Backend accepted any well-formed account name and wrote it into
-// the job's accounting attribute (ProjectName, or accounting_group).
-// Expected: an account that is not one of the caller's projects is a 422
-// naming attributes.account.
-func TestReview_AccountMustBeTheCallers(t *testing.T) {
+// TestAccountMustBeTheCallers: attributes.account, which becomes the
+// job's accounting attribute (ProjectName, or accounting_group), must be
+// one of the caller's projects. Any other account is a 422 naming
+// attributes.account.
+func TestAccountMustBeTheCallers(t *testing.T) {
 	e := newEnv(t)
 	spec := echoSpec("x")
 	spec.Attributes.Account = ptr("someone-elses-project")

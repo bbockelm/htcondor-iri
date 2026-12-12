@@ -216,7 +216,7 @@ const (
 	NotYetValid Bad = "not-yet-valid" // nbf an hour from now
 	AlgNone     Bad = "alg-none"      // unsigned, alg "none"
 	// HS256PublicKey is HMAC-SHA256 keyed with the active key's public
-	// key in PEM form, the classic algorithm-confusion forgery.
+	// key in PEM form, which a verifier must refuse.
 	HS256PublicKey Bad = "hs256-pubkey"
 	// UnknownKid is signed by a key the JWKS never publishes.
 	UnknownKid Bad = "unknown-kid"

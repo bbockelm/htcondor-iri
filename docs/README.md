@@ -18,9 +18,10 @@ For people and programs that call the API.
 
 For the administrators of an AP or CE.
 
-- [Installing](operating/install.md): the RPM and the binary tarball.
+- [Installing](operating/install.md): the RPM, the binary tarball, and verifying a release's signatures.
 - [Co-located on an Access Point](operating/colocated.md): the server under the AP's `condor_master`.
 - [Off-host](operating/offhost.md): the server on its own host, trusted through a SciTokens issuer.
+- [Containers and Kubernetes](operating/container.md): the server image, with Docker and in a Kubernetes Deployment.
 - [HTCondor-CE](operating/ce.md): jobs routed to a batch system.
 - [htcondordb](operating/htcondordb.md): the mirror every deployment reads from.
 - [Authentication](operating/authentication.md): token providers and mapping tokens to local accounts.

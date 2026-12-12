@@ -471,9 +471,9 @@ func TestMapfileLine(t *testing.T) {
 			iss + ",alice@example.org": false,
 			iss + ",":                  false,
 			iss + "x,alice":            false,
-			"https://iri.example.org:8443/issuer/x,alice": false,
-			"https://iriXexample.org:8443/issuer,alice":   false,
-			"https://evil.example.org/" + iss + ",alice":  false,
+			"https://iri.example.org:8443/issuer/x,alice":     false,
+			"https://iriXexample.org:8443/issuer,alice":       false,
+			"https://elsewhere.example.org/" + iss + ",alice": false,
 		} {
 			if re.MatchString(name) != ok {
 				t.Errorf("%s: %q matched = %v", pat, name, !ok)

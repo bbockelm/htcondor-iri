@@ -28,7 +28,7 @@ GOTAGS   := embed_web
 # Server to validate with `make conformance`.
 IRI_BASE_URL ?= http://localhost:8443
 
-.PHONY: all help build build-bin build-noweb web web-install test-web htcondordb demo test-demo test test-race lint fmt vet spec generate conformance dist-bin tarballs packages checksums release-artifacts clean
+.PHONY: all help build build-bin build-noweb web web-install test-web htcondordb demo test-demo test-integration test-integration-linux test test-race lint fmt vet spec generate conformance dist-bin tarballs sboms packages checksums release-artifacts images image-server image-demo test-images clean
 
 all: build
 
@@ -69,6 +69,16 @@ demo: build htcondordb ## Run `htcondor-iri demo` (HTCondor's sbin and bin on PA
 test-demo: build htcondordb ## The demo end to end, and its browser login test (HTCondor on PATH)
 	IRI_DEMO_BROWSER=1 IRI_DEMO_BINARY=$(CURDIR)/$(BIN) IRI_DEMO_HTCONDORDB=$(CURDIR)/bin/htcondordb $(GO) test -count=1 -run TestDemo -v ./internal/demo/
 
+# Tier-1 integration tests: go test against a personal HTCondor, no Docker.
+TIER1_PKGS := $(shell grep '^\./' test/tier1/packages)
+
+test-integration: ## Tier-1 integration tests (test/tier1/packages): HTCondor on PATH; htcondordb from IRI_TEST_HTCONDORDB, PATH or bin/
+	IRI_REQUIRE_CONDOR=1 IRI_TEST_HTCONDORDB="$${IRI_TEST_HTCONDORDB:-$$(command -v htcondordb || echo $(CURDIR)/bin/htcondordb)}" \
+		$(GO) test -count=1 -v $(TIER1_PKGS)
+
+test-integration-linux: ## The tier-1 tests on Linux, in the AP test image as an ordinary user (Docker), as CI runs them
+	test/tier1/run.sh
+
 test: ## Unit tests
 	$(GO) test ./...
 
@@ -106,35 +116,53 @@ conformance: $(IRI_DOCS_DIR) ## Run IRI's site validator against IRI_BASE_URL (t
 		--sites $(IRI_BASE_URL)
 	@echo "Reports: $(IRI_DOCS_DIR)/verification/output/"
 
-# Release artifacts, all for Linux, in dist/:
-#   htcondor-iri_<version>_linux_<arch>.tar.gz          arch: amd64, arm64
+# Release artifacts, in dist/:
+#   htcondor-iri_<version>_<os>_<arch>.tar.gz          os: linux, darwin; arch: amd64, arm64
+#   htcondor-iri_<version>_<os>_<arch>.spdx.json       each tarball's SBOM (make sboms; syft)
 #   htcondor-iri-<version>-<release>.<dist>.<arch>.rpm  dist: el9, el10; arch: x86_64, aarch64
 #   htcondor-iri_<version>-<release>_<arch>.deb         arch: amd64, arm64
-#   SHA256SUMS
+#   SHA256SUMS                                         every other file in dist/
 # <version> is VERSION without its leading v; packaging/version.sh splits it
-# into the packages' version and release.
+# into the packages' version and release. The packages are Linux only.
 DIST_DIR     := dist
+DIST_OSES    ?= linux darwin
 DIST_ARCHES  ?= amd64 arm64
 RPM_DISTS    ?= el9 el10
 DIST_VERSION  = $(patsubst v%,%,$(VERSION))
 DIST_FILES   := LICENSE README.md examples
+SYFT         ?= syft
 
-dist-bin: web ## Static Linux binaries for DIST_ARCHES in dist/linux_<arch>/
-	@for arch in $(DIST_ARCHES); do \
-		GOOS=linux GOARCH=$$arch CGO_ENABLED=0 $(MAKE) --no-print-directory build-bin \
-			VERSION=$(VERSION) BIN=$(DIST_DIR)/linux_$$arch/htcondor-iri || exit 1; \
-	done
+dist-bin: web ## Static binaries for DIST_OSES and DIST_ARCHES in dist/<os>_<arch>/
+	@for os in $(DIST_OSES); do for arch in $(DIST_ARCHES); do \
+		GOOS=$$os GOARCH=$$arch CGO_ENABLED=0 $(MAKE) --no-print-directory build-bin \
+			VERSION=$(VERSION) BIN=$(DIST_DIR)/$${os}_$$arch/htcondor-iri || exit 1; \
+	done; done
 
 tarballs: dist-bin ## Tarballs: the binary, LICENSE, README.md, examples/
-	@set -e; for arch in $(DIST_ARCHES); do \
-		name=htcondor-iri_$(DIST_VERSION)_linux_$$arch; \
+	@set -e; for os in $(DIST_OSES); do for arch in $(DIST_ARCHES); do \
+		name=htcondor-iri_$(DIST_VERSION)_$${os}_$$arch; \
 		rm -rf $(DIST_DIR)/$$name; mkdir -p $(DIST_DIR)/$$name; \
-		cp $(DIST_DIR)/linux_$$arch/htcondor-iri $(DIST_DIR)/$$name/; \
+		cp $(DIST_DIR)/$${os}_$$arch/htcondor-iri $(DIST_DIR)/$$name/; \
 		cp -R $(DIST_FILES) $(DIST_DIR)/$$name/; \
 		tar -czf $(DIST_DIR)/$$name.tar.gz -C $(DIST_DIR) $$name; \
 		rm -rf $(DIST_DIR)/$$name; \
 		echo $(DIST_DIR)/$$name.tar.gz; \
-	done
+	done; done
+
+# Each SBOM lists the binary's Go modules (from its build information) and
+# the npm packages of the web interface embedded in it (web/package-lock.json,
+# without development dependencies).
+sboms: ## SPDX SBOMs of the binaries make dist-bin left, with syft (SYFT)
+	@set -e; for os in $(DIST_OSES); do for arch in $(DIST_ARCHES); do \
+		name=htcondor-iri_$(DIST_VERSION)_$${os}_$$arch; \
+		test -x $(DIST_DIR)/$${os}_$$arch/htcondor-iri || { echo "no $(DIST_DIR)/$${os}_$$arch/htcondor-iri: run make dist-bin" >&2; exit 1; }; \
+		rm -rf $(DIST_DIR)/.sbom; mkdir -p $(DIST_DIR)/.sbom/web; \
+		cp $(DIST_DIR)/$${os}_$$arch/htcondor-iri $(DIST_DIR)/.sbom/; \
+		cp $(WEB_DIR)/package.json $(WEB_DIR)/package-lock.json $(DIST_DIR)/.sbom/web/; \
+		$(SYFT) scan dir:$(DIST_DIR)/.sbom --quiet --source-name htcondor-iri --source-version $(DIST_VERSION) \
+			-o spdx-json=$(DIST_DIR)/$$name.spdx.json; \
+		echo $(DIST_DIR)/$$name.spdx.json; \
+	done; done; rm -rf $(DIST_DIR)/.sbom
 
 packages: dist-bin ## RPMs for RPM_DISTS and debs, with nfpm (packaging/nfpm.yaml)
 	@set -e; set -- $$(packaging/version.sh "$(VERSION)"); pv=$$1; pr=$$2; \
@@ -150,10 +178,37 @@ packages: dist-bin ## RPMs for RPM_DISTS and debs, with nfpm (packaging/nfpm.yam
 	done; \
 	rm -rf $(DIST_DIR)/.stage
 
-checksums: ## SHA256SUMS of the tarballs and packages in dist/
-	cd $(DIST_DIR) && shasum -a 256 *.tar.gz *.rpm *.deb > SHA256SUMS && cat SHA256SUMS
+checksums: ## SHA256SUMS of every file in dist/ (tarballs, packages, SBOMs)
+	cd $(DIST_DIR) && find . -maxdepth 1 -type f ! -name SHA256SUMS ! -name '.*' | sed 's|^\./||' | LC_ALL=C sort | \
+		xargs shasum -a 256 > SHA256SUMS && cat SHA256SUMS
 
-release-artifacts: tarballs packages checksums ## Everything a GitHub release carries
+release-artifacts: tarballs packages checksums ## The release's tarballs, packages and SHA256SUMS (no SBOMs or signatures)
+
+# Container images (packaging/images), from the Linux binaries make dist-bin
+# leaves. These targets build for the Docker host's architecture and load the
+# image into Docker; the release workflow builds both architectures and
+# pushes. IMAGE_TAG is the local tag.
+IMAGE_TAG    ?= dev
+IMAGE_ARCH   ?= $(shell docker version -f '{{.Server.Arch}}' 2>/dev/null || echo amd64)
+IMAGE_SERVER := ghcr.io/bbockelm/htcondor-iri
+IMAGE_DEMO   := ghcr.io/bbockelm/htcondor-iri-demo
+
+images: image-server image-demo ## Both container images, for this Docker host's architecture
+
+image-server: ## The server image, ghcr.io/bbockelm/htcondor-iri:$(IMAGE_TAG), from dist/linux_<arch>
+	test -x $(DIST_DIR)/linux_$(IMAGE_ARCH)/htcondor-iri || $(MAKE) dist-bin DIST_OSES=linux DIST_ARCHES=$(IMAGE_ARCH)
+	docker buildx build --load --platform linux/$(IMAGE_ARCH) -f packaging/images/server.Dockerfile \
+		--build-arg VERSION=$(DIST_VERSION) -t $(IMAGE_SERVER):$(IMAGE_TAG) .
+
+image-demo: ## The demo image, ghcr.io/bbockelm/htcondor-iri-demo:$(IMAGE_TAG), from dist/linux_<arch>
+	test -x $(DIST_DIR)/linux_$(IMAGE_ARCH)/htcondor-iri || $(MAKE) dist-bin DIST_OSES=linux DIST_ARCHES=$(IMAGE_ARCH)
+	docker buildx build --load --platform linux/$(IMAGE_ARCH) -f packaging/images/demo.Dockerfile \
+		--build-arg VERSION=$(DIST_VERSION) $$(packaging/images/build-args.sh | sed 's/^/--build-arg /') \
+		-t $(IMAGE_DEMO):$(IMAGE_TAG) .
+
+test-images: ## Smoke tests of both images (test/images/run.sh)
+	test/images/run.sh server $(IMAGE_SERVER):$(IMAGE_TAG)
+	test/images/run.sh demo $(IMAGE_DEMO):$(IMAGE_TAG)
 
 clean: ## Remove build outputs and caches
 	rm -rf bin dist $(CACHE_DIR) $(WEB_DIR)/.next $(WEB_DIR)/out
