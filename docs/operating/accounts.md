@@ -19,13 +19,13 @@ With `IRI_ACCOUNT_SOURCE = htcondor`, `IRI_ACCOUNT_PROJECT_MAP` names a file tha
 * /^lab_.*$/   shared-lab
 ```
 
-The first matching line wins. Project names are compared without regard to case. The server rereads the file when it changes; it must be readable by `htcondor-iri`. Without a map, a caller's only project is the one their token names.
+The first matching line wins. Project names are compared without regard to case. The server rereads the file when it changes; it must be readable by the server's account (`IRI_SERVICE_USER`: `condor` co-located, `htcondor-iri` off-host). Without a map, a caller's only project is the one their token names.
 
 A job's project is stored in the job attribute `IRI_ACCOUNT_ATTRIBUTE` (default `ProjectName`). On an AP, a submit whose `attributes.account` is not one of the caller's projects answers `422`.
 
 ## Holding `ProjectName` to a user's projects
 
-Users can set `ProjectName` on their own jobs with `condor_submit` and `condor_qedit`. The server never counts such a value as one of a user's projects, but a project's usage counts every job that names it, so any user can add to another project's usage unless the schedd refuses it. Use the same map on the AP:
+Users can set `ProjectName` on their own jobs with `condor_submit` and `condor_qedit`. The server never counts such a value as one of a user's projects, but a project's usage counts every job that names it, whoever submitted it. To have the schedd refuse a project outside the submitter's projects, use the same map on the AP:
 
 ```
 SCHEDD_CLASSAD_USER_MAP_NAMES = $(SCHEDD_CLASSAD_USER_MAP_NAMES) Projects

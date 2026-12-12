@@ -173,9 +173,9 @@ func (f *fixture) assertOutsideUnchanged(before map[string]string) {
 	}
 }
 
-// leaks reports whether res carries the outside secret in any encoding the
+// carriesOutside reports whether res carries the outside secret in any encoding the
 // operations use.
-func leaks(t *testing.T, res Result) bool {
+func carriesOutside(t *testing.T, res Result) bool {
 	t.Helper()
 	b, err := json.Marshal(res)
 	if err != nil {

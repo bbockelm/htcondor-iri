@@ -32,18 +32,14 @@ func sentAs(t *testing.T, value string) (adValue, stored, wire string) {
 	return adValue, stored, e.String()
 }
 
-// TestReview_SubmitStringRoundTrip: a string attribute written in a submit
-// file and submitted through golang-htcondor should be read back by the
-// schedd as the value the submit file gave it.
-//
-// golang-htcondor sends the new ClassAd syntax (`"C:\\temp"`) to a parser
-// of the old syntax, where a backslash is an ordinary character, so a
-// submit-file value with a backslash is stored with it doubled. That is
-// golang-htcondor's to fix. What this package controls is which strings it
-// writes into a submit file: only SubmitSafe ones, which arrive unchanged;
-// any other, the reviewer's backslash included, is set after the submit
-// as an Exact attribute through Literal.
-func TestReview_SubmitStringRoundTrip(t *testing.T) {
+// TestSubmitStringRoundTrip: Translate writes only SubmitSafe strings
+// into a submit file, and the schedd stores each of them as written. A
+// string with a backslash is not SubmitSafe: a submit-file value is sent
+// in the new ClassAd syntax (`"C:\\temp"`) and read by the schedd's
+// old-syntax parser, which stores the backslash doubled. Translate sets
+// such a string after the submit as an Exact attribute through Literal,
+// and the schedd stores it as given.
+func TestSubmitStringRoundTrip(t *testing.T) {
 	// Every SubmitSafe string round-trips through the submit file.
 	vals := []string{"", "café", "\u2028x", "😀", "\u00a0", "\ufffd", "a'b", "/*x*/", "x//y", "x # y", "{a}", "[b]"}
 	for r := rune(0x20); r < 0x7f; r++ {
@@ -64,14 +60,14 @@ func TestReview_SubmitStringRoundTrip(t *testing.T) {
 		t.Fatalf("only %d of %d values were SubmitSafe; the sweep proves little", safe, len(vals))
 	}
 
-	// The reviewer's value: not SubmitSafe, so it does not round-trip
+	// A value with a backslash is not SubmitSafe and does not round-trip
 	// through a submit file...
 	const v = `C:\temp`
 	if SubmitSafe(v) {
 		t.Fatalf("%q is SubmitSafe", v)
 	}
 	if _, stored, _ := sentAs(t, v); stored == v {
-		t.Logf("golang-htcondor now sends %q unchanged; SubmitSafe could admit backslashes", v)
+		t.Logf("%q is now stored as written through a submit file; SubmitSafe can accept backslashes", v)
 	}
 	// ...and Translate carries it as an Exact attribute instead, whose
 	// Literal the schedd reads back unchanged.

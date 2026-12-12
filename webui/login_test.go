@@ -178,15 +178,15 @@ func TestLoginWrongClientSecret(t *testing.T) {
 
 func TestLocalPath(t *testing.T) {
 	for in, want := range map[string]string{
-		"":                     "/activity",
-		"/admin":               "/admin",
-		"/activity/job/1.0?x":  "/activity/job/1.0?x",
-		"//evil.example.com/x": "/activity",
-		"/\\evil.example.com":  "/activity",
-		"https://evil.example": "/activity",
-		"javascript:alert(1)":  "/activity",
-		"admin":                "/activity",
-		"/a\r\nSet-Cookie: x":  "/activity",
+		"":                          "/activity",
+		"/admin":                    "/admin",
+		"/activity/job/1.0?x":       "/activity/job/1.0?x",
+		"//elsewhere.example.com/x": "/activity",
+		"/\\elsewhere.example.com":  "/activity",
+		"https://elsewhere.example": "/activity",
+		"javascript:alert(1)":       "/activity",
+		"admin":                     "/activity",
+		"/a\r\nSet-Cookie: x":       "/activity",
 	} {
 		if got := localPath(in); got != want {
 			t.Errorf("localPath(%q) = %q, want %q", in, got, want)
@@ -203,7 +203,7 @@ func TestLogout(t *testing.T) {
 	refused := []http.Header{
 		{},
 		{"X-Csrf-Token": {"wrong"}},
-		{"X-Csrf-Token": {csrf}, "Origin": {"https://evil.example.com"}},
+		{"X-Csrf-Token": {csrf}, "Origin": {"https://elsewhere.example.com"}},
 		{"X-Csrf-Token": {csrf}, "Sec-Fetch-Site": {"cross-site"}},
 		{"X-Csrf-Token": {csrf}, "Origin": {origin}, "Sec-Fetch-Site": {"same-site"}},
 	}

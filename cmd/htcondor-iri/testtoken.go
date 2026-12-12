@@ -16,12 +16,14 @@ import (
 	"github.com/htcondor/cedar/security"
 	cedarserver "github.com/htcondor/cedar/server"
 	htcondor "github.com/htcondor/golang-htcondor"
+	"github.com/htcondor/golang-htcondor/audit"
 	htcconfig "github.com/htcondor/golang-htcondor/config"
 
 	"github.com/bbockelm/htcondor-iri/auth"
 	"github.com/bbockelm/htcondor-iri/auth/amsc"
 	"github.com/bbockelm/htcondor-iri/auth/testtoken"
 	"github.com/bbockelm/htcondor-iri/internal/config"
+	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
 )
 
 // registerTestTokenCommand registers the test-token key installation on
@@ -29,8 +31,9 @@ import (
 // configuration and authenticator chain as they are now (the chain nil
 // when no provider is configured); it is called for every request, so a
 // reconfiguration applies at once. The command answers only while
-// IRI_TEST_TOKENS is true, and srv must have an Authorizer.
-func registerTestTokenCommand(srv *cedarserver.Server, current func() (*config.Config, *auth.Chain), log *slog.Logger) error {
+// IRI_TEST_TOKENS is true, and srv must have an Authorizer. record, when
+// set, records each request in the daemon's audit journal.
+func registerTestTokenCommand(srv *cedarserver.Server, current func() (*config.Config, *auth.Chain), log *slog.Logger, record func(context.Context, audit.AppEvent)) error {
 	return testtoken.Register(srv, testtoken.Options{
 		Installer: func() testtoken.Installer {
 			if _, chain := current(); chain != nil {
@@ -47,7 +50,7 @@ func registerTestTokenCommand(srv *cedarserver.Server, current func() (*config.C
 			return cfg == nil || cfg.TestTokensLocalOnly
 		},
 		Logger: log,
-		Audit:  auditTestKeyInstall(log),
+		Audit:  auditTestKeyInstall(log, record),
 	})
 }
 
@@ -63,11 +66,14 @@ func applyTestTokenSetting(cfg *config.Config, chain *auth.Chain, log *slog.Logg
 	}
 }
 
-// auditTestKeyInstall records each test-token request, installed or
-// refused. This is the call site for the daemon's audit journal; until the
-// daemon has one, the record goes to the server's log.
-func auditTestKeyInstall(log *slog.Logger) func(testtoken.Event) {
+// auditTestKeyInstall records each test-token request (query, install,
+// remove), done or refused, in the daemon's audit journal (record) as
+// app.iri.testkey, and in the server's log.
+func auditTestKeyInstall(log *slog.Logger, record func(context.Context, audit.AppEvent)) func(testtoken.Event) {
 	return func(ev testtoken.Event) {
+		if record != nil {
+			record(context.Background(), testKeyEvent(ev))
+		}
 		attrs := []any{
 			"action", ev.Action, "provider", ev.Provider, "subject", ev.Subject,
 			"kid", ev.KeyID, "alg", ev.Algorithm, "peer", ev.Peer, "user", ev.User,
@@ -80,6 +86,29 @@ func auditTestKeyInstall(log *slog.Logger) func(testtoken.Event) {
 		}
 		log.Info("audit: test-token key installation", attrs...)
 	}
+}
+
+// testKeyEvent is ev as an audit event: Actor is the peer's
+// authenticated identity, Subject the key id; never a key or a token.
+func testKeyEvent(ev testtoken.Event) audit.AppEvent {
+	e := audit.AppEvent{
+		Time: ev.Time, Type: iriaudit.TestKey, Actor: ev.User, Peer: ev.Peer, Subject: ev.KeyID,
+		Outcome: audit.OutcomeSuccess,
+		Details: map[string]any{"Action": ev.Action, "Provider": ev.Provider},
+	}
+	if ev.Subject != "" {
+		e.Details["TokenSubject"] = ev.Subject
+	}
+	if ev.Algorithm != "" {
+		e.Details["Algorithm"] = ev.Algorithm
+	}
+	if !ev.Expires.IsZero() {
+		e.Details["Expires"] = ev.Expires.Unix()
+	}
+	if ev.Err != "" {
+		e.Outcome, e.Reason, e.Error = audit.OutcomeDenied, "refused", ev.Err
+	}
+	return e
 }
 
 // claimFlags collects repeated -claim k=v flags.

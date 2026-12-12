@@ -16,9 +16,11 @@
 | `all three are needed to mint IDTOKENs` | Co-located: `SEC_PASSWORD_DIRECTORY`, `TRUST_DOMAIN` or `UID_DOMAIN` is set to nothing. |
 | `reading the IDTOKEN signing key` | Co-located: `$(SEC_PASSWORD_DIRECTORY)/POOL` is missing. HTCondor's AP installation (`get_htcondor`, or `condor_store_cred add -c` with the pool password) puts it there. |
 | `no key pair is readable` | `IRI_TLS_CERTIFICATE_FILE` and `IRI_TLS_KEY_FILE`, or the host's `AUTH_SSL_SERVER_CERTFILE` and `AUTH_SSL_SERVER_KEYFILE` when those are unset, name no pair the server can read ([HTTPS](colocated.md#https)). Off-host the server reads them as `htcondor-iri`. |
-| `cannot give up root` | `IRI_SERVICE_USER` (default `htcondor-iri`) does not exist. |
+| `IRI_SERVICE_USER: looking up` | `IRI_SERVICE_USER` (default `condor` co-located, `htcondor-iri` off-host) does not exist. |
 | `cannot listen` | `IRI_LISTEN` is in use, the TLS files do not hold a certificate and its key, or (`permission denied`) its port is below 1024 and the server started neither as root nor with `CAP_NET_BIND_SERVICE`. |
 | Nothing in `IRI_LOG`, and `condor_master` restarts `IRI` every few seconds | `IRI_LOG` is set to nothing or not writable, or the configuration was refused before the log opened, so the error went to `/dev/null`; run `sudo htcondor-iri serve` by hand to see it. |
+| `IRI_LOG: ... not writable` or `owned by uid` | `IRI_LOG`, `IRI_AUDIT_LOG` or `IRI_ADDRESS_FILE` is in a directory `IRI_SERVICE_USER` cannot write, or is a symbolic link; use `$(LOG)`, or a directory that account owns. |
+| `condor_restart -daemon IRI` says `Can't find address for local IRI` | `IRI_ADDRESS_FILE` is not set. |
 | `SciTokens issuer setup failed` | Off-host: the keystore cannot be opened with the host's signing keys, or the signing algorithm cannot be presented by this build. `holds no readable signing key` means the keystore exists but its signing key is gone: restore it from the backup. |
 | `IRI_ACCOUNT_SOURCE = htcondor needs htcondordb` | htcondordb cannot be found; set `COLLECTOR_HOST` or `IRI_HTCONDORDB_ADDRESS`. |
 
@@ -27,7 +29,7 @@
 | Answer | Look at |
 |---|---|
 | `401` for every token | The token's `iss` must equal a provider's `ISSUER` exactly, and every `aud` value must be in its `AUDIENCE`. Run `serve -debug` to see the reason. |
-| `401` for some users | The AmSC project or the OIDC identity is not in the provider's map, or `allowed_sub` leaves the user out. The map must be readable by `htcondor-iri`. |
+| `401` for some users | The AmSC project or the OIDC identity is not in the provider's map, or `allowed_sub` leaves the user out. The map must be readable by the server's account (`IRI_SERVICE_USER`: `condor` co-located, `htcondor-iri` off-host). |
 | `422` on submit naming `directory` or a path | The path is not under any `IRI_FILESYSTEM_<name>_ROOT`. |
 | `422` naming `attributes.account` | The project is not one of the caller's (`GET /account/projects`); check `IRI_ACCOUNT_PROJECT_MAP`. |
 | `422` naming `attributes.queue_name` | AP: add the name to `IRI_COMPUTE_<name>_QUEUE`. CE: no route accepts the job; check the routes with `condor_ce_job_router_info`. |

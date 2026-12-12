@@ -239,7 +239,7 @@ func checkLocalUniverse(ctx context.Context, r *Report, e *Env) {
 		r.Pass(g, "local-universe", "START_LOCAL_UNIVERSE admits %s and refuses other local-universe jobs", what)
 	case cfg.Backend == config.BackendCE:
 		r.Fail(g, "local-universe", ceFix,
-			"START_LOCAL_UNIVERSE admits any local-universe job, so anyone who can submit to the CE runs programs on the CE host: %s", expr)
+			"START_LOCAL_UNIVERSE admits any local-universe job, not only the server's task jobs: %s", expr)
 	default:
 		r.Pass(g, "local-universe", "START_LOCAL_UNIVERSE admits task jobs (%s fsop <op>), and other local-universe jobs as an AP normally does", exe)
 	}

@@ -100,7 +100,7 @@ func TestConnRemote(t *testing.T) {
 		t.Error("compute built without a connection")
 	}
 
-	iss, closeIssuer, err := remoteIssuer(context.Background(), cfg, log)
+	iss, closeIssuer, err := remoteIssuer(context.Background(), cfg, log, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

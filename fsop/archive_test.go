@@ -106,7 +106,7 @@ func TestCompressExtract(t *testing.T) {
 	wantKind(t, err, KindInvalid)
 }
 
-// tarEntry describes one member of a crafted archive.
+// tarEntry describes one member of a test archive.
 type tarEntry struct {
 	name, link, body string
 	typ              byte

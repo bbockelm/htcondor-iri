@@ -11,14 +11,11 @@ import (
 	"github.com/bbockelm/htcondor-iri/test/tokenissuer"
 )
 
-// TestReview_DiscoveryOutageIsRateLimited: once the cached discovery
+// TestDiscoveryOutageIsRateLimited: once the cached discovery
 // document is older than the cache TTL and the issuer's discovery endpoint
-// is failing, every Verify refetches the document (algorithms() and
-// jwksURL() both call Discovery, and a failed refetch does not reset the
-// clock), so each request waits on the issuer for up to the HTTP timeout.
-// Expected: refetches during an outage obey MinRefreshInterval like JWKS
-// refetches do — at most one or two for a burst of requests at one instant.
-func TestReview_DiscoveryOutageIsRateLimited(t *testing.T) {
+// is failing, refetches of the document obey MinRefreshInterval like JWKS
+// refetches do: at most one or two for a burst of requests at one instant.
+func TestDiscoveryOutageIsRateLimited(t *testing.T) {
 	clk := &clock{t: time.Unix(1_800_000_000, 0)}
 	iss, err := tokenissuer.New(tokenissuer.Options{Now: clk.Now})
 	if err != nil {
@@ -76,13 +73,11 @@ func mustMint(t *testing.T, iss *tokenissuer.Issuer) string {
 	return s
 }
 
-// TestReview_UnreachableIssuerIsRateLimited: before any key set has been
-// fetched (an issuer unreachable when the server starts), every token
-// naming the issuer — forged ones included, since nothing is verified yet —
-// makes the server fetch the discovery document and JWKS again. Expected:
-// fetch attempts obey MinRefreshInterval whether or not a key set is
-// cached.
-func TestReview_UnreachableIssuerIsRateLimited(t *testing.T) {
+// TestUnreachableIssuerIsRateLimited: before any key set has been
+// fetched (an issuer unreachable when the server starts), attempts to
+// fetch the discovery document and JWKS for tokens naming the issuer obey
+// MinRefreshInterval, as they do once a key set is cached.
+func TestUnreachableIssuerIsRateLimited(t *testing.T) {
 	clk := &clock{t: time.Unix(1_800_000_000, 0)}
 	iss, err := tokenissuer.New(tokenissuer.Options{Now: clk.Now})
 	if err != nil {

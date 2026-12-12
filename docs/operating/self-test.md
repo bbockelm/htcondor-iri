@@ -81,7 +81,7 @@ The server is reached at `-url`, or at `IRI_PUBLIC_URL`, or at `IRI_LISTEN` on t
 
 ## Test tokens
 
-`htcondor-iri test-token` mints a token the running server accepts as if a configured provider had issued it, for a subject the operator names. It makes a new key pair and asks the server, over its HTCondor command port, to trust the public key for that provider's issuer until the token expires. The server holds the key in memory only and logs its installation and removal. A request authenticated with it is logged with `test_key=<kid>`.
+`htcondor-iri test-token` mints a token the running server accepts as if a configured provider had issued it, for a subject the operator names. It makes a new key pair and asks the server, over its HTCondor command port, to trust the public key for that provider's issuer until the token expires. The server holds the key in memory only and records its installation and removal, and every refused request, in its log and its [audit journal](colocated.md#audit-journal) (`app.iri.testkey`). A request authenticated with it is logged with `test_key=<kid>`.
 
 ```sh
 sudo htcondor-iri test-token -provider cilogon -sub http://cilogon.org/serverA/users/1234 > token.jwt
@@ -106,6 +106,6 @@ Limits:
 - A test key signs API bearer tokens only; an ID token it signed is refused for a [web interface](web-interface.md) login.
 - A test key's id starts with `iri-test-`. A key id the provider's issuer publishes is never installed, and a key the issuer starts publishing under the same id takes precedence.
 
-`IRI_TEST_TOKENS` is off by default: a token minted this way acts as any unprivileged user the provider maps, which `ADMINISTRATOR` does not otherwise grant. Set it on test deployments, or for the duration of a test, and restart the server; `self-test` warns while it is on. Restarting with it off removes every test key.
+`IRI_TEST_TOKENS` is off by default: a token minted this way acts as any unprivileged user the provider maps, which `ADMINISTRATOR` does not otherwise grant. Set it on test deployments, or for the duration of a test, and run `condor_reconfig` (off-host, `systemctl reload htcondor-iri`); `self-test` warns while it is on. Turning it off and reconfiguring removes every test key, as does a restart. A reconfig that changes the `IRI_AUTH_*` settings replaces the providers and their test keys with them.
 
 `self-test -e2e -user NAME` uses a test token with subject `NAME` for the first provider, and removes its key when it finishes; `-provider`, `-sub` and `-claim` choose others.
