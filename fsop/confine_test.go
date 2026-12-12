@@ -149,7 +149,7 @@ func TestConfinement(t *testing.T) {
 						if err == nil && leaks(t, res) {
 							t.Errorf("result carries data from outside the root: %s", mustJSON(t, res))
 						}
-						if set.through && err == nil && !(oc.name == "symlink" && field == "path") {
+						if set.through && err == nil && (oc.name != "symlink" || field != "path") {
 							// A link's content is not resolved when it
 							// is made, as with ln -s.
 							t.Errorf("succeeded: %s", mustJSON(t, res))

@@ -28,8 +28,8 @@ func TestPermissionDenied(t *testing.T) {
 	chmod("closed", 0)
 	chmod("ro", 0o555)
 	t.Cleanup(func() {
-		os.Chmod(f.local("closed"), 0o755)
-		os.Chmod(f.local("ro"), 0o755)
+		_ = os.Chmod(f.local("closed"), 0o755)
+		_ = os.Chmod(f.local("ro"), 0o755)
 	})
 	if err := os.WriteFile(f.local("a.tar.gz"), makeTarGz(t, []tarEntry{{name: "x", body: "x"}}), 0o644); err != nil {
 		t.Fatal(err)

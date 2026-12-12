@@ -193,10 +193,7 @@ func isText(b []byte) bool {
 	for len(b) > 0 {
 		r, size := utf8.DecodeRune(b)
 		if r == utf8.RuneError && size <= 1 {
-			if !utf8.FullRune(b) {
-				return true
-			}
-			return false
+			return !utf8.FullRune(b)
 		}
 		if r < 0x20 && r != '\n' && r != '\r' && r != '\t' && r != '\f' && r != '\b' && r != 0x1b {
 			return false
