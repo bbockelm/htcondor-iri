@@ -277,7 +277,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if !s.sameOrigin(r) || subtle.ConstantTimeCompare([]byte(r.Header.Get(csrfHeader)), []byte(sess.csrf)) != 1 {
+	if !s.csrfOK(r, sess) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "csrf"})
 		return
 	}

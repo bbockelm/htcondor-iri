@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/bbockelm/htcondor-iri/iri"
 )
@@ -31,7 +33,17 @@ const tryDir = "iri-try"
 // handleTryDocument answers the API document with the session's user's
 // values filled in.
 func (s *Server) handleTryDocument(w http.ResponseWriter, r *http.Request, sess *session) {
+	// The page asks with its CSRF token, so another site cannot make the
+	// server do these reads.
+	if !s.csrfOK(r, sess) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "csrf"})
+		return
+	}
 	if s.apiUnavailable(w) {
+		return
+	}
+	if doc, ok := s.tryCache.get(sess.sid, s.now()); ok {
+		writeJSON(w, http.StatusOK, doc)
 		return
 	}
 	a, err := s.callAPI(r, sess, http.MethodGet, iri.APIPrefix+"/openapi.json", nil)
@@ -46,7 +58,47 @@ func (s *Server) handleTryDocument(w http.ResponseWriter, r *http.Request, sess 
 	}
 	v := s.tryValues(r, sess)
 	fillDocument(doc, v)
+	s.tryCache.put(sess.sid, doc, s.now())
 	writeJSON(w, http.StatusOK, doc)
+}
+
+// tryCacheLife is how long a user's filled document is reused.
+const tryCacheLife = time.Minute
+
+// tryCache keeps each session's filled document for tryCacheLife: a
+// filled document costs a dozen reads of the API.
+type tryCache struct {
+	mu sync.Mutex
+	m  map[string]tryEntry
+}
+
+type tryEntry struct {
+	doc map[string]any
+	at  time.Time
+}
+
+func (c *tryCache) get(sid string, now time.Time) (map[string]any, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.m[sid]
+	if !ok || now.Sub(e.at) >= tryCacheLife {
+		return nil, false
+	}
+	return e.doc, true
+}
+
+func (c *tryCache) put(sid string, doc map[string]any, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m == nil {
+		c.m = map[string]tryEntry{}
+	}
+	for k, e := range c.m {
+		if now.Sub(e.at) >= tryCacheLife {
+			delete(c.m, k)
+		}
+	}
+	c.m[sid] = tryEntry{doc: doc, at: now}
 }
 
 // tryValues are the user's own values the examples use.
@@ -102,8 +154,8 @@ func (s *Server) tryValues(r *http.Request, sess *session) tryValues {
 	}
 	if len(v.Compute) > 0 {
 		base := iri.APIPrefix + "/compute/status/" + url.PathEscape(v.Compute[0])
-		v.Job = newestID(list(http.MethodPost, base+"?historical=true&limit=500", map[string]any{}))
-		v.QueuedJob = newestID(list(http.MethodPost, base+"?historical=false&limit=500", map[string]any{}))
+		v.Job = newestID(list(http.MethodPost, base+"?historical=true&limit=50", map[string]any{}))
+		v.QueuedJob = newestID(list(http.MethodPost, base+"?historical=false&limit=50", map[string]any{}))
 	}
 	v.Task = newestID(list(http.MethodGet, iri.APIPrefix+"/task", nil))
 	v.Project = first(list(http.MethodGet, iri.APIPrefix+"/account/projects", nil), "id")

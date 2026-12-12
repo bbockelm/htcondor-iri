@@ -114,6 +114,8 @@ type env struct {
 	srv    *Server
 	http   *httptest.Server
 	mirror *fakeMirror
+	// mapfile is the login provider's mapfile.
+	mapfile string
 }
 
 func newEnv(t *testing.T, mod ...func(*Options)) *env {
@@ -135,7 +137,7 @@ func newEnv(t *testing.T, mod ...func(*Options)) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &env{t: t, iss: iss, mirror: &fakeMirror{ads: map[string][]string{
+	e := &env{t: t, iss: iss, mapfile: mapfile, mirror: &fakeMirror{ads: map[string][]string{
 		tableJobs: {
 			jobAd("alice", 101, 2, 0, "alice-running"),
 			jobAd("bob", 102, 1, 0, "bob-queued"),

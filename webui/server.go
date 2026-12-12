@@ -104,8 +104,10 @@ type Server struct {
 	act      *activity
 	pages    http.Handler
 	mux      *http.ServeMux
-	// api is the API handler Mount was given; test jobs call it.
-	api http.Handler
+	// api is the API handler Mount was given; the API reference's example
+	// fill calls it.
+	api      http.Handler
+	tryCache tryCache
 }
 
 // New returns the web interface.
@@ -318,6 +320,9 @@ func (s *Server) user(next func(http.ResponseWriter, *http.Request, *session)) h
 			return
 		}
 		if s.throttled(w, r, sess) {
+			return
+		}
+		if !s.remap(w, r, sess, false) {
 			return
 		}
 		next(w, r, sess)

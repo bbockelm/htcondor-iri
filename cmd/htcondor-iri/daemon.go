@@ -32,6 +32,7 @@ import (
 	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
 	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 	"github.com/bbockelm/htcondor-iri/internal/safefs"
+	"github.com/bbockelm/htcondor-iri/internal/websessions"
 	"github.com/bbockelm/htcondor-iri/iri"
 	"github.com/bbockelm/htcondor-iri/principal"
 	"github.com/bbockelm/htcondor-iri/webui"
@@ -512,6 +513,9 @@ func (s *server) commandServer(cfg *config.Config) (net.Listener, *cedarserver.S
 		srv.Handle(cmd, fn, perms...)
 	}
 	handle(daemoncmd.RecordEvent, daemoncmd.Names[daemoncmd.RecordEvent], daemoncmd.RecordEventHandler(s.rec.Record), "ADMINISTRATOR")
+	handle(daemoncmd.RevokeWebSessions, daemoncmd.Names[daemoncmd.RevokeWebSessions], websessions.Handler(websessions.Options{
+		Revoker: s.webRevoker, Logger: s.log, Audit: webSessionsAudit(s.rec.Record),
+	}), websessions.Permission)
 	daemoncmd.Install(&daemoncmd.Context{
 		Handle: handle, Server: srv, Record: s.rec.Record, Logger: s.log,
 		Config: s.cfg.Load,

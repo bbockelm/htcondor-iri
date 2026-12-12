@@ -229,6 +229,13 @@ func WithRequest(ctx context.Context, r *Request) context.Context {
 	return context.WithValue(ctx, requestKey{}, r)
 }
 
+// Detach returns ctx without the request it carries: what is done with it
+// (the web interface's own calls to the API handler, made inside a request
+// already charged) is not charged again.
+func Detach(ctx context.Context) context.Context {
+	return context.WithValue(ctx, requestKey{}, (*Request)(nil))
+}
+
 func requestFrom(ctx context.Context) *Request {
 	r, _ := ctx.Value(requestKey{}).(*Request)
 	return r

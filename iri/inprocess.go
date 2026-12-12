@@ -33,7 +33,8 @@ func NewInProcessRequest(ctx context.Context, method, target string, body io.Rea
 	b := make([]byte, 32)
 	_, _ = rand.Read(b) // crypto/rand.Read never fails
 	token := base64.RawURLEncoding.EncodeToString(b)
-	ctx = context.WithValue(ctx, inProcessKey{}, &inProcessCall{token: token, p: p})
+	// The request that makes the call was charged; the call is not.
+	ctx = context.WithValue(ratelimit.Detach(ctx), inProcessKey{}, &inProcessCall{token: token, p: p})
 	r, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
 		return nil, err

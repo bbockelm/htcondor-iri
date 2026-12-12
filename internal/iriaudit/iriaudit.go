@@ -41,6 +41,7 @@ const (
 	Allocation        = "app.iri.allocation"
 	PrivilegesDropped = "app.iri.privileges.dropped"
 	TestKey           = "app.iri.testkey"
+	WebSessions       = "app.iri.web.sessions.revoke"
 )
 
 // Reasons.

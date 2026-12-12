@@ -43,6 +43,18 @@ The provider must read the issuer's discovery document, which names the authoriz
 
 A login lasts `IRI_WEB_SESSION_LIFETIME`. Logins are saved in `web-sessions.json` in `IRI_STATE_DIR` (mode 0600, the service account's), so they outlive a restart; the file holds a hash of each session cookie, never the cookie. An account has at most 20 logins at once: a new one ends its oldest.
 
+The pages call the API with session tokens: 5-minute bearer tokens the server mints for the login, accepted only by this server and only while the login lasts. The access log marks their requests `via=web-session`, with a prefix of the session's hash.
+
+Each token mint, and each page request at most every 5 minutes, maps the login's identity again through the provider's mapfile and mapping service. A login that no longer maps to its account ends.
+
+To end every login of an account at once, and with them its session tokens:
+
+```
+htcondor-iri web sessions revoke -user alice
+```
+
+It needs `ADMINISTRATOR` authorization on the server's command port, and is recorded in the audit journal as `app.iri.web.sessions.revoke`.
+
 ## Activity
 
 The activity pages read the jobs and their history from [htcondordb](htcondordb.md), as the server's own account, and show only those whose `Owner` is the logged-in user. History holds the jobs that left the queue within `IRI_WEB_ACTIVITY_WINDOW`. One read takes at most 5000 jobs and tasks from the queue and 5000 from history, the newest; when more match, the page says so. Without htcondordb the pages say activity is unavailable.

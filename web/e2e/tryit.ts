@@ -67,7 +67,7 @@ export async function runDefaults(req: APIRequestContext): Promise<Outcome[]> {
   const mint = await req.post('/web/api/token', { headers: { 'X-CSRF-Token': csrf } });
   expect(mint.status()).toBe(200);
   const token: string = (await mint.json()).access_token;
-  const docResp = await req.get('/web/api/openapi.json');
+  const docResp = await req.get('/web/api/openapi.json', { headers: { 'X-CSRF-Token': csrf } });
   expect(docResp.status()).toBe(200);
   const doc = await docResp.json();
 

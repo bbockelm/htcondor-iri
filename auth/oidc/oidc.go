@@ -175,6 +175,18 @@ func (a *Authenticator) mapClaims(ctx context.Context, claims jwtauth.Claims) (p
 	}, nil
 }
 
+// Remap maps an identity this provider verified earlier (a web login's
+// issuer and subject) again, through the mapfile and then the mapping
+// service, as a token with that iss and sub would be. The mapping service
+// sees only those two claims. It returns ErrUnmapped when the identity
+// maps to no account now.
+func (a *Authenticator) Remap(ctx context.Context, issuer, subject string) (string, error) {
+	if subject == "" {
+		return "", ErrMissingSubject
+	}
+	return a.mapUser(ctx, jwtauth.Claims{Issuer: issuer, Subject: subject, Raw: map[string]any{"iss": issuer, "sub": subject}}, subject)
+}
+
 // Verifier returns the token verifier, whose key source takes temporary
 // keys.
 func (a *Authenticator) Verifier() *jwtauth.Verifier { return a.verifier }

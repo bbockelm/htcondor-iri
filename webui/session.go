@@ -58,6 +58,9 @@ type session struct {
 	// sid names the session in its session tokens: a hash of its key,
 	// which is itself a hash of the cookie.
 	sid string
+	// mapped is when the login's identity last mapped to p.LocalUser;
+	// zero for a session loaded from the file. Guarded by sessions.mu.
+	mapped time.Time
 }
 
 type sessionKey = [32]byte
@@ -124,7 +127,7 @@ func (s *sessions) close() {
 func (s *sessions) create(p principal.Principal) (id string, sess *session) {
 	id = randomToken()
 	now := s.now()
-	sess = &session{p: p, csrf: randomToken(), created: now, expires: now.Add(s.life)}
+	sess = &session{p: p, csrf: randomToken(), created: now, expires: now.Add(s.life), mapped: now}
 	key := sha256.Sum256([]byte(id))
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -192,6 +195,44 @@ func (s *sessions) bySid(sid string) (*session, bool) {
 		return nil, false
 	}
 	return sess, true
+}
+
+// mappedSince is when sess's identity last mapped to its account.
+func (s *sessions) mappedSince(sess *session) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return sess.mapped
+}
+
+// remapped records that sess's identity maps to its account now.
+func (s *sessions) remapped(sess *session, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess.mapped = now
+}
+
+// end ends sess.
+func (s *sessions) end(sess *session) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if key, ok := s.bySID[sess.sid]; ok {
+		s.drop(key)
+		s.save(nil, []sessionKey{key})
+	}
+}
+
+// revokeUser ends every session of user and returns how many there were.
+func (s *sessions) revokeUser(user string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	keys := slices.Clone(s.byUser[user])
+	for _, k := range keys {
+		s.drop(k)
+	}
+	if len(keys) > 0 {
+		s.save(nil, keys)
+	}
+	return len(keys)
 }
 
 // remove ends the session the request's cookie names.

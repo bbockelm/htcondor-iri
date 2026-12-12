@@ -15,6 +15,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 
+	"github.com/bbockelm/htcondor-iri/auth/oidc"
 	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 	"github.com/bbockelm/htcondor-iri/principal"
 )
@@ -109,7 +110,7 @@ func (t *sessionTokens) Authenticate(_ context.Context, raw string) (principal.P
 		return principal.Principal{}, errors.New("the session of this session token has ended")
 	}
 	p := sess.p
-	p.Session = true
+	p.Session = sess.sid[:12]
 	return p, nil
 }
 
@@ -121,6 +122,9 @@ func (s *Server) SessionTokens() principal.Authenticator { return s.tokens }
 func (s *Server) handleToken(w http.ResponseWriter, r *http.Request, sess *session) {
 	if !s.csrfOK(r, sess) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "csrf"})
+		return
+	}
+	if !s.remap(w, r, sess, true) {
 		return
 	}
 	if ok, wait := s.tokens.mints.Take(sess.sid, s.now()); !ok {
@@ -139,4 +143,45 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request, sess *sessi
 		"expires_at":   exp.Unix(),
 		"user":         sess.p.LocalUser,
 	})
+}
+
+// remapInterval is how long a session's mapping is trusted before the
+// web routes map its identity again; every token mint maps it again.
+const remapInterval = 5 * time.Minute
+
+// remap maps the session's login identity again (the provider's mapfile,
+// then its mapping service), every token mint (force) and otherwise at
+// most every remapInterval. An identity that no longer maps to the
+// session's account ends the session: 401. A mapping that cannot be read
+// now answers 503 and keeps the session. It reports whether to go on.
+func (s *Server) remap(w http.ResponseWriter, r *http.Request, sess *session, force bool) bool {
+	now := s.now()
+	if !force && now.Sub(s.sessions.mappedSince(sess)) < remapInterval {
+		return true
+	}
+	user, err := s.o.Login.Provider.Remap(r.Context(), sess.p.Issuer, sess.p.Subject)
+	switch {
+	case err == nil && user == sess.p.LocalUser:
+		s.sessions.remapped(sess, now)
+		return true
+	case err == nil || errors.Is(err, oidc.ErrUnmapped):
+		s.log.InfoContext(r.Context(), "web session ended: the login no longer maps to its account",
+			"user", sess.p.LocalUser, "now", user, "issuer", sess.p.Issuer, "subject", sess.p.Subject)
+		s.sessions.end(sess)
+		setCookie(w, sessionCookie, "", 0)
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "session_ended"})
+		return false
+	default:
+		s.log.WarnContext(r.Context(), "web session: the login's mapping cannot be read", "user", sess.p.LocalUser, "error", err)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Your account mapping cannot be checked right now; retry later."})
+		return false
+	}
+}
+
+// RevokeUser ends every web session of user, and so every session token
+// minted for them, and returns how many sessions there were.
+func (s *Server) RevokeUser(user string) int {
+	n := s.sessions.revokeUser(user)
+	s.log.Info("web sessions revoked", "user", user, "sessions", n)
+	return n
 }

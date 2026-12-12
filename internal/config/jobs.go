@@ -40,6 +40,7 @@ var (
 		"owner": true, "user": true, "clusterid": true, "procid": true, "jobstatus": true,
 		"iwd": true, "cmd": true, "arguments": true, "environment": true, "out": true, "err": true, "in": true,
 		"irijob": true, "irijobspec": true, "irirequesthash": true, "idempotencykey": true,
+		"iritestjob": true, "iriresource": true, "irinotes": true, "iripending": true,
 	}
 )
 

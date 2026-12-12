@@ -248,6 +248,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if slot.p.TestKey != "" {
 				attrs = append(attrs, "test_key", slot.p.TestKey)
 			}
+			if slot.p.Session != "" {
+				attrs = append(attrs, "via", "web-session", "session", slot.p.Session)
+			}
 		}
 		h.log.InfoContext(r.Context(), "access", attrs...)
 	}()
@@ -316,15 +319,21 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, slot *principalS
 			return
 		}
 	}
-	if op.ID == "launchJob" && r.Header.Get(TestJobHeader) == "1" && slot.p != nil && slot.p.Session {
-		if ok, wait := h.testJobs.Take(slot.p.LocalUser, time.Now()); !ok {
+	if op.ID == "launchJob" && r.Header.Get(TestJobHeader) == "1" && slot.p != nil && slot.p.Session != "" {
+		// A test job is charged once the API has accepted it.
+		if ok, wait := h.testJobs.Peek(slot.p.LocalUser, time.Now()); !ok {
 			e := NewError(http.StatusTooManyRequests, "You have submitted %d test jobs recently; you can submit another in %d seconds.",
 				testJobRate.Burst, int(math.Ceil(wait.Seconds())))
 			e.Header = http.Header{"Retry-After": {strconv.Itoa(max(1, int(math.Ceil(wait.Seconds()))))}}
 			h.writeProblem(w, r, e)
 			return
 		}
-		r = r.WithContext(WithTestJob(r.Context()))
+		sw := &statusWriter{ResponseWriter: w}
+		h.api.ServeHTTP(sw, r.WithContext(WithTestJob(r.Context())))
+		if c := sw.code(); c >= 200 && c < 300 {
+			h.testJobs.Take(slot.p.LocalUser, time.Now())
+		}
+		return
 	}
 	h.api.ServeHTTP(w, r)
 }

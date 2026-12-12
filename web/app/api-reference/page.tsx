@@ -58,6 +58,7 @@ export default function APIReference() {
   const apiDoc = info.state === 'ok' ? info.data.openapi : null;
   const url = loading || !apiDoc ? null : session ? '/web/api/openapi.json' : apiDoc;
   const user = session?.user ?? '';
+  const csrf = session?.csrf_token ?? '';
   useEffect(() => {
     if (!url) return;
     let live = true;
@@ -76,6 +77,11 @@ export default function APIReference() {
           deepLinking: false,
           tryItOutEnabled: false,
           persistAuthorization: false,
+          // The filled document is asked for with the CSRF token.
+          requestInterceptor: (req: { url: string; headers: Record<string, string> }) => {
+            if (csrf && new URL(req.url, window.location.origin).pathname === '/web/api/openapi.json') req.headers['X-CSRF-Token'] = csrf;
+            return req;
+          },
         });
         if (!user) return;
         // Authorize now, and again a minute before each token expires.
@@ -99,7 +105,7 @@ export default function APIReference() {
       clearTimeout(timer);
       css.remove();
     };
-  }, [url, user]);
+  }, [url, user, csrf]);
   return (
     <section>
       <h1>API reference</h1>

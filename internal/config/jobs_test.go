@@ -39,6 +39,8 @@ func TestJobsKnobsRefused(t *testing.T) {
 		"IRI_JOB_RECENT_WINDOW": {"IRI_JOB_RECENT_WINDOW", "-5"},
 		"not key=JobAttribute":  {"IRI_CUSTOM_ATTRIBUTES", "novalue"},
 		"sets itself":           {"IRI_CUSTOM_ATTRIBUTES", "x=Owner"},
+		"test job mark":         {"IRI_CUSTOM_ATTRIBUTES", "x=IriTestJob"},
+		"resource":              {"IRI_CUSTOM_ATTRIBUTES", "x=iriresource"},
 		"listed twice":          {"IRI_CUSTOM_ATTRIBUTES", "x=A x=B"},
 		"bad attribute":         {"IRI_CUSTOM_ATTRIBUTES", "x=1A"},
 	}
@@ -48,6 +50,9 @@ func TestJobsKnobsRefused(t *testing.T) {
 		if !errors.As(err, &ce) {
 			t.Errorf("%v: err = %v, want a configuration error", kv, err)
 			continue
+		}
+		if want == "test job mark" || want == "resource" {
+			want = "sets itself"
 		}
 		if want == "bad attribute" {
 			want = "not key=JobAttribute"

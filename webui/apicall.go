@@ -18,7 +18,7 @@ import (
 // csrfOK reports whether a state-changing request carries the session's
 // CSRF token and comes from this site.
 func (s *Server) csrfOK(r *http.Request, sess *session) bool {
-	return s.sameOrigin(r) && subtle.ConstantTimeCompare([]byte(r.Header.Get(csrfHeader)), []byte(sess.csrf)) == 1
+	return sess.csrf != "" && s.sameOrigin(r) && subtle.ConstantTimeCompare([]byte(r.Header.Get(csrfHeader)), []byte(sess.csrf)) == 1
 }
 
 // apiAnswer is the API's answer to an in-process call.

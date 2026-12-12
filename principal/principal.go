@@ -20,9 +20,11 @@ type Principal struct {
 	// TestKey is the kid of the temporary verification key that accepted
 	// the token (a test token, `htcondor-iri test-token`), or "".
 	TestKey string
-	// Session is true for a web interface session token: the caller is a
-	// page of the web interface acting for its logged-in user.
-	Session bool
+	// Session is set for a web interface session token: the caller is a
+	// page of the web interface acting for its logged-in user, and this is
+	// a prefix of the session's hash, for logs. "" for any other
+	// credential.
+	Session string
 }
 
 // Authenticator verifies a bearer token and maps it to a local account.

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTryDocument(t *testing.T) {
@@ -22,9 +23,16 @@ func TestTryDocument(t *testing.T) {
 	if code := e.browser().getJSON("/web/api/openapi.json", nil); code != http.StatusUnauthorized {
 		t.Errorf("logged out: %d", code)
 	}
+	if code := alice.getJSON("/web/api/openapi.json", nil); code != http.StatusForbidden {
+		t.Errorf("without the CSRF token: %d", code)
+	}
 	var doc map[string]any
-	if code := alice.getJSON("/web/api/openapi.json", &doc); code != http.StatusOK {
-		t.Fatalf("document: %d", code)
+	resp := alice.do("GET", "/web/api/openapi.json", alice.csrf())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("document: %s", resp.Status)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+		t.Fatal(err)
 	}
 	paths := doc["paths"].(map[string]any)
 	param := func(path, method, name string) map[string]any {
@@ -64,9 +72,60 @@ func TestTryDocument(t *testing.T) {
 		}
 	}
 	// The API's own document is unchanged.
-	resp := alice.do("GET", "/api/v2/openapi.json", nil)
+	resp = alice.do("GET", "/api/v2/openapi.json", nil)
 	api, _ := io.ReadAll(resp.Body)
 	if strings.Contains(string(api), "/home/alice") || strings.Contains(string(api), "Examples are filled in") {
 		t.Error("the API's document carries the web interface's examples")
+	}
+}
+
+// TestTryDocumentCached: one document per session a minute; the reads
+// that fill it are not repeated.
+func TestTryDocumentCached(t *testing.T) {
+	now := time.Unix(1700001000, 0)
+	e := newAPIEnv(t, func(o *Options) { o.Now = func() time.Time { return now } })
+	alice := e.browser()
+	alice.login("alice-sub", "")
+	get := func() string {
+		t.Helper()
+		resp := alice.do("GET", "/web/api/openapi.json", alice.csrf())
+		raw, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("document: %s", resp.Status)
+		}
+		return string(raw)
+	}
+	first := get()
+	sleep := map[string]any{"name": "s", "executable": "/bin/sleep", "arguments": []string{"300"}}
+	if code, _ := e.api("POST", "/api/v2/compute/job/"+e.res, alice.token(), sleep, nil); code != http.StatusOK {
+		t.Fatal("submit")
+	}
+	if get() != first {
+		t.Error("the document was filled again within the minute")
+	}
+	now = now.Add(tryCacheLife)
+	if !strings.Contains(get(), `"500.0"`) {
+		t.Error("the document was not filled again after a minute")
+	}
+}
+
+// TestAsMeGone: no route forwards a path to the API any more, however
+// the path is encoded.
+func TestAsMeGone(t *testing.T) {
+	e := newAPIEnv(t)
+	alice := e.browser()
+	alice.login("alice-sub", "")
+	for _, p := range []string{
+		"/web/api/as-me/api/v2/account/whoami",
+		"/web/api/as-me/api/v2/%252e%252e/%252e%252e/web/api/session",
+		"/web/api/as-me/api/v2/compute/status/x%3Fy",
+		"/web/api/as-me/api/v2/compute/status/x%23y",
+		"/web/api/as-me/api/v2/%2e%2e/%2e%2e/web/api/session",
+	} {
+		resp := alice.do("GET", p, alice.csrf())
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode == http.StatusOK || strings.Contains(string(body), "csrf_token") || strings.Contains(string(body), `"alice"`) {
+			t.Errorf("%s: %s %s", p, resp.Status, body)
+		}
 	}
 }

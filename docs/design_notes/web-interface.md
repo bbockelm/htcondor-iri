@@ -11,7 +11,7 @@ The web interface is a browser client of the IRI API. Everything a client can do
 | `GET /web/api/activity`, `/web/api/activity/{kind}/{id}` | Jobs and tasks together, queue and history in one list, from htcondordb. |
 | `GET /web/api/events` | Live changes to that list (below). |
 | `/web/api/admin/*` | Every user's activity; the API has no administrator role. |
-| `GET /web/api/openapi.json` | The API's document with this user's values as examples. |
+| `GET /web/api/openapi.json` | The API's document with this user's values as examples (CSRF token required; kept a minute per session). |
 | `GET /web/api/info`, `/web/api/docs/*` | The deployment's name, limits and documentation. |
 
 Job and task details, submit, update and cancel, filesystem operations, status and account all go to `/api/v2`.
@@ -24,14 +24,17 @@ Session cookies do not authenticate `/api/*`: the API takes bearer tokens only. 
 - The token is a JWT signed with an ECDSA P-256 key the server makes at start and keeps in memory. `iss` is `<IRI_PUBLIC_URL>/web-session`, `aud` is `<IRI_PUBLIC_URL>`, `sub` is the local account, and it lasts 5 minutes. It names its session by a hash of the session ID (`sid`).
 - The API accepts it through one more authenticator, first in its list, that verifies the signature with that key and requires the session to still exist. The principal is the session's: the account the provider's mapfile gave at login, with no other rights. Logging out ends every token of the session; a restart ends them all, and the pages mint again.
 - The pages keep the token in memory only (not in storage that outlives the page), mint a new one a minute before it expires while the page is open, and mint again after a 401.
-- The API's limits count its requests per account, as for any client. `POST /web/api/token` is limited per session (10 a minute).
+- Each mint maps the login's issuer and subject again, through the provider's mapfile and then its mapping service (which then sees only those two claims); the web routes do the same at most every 5 minutes, and at the first use of a session read from the file. A login that no longer maps, or maps to another account, ends its session (401); a mapping that cannot be read answers 503 and keeps it.
+- The API's access log marks a session token's requests `via=web-session` with a prefix of the session's hash.
+- `htcondor-iri web sessions revoke -user NAME` ends every session of an account through the daemon's command port (ADMINISTRATOR, audited).
+- The API's limits count its requests per account, as for any client; the server's own in-process reads are not charged again. `POST /web/api/token` is limited per session (10 a minute).
 - The key never leaves the process and no keys are published: no other server accepts the tokens. Behind several replicas, a token works only on the replica that minted it; a shared key would need a shared store.
 
 Test jobs and the API reference first called the API handler in-process with a one-time credential carried by the request's context. That stays only for the server's own reads that fill the reference's examples; the pages use session tokens, and the API reference is authorized with one ("authorized as alice", renewed while the page is open).
 
 ## Test jobs
 
-Presets on the submit page (below): hello world, sleep N (1 to 600 s), exit N (0 to 255), and two nodes on an HTCondor-CE whose routes may pass multi-node jobs. They are JobSpecs like any other, sent to `POST /api/v2/compute/job/{resource_id}` with the session token and the header `X-IRI-Test-Job: 1`. The API honors that header only with a session token: the job gets `IriTestJob = true`, the activity and admin pages label it "test", and an account may submit 5 test jobs at once and one more each minute after that (429 with `Retry-After` beyond). A client with its own token cannot mark a job a test job.
+Presets on the submit page (below): hello world, sleep N (1 to 600 s), exit N (0 to 255), and two nodes on an HTCondor-CE whose routes may pass multi-node jobs. They are JobSpecs like any other, sent to `POST /api/v2/compute/job/{resource_id}` with the session token and the header `X-IRI-Test-Job: 1`. The API honors that header only with a session token: the job gets `IriTestJob = true`, the activity and admin pages label it "test", and an account may submit 5 test jobs at once and one more each minute after that, counted once the API accepts each (429 with `Retry-After` beyond). `IriTestJob` and `IriResource` cannot be the target of `IRI_CUSTOM_ATTRIBUTES`. A client with its own token cannot mark a job a test job.
 
 ## Live updates
 

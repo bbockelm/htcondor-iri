@@ -412,3 +412,25 @@ func TestGateCleanupNeverWaits(t *testing.T) {
 		}
 	})
 }
+
+// TestDetach: what runs on a detached context is not charged.
+func TestDetach(t *testing.T) {
+	now := t0
+	in := NewIncoming(IncomingConfig{Client: Rate{PerSecond: 1, Burst: 1}, Now: clock(&now)})
+	r, ref := in.Begin("192.0.2.1", false, Bearer)
+	if ref != nil {
+		t.Fatal(ref)
+	}
+	ctx := WithRequest(context.Background(), r)
+	if ref := Admit(ctx, "alice"); ref != nil {
+		t.Fatalf("first charge: %+v", ref)
+	}
+	for range 3 {
+		if ref := Admit(Detach(ctx), "alice"); ref != nil {
+			t.Fatalf("a detached call was charged: %+v", ref)
+		}
+	}
+	if ref := Admit(ctx, "alice"); ref == nil {
+		t.Error("the bucket was not empty: Detach charged nothing, Admit should")
+	}
+}

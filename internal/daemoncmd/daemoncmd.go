@@ -37,10 +37,13 @@ const (
 	// in its audit journal for a change made outside it (the incident,
 	// event and issuer commands). ADMINISTRATOR level.
 	RecordEvent = Base
+	// RevokeWebSessions ends a user's web interface sessions
+	// (`htcondor-iri web sessions revoke`). ADMINISTRATOR level.
+	RevokeWebSessions = Base + 1
 )
 
 // Names of the commands, for the daemon's denial logs.
-var Names = map[int]string{RecordEvent: "IRI_RECORD_EVENT"}
+var Names = map[int]string{RecordEvent: "IRI_RECORD_EVENT", RevokeWebSessions: "IRI_REVOKE_WEB_SESSIONS"}
 
 // Context is what a hook registering commands is given.
 type Context struct {
