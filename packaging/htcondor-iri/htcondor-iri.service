@@ -12,6 +12,8 @@ User=htcondor-iri
 Group=htcondor-iri
 Environment=CONDOR_CONFIG=/etc/htcondor-iri/condor_config
 ExecStart=/usr/sbin/htcondor-iri serve
+# Rereads the configuration, as condor_reconfig does co-located.
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=10
 NoNewPrivileges=yes

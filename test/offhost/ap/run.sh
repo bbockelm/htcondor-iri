@@ -19,8 +19,9 @@
 #
 # The server listens on 443. It is started the way htcondor-iri.service
 # starts it (as htcondor-iri, holding only CAP_NET_BIND_SERVICE, with
-# no_new_privs), and in the last step as root, which binds 443 and then
-# gives up root.
+# no_new_privs), which binds 443 and then gives up the capability, and in
+# the last step as root, which binds 443 and then runs as htcondor-iri with
+# root saved, as HTCondor's daemons do.
 #
 # Results, one JSON object per line: .cache/offhost/ap/results.jsonl. Exits
 # non-zero unless every expected result is present and PASS.
@@ -190,11 +191,14 @@ fi
 
 pid=$(docker exec $REMOTE pgrep -x htcondor-iri || true)
 svc=$(docker exec $REMOTE id -u htcondor-iri)
-status=$([[ -n "$pid" ]] && docker exec $REMOTE grep -E '^(Uid|CapEff|CapAmb):' /proc/$pid/status | tr '\t\n' '  ')
+status=$([[ -n "$pid" ]] && docker exec $REMOTE grep -E '^(Uid|CapPrm|CapEff|CapAmb):' /proc/$pid/status | tr '\t\n' '  ')
 listening=$([[ -n "$pid" ]] && ports "$pid")
-if [[ "$status" == *"Uid: $svc $svc $svc $svc "* && "$status" == *"CapEff: 0000000000000400 "* &&
-    " $listening" == *" 443 "* ]]; then
-    result service-start PASS "started as the unit starts it: uid $svc, CapEff 0x400 (CAP_NET_BIND_SERVICE only), listening on $listening"
+# The server binds 443 with the unit's CAP_NET_BIND_SERVICE, then gives it
+# up, so the commands it runs do not inherit it.
+if [[ "$status" == *"Uid: $svc $svc $svc $svc "* && "$status" == *"CapPrm: 0000000000000000 "* &&
+    "$status" == *"CapEff: 0000000000000000 "* && "$status" == *"CapAmb: 0000000000000000 "* &&
+    " $listening" == *" 443 "* ]] && docker exec $REMOTE grep -q 'gave up CAP_NET_BIND_SERVICE' /tmp/iri-serve.log; then
+    result service-start PASS "started as the unit starts it: uid $svc, listening on $listening, CAP_NET_BIND_SERVICE given up after binding (CapPrm/CapEff/CapAmb 0)"
 else
     result service-start FAIL "pid ${pid:-none}: $status; listening on: $listening"
 fi
@@ -276,7 +280,7 @@ else
 fi
 docker exec $REMOTE cat /tmp/iri-serve.log > "$out/serve.log" || true
 
-echo "== serve started as root gives up root and still sees a rotation"
+echo "== serve started as root runs as htcondor-iri with root saved and still sees a rotation"
 jwks_count() { docker exec $AP curl -sf "$ISSUER/jwks" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["keys"]))'; }
 docker exec -u 0 $REMOTE pkill -x htcondor-iri || true
 poll 30 "server stopped" docker exec $REMOTE bash -c '! pgrep -x htcondor-iri'
@@ -294,8 +298,10 @@ else
     docker exec -u 0 $REMOTE /usr/sbin/htcondor-iri issuer rotate > "$out/rotate-root-2.txt"
     owners=$(docker exec $REMOTE stat -c %U /var/lib/htcondor-iri/state /var/lib/htcondor-iri/state/issuer.json /var/lib/htcondor-iri/state/issuer.json.lock | sort -u | tr '\n' ' ')
     listening=$(ports "$pid")
-    if [[ "$uids" != "$svc $svc $svc $svc" ]]; then
-        rootstart=FAIL why="server uids are $uids, not $svc"
+    # As HTCondor's daemons run: effective (and filesystem) uid the
+    # service account's, real and saved uid root.
+    if [[ "$uids" != "0 $svc 0 $svc" ]]; then
+        rootstart=FAIL why="server uids are $uids, not 0 $svc 0 $svc"
     elif [[ " $listening" != *" 443 "* ]]; then
         rootstart=FAIL why="the root-started server listens on '$listening', not 443"
     elif [[ "$owners" != "htcondor-iri " ]]; then
@@ -303,7 +309,7 @@ else
     elif ! poll 150 "rotation visible in the JWKS" bash -c "[[ \$(docker exec $AP curl -sf '$ISSUER/jwks' | python3 -c 'import json,sys; print(len(json.load(sys.stdin)[\"keys\"]))') == $((before + 2)) ]]"; then
         rootstart=FAIL why="the JWKS kept $before keys after rotating both algorithms"
     else
-        why="bound 443 as root, now uids $uids; keystore owned by htcondor-iri after two root rotations; JWKS went from $before to $((before + 2)) keys (RS256 and ML-DSA-44 rotated)"
+        why="bound 443 as root, now uids (real effective saved fs) $uids; keystore owned by htcondor-iri after two root rotations; JWKS went from $before to $((before + 2)) keys (RS256 and ML-DSA-44 rotated)"
     fi
 fi
 result root-start $rootstart "$why"

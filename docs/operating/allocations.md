@@ -14,10 +14,10 @@ With `IRI_ACCOUNT_SOURCE = htcondor`, each project's compute allocation and the 
 Every ledger ad carries `Project`, `Owner`, `NodeHours`, `CoreHours`, `JobHours` and `ChargedAt`. Only the server's identity may write the tables. The package's `60-htcondor-iri.conf` sets their owner knobs on the schedd's host, with the others ([htcondordb](htcondordb.md#settings-on-the-schedds-host)):
 
 ```
-HTCONDORDB_TABLE_IRI_ALLOCATIONS_OWNER = htcondor-iri@$(UID_DOMAIN)
-HTCONDORDB_TABLE_IRI_ALLOCATION_CHANGES_OWNER = htcondor-iri@$(UID_DOMAIN)
-HTCONDORDB_TABLE_IRI_USAGE_LEDGER_OWNER = htcondor-iri@$(UID_DOMAIN)
-HTCONDORDB_TABLE_IRI_USAGE_RUNNING_OWNER = htcondor-iri@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_ALLOCATIONS_OWNER = condor@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_ALLOCATION_CHANGES_OWNER = condor@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_USAGE_LEDGER_OWNER = condor@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_USAGE_RUNNING_OWNER = condor@$(UID_DOMAIN)
 ```
 
 A project has at most one allocation in force at a time: windows of one project may not overlap. An allocation's usage is the ledger entries charged within its window, plus the queue's jobs while the window is open.
@@ -39,6 +39,8 @@ The server passes over the mirror every `IRI_ALLOCATION_RECONCILE_INTERVAL` seco
 1. It reads the queue's jobs that have used or reserve time into `iri_usage_running`.
 2. It reads the history in the order htcondordb added the records (its watch log of the history archive), from the position in its checkpoint, `IRI_ALLOCATION_RECONCILE_PAGE_SIZE` records at a time (default 500), at most `IRI_ALLOCATION_RECONCILE_MAX_PAGES` pages a pass (default 200). Each page's ledger entries and the new position are written in one transaction. A record added late with an old `EnteredHistoryTime` is still read. A pass that reaches the page limit leaves the rest to the next.
 3. A job that left the queue and is not in the history is looked up there by `GlobalJobId`. Until the history has it, its last usage stays in `iri_usage_running`; after `IRI_ALLOCATION_DEPARTED_TTL` seconds (default 604800) it is charged from that.
+
+The reconciler starts with the server; its settings, the `IRI_ALLOCATION_*` knobs and `IRI_ACCOUNT_ALLOCATIONS`, `IRI_ACCOUNT_ATTRIBUTE` and `IRI_ACCOUNT_CORES_PER_NODE`, take effect at the next start, not on `condor_reconfig`.
 
 When htcondordb's log no longer holds the checkpoint's position (the history rotated past it or was truncated, or htcondordb restarted after a crash), the server logs a warning naming the last record it read, reads the history by `EnteredHistoryTime` from `IRI_ALLOCATION_RECONCILE_FALLBACK_WINDOW` seconds (default 86400) before the newest record it had read, charges the jobs the ledger lacks, and follows the log from its end. Records that left the history before that window are not charged.
 
@@ -71,7 +73,7 @@ Jobs submitted to the schedd directly are not checked, held, released or changed
 
 ## Commands
 
-The commands write as the server's own identity (`IRI_SERVICE_USER`), the tables' owner, like the [incident commands](incidents.md): co-located as root; off-host as `htcondor-iri` with `CONDOR_CONFIG=/etc/htcondor-iri/condor_config`. Each records the local account that ran it (and `SUDO_USER`) as the change's actor, and takes `-config FILE`.
+The commands write as the server's own identity (`IRI_SERVICE_USER`), the tables' owner, like the [incident commands](incidents.md): co-located as root (so as `condor`); off-host as `htcondor-iri` with `CONDOR_CONFIG=/etc/htcondor-iri/condor_config`. Each records the local account that ran it (and `SUDO_USER`) as the change's actor, and takes `-config FILE`. The commands that change the tables also send the change to the running server, which records it in its audit journal as `app.iri.allocation` ([Co-located: audit journal](colocated.md#audit-journal)).
 
 | Command | Does |
 |---|---|

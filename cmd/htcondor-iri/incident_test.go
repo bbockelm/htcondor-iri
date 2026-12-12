@@ -7,7 +7,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/htcondor/golang-htcondor/audit"
+
 	"github.com/bbockelm/htcondor-iri/internal/config"
+	"github.com/bbockelm/htcondor-iri/internal/daemoncmd"
+	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
 	"github.com/bbockelm/htcondor-iri/store"
 )
 
@@ -20,7 +24,28 @@ func memoryStore(t *testing.T) *store.Store {
 	old := openStore
 	openStore = func(*config.Config) (*store.Store, error) { return st, nil }
 	t.Cleanup(func() { openStore = old })
+	reports(t)
 	return st
+}
+
+// reports collects the events the commands report to the server.
+func reports(t *testing.T) *[]daemoncmd.Event {
+	t.Helper()
+	var got []daemoncmd.Event
+	old := reportEvent
+	reportEvent = func(_ *config.Config, e daemoncmd.Event) error {
+		// What report sends: the outcome filled in.
+		if e.Outcome == "" {
+			e.Outcome = audit.OutcomeSuccess
+		}
+		if err := daemoncmd.Validate(e); err != nil {
+			t.Errorf("the server would refuse %+v: %v", e, err)
+		}
+		got = append(got, e)
+		return nil
+	}
+	t.Cleanup(func() { reportEvent = old })
+	return &got
 }
 
 func exampleConfig(t *testing.T) string {
@@ -34,6 +59,7 @@ func exampleConfig(t *testing.T) string {
 
 func TestIncidentLifecycle(t *testing.T) {
 	st := memoryStore(t)
+	reported := reports(t)
 	conf := exampleConfig(t)
 	ctx := context.Background()
 
@@ -98,6 +124,18 @@ func TestIncidentLifecycle(t *testing.T) {
 	if in.Resolution != "completed" || in.Status != "up" || in.End == nil || len(evs) != 7 {
 		t.Errorf("resolved %+v, %d events", in, len(evs))
 	}
+	var actions []string
+	for _, e := range *reported {
+		if e.Type != iriaudit.Incident || e.Outcome != audit.OutcomeSuccess {
+			t.Errorf("reported %+v", e)
+		}
+		if e.Subject == id {
+			actions = append(actions, e.Details["Action"].(string))
+		}
+	}
+	if len(*reported) != 5 || strings.Join(actions, " ") != "open update update resolve" {
+		t.Errorf("reported %d events, actions on %s: %q", len(*reported), id, actions)
+	}
 
 	// A finished incident leaves the default list, but not -all.
 	_, out, _ = runCmd("incident", "list", "-config", conf)
@@ -113,6 +151,7 @@ func TestIncidentLifecycle(t *testing.T) {
 
 func TestEventAddList(t *testing.T) {
 	st := memoryStore(t)
+	reported := reports(t)
 	conf := exampleConfig(t)
 	ctx := context.Background()
 
@@ -135,6 +174,9 @@ func TestEventAddList(t *testing.T) {
 	ev, _ := st.Event(ctx, strings.TrimSpace(out))
 	if ev.Name != "Slow" || ev.IncidentID != inc {
 		t.Errorf("event in incident %+v", ev)
+	}
+	if r := *reported; len(r) != 3 || r[2].Type != iriaudit.StatusEvent || r[2].Subject != ev.ID || r[2].Details["Incident"] != inc {
+		t.Errorf("reported %+v", r)
 	}
 
 	_, out, _ = runCmd("event", "list", "-config", conf)

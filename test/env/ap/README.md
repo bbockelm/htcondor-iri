@@ -16,7 +16,7 @@ What the AP is configured with:
 - Authentication is the shipped `security:recommended` default (`FS,IDTOKENS,KERBEROS,SCITOKENS,SSL`, FS first). Nothing reorders it.
 - `SCHEDD_DEBUG = D_COMMAND`: every command the schedd handles is logged with the authenticated identity (`Calling HandleReq <...> for command N (NAME) from <user> <peer>`).
 - htcondordb is the release of the version `test/deps/go.mod` requires, installed from its RPM (checked against the release's `SHA256SUMS.txt`); with `HTCONDORDB_REF` set, it is built from that ref of `HTCONDORDB_REPO` (default `~/projects/htcondordb`) instead. It runs as `HTCONDORDB` in `DAEMON_LIST`/`DC_DAEMON_LIST` with `HTCONDORDB_SYNC_SCHEDD = true`, using the package's own `50-htcondordb.conf`.
-- The htcondordb tables `iri_incidents`, `iri_events`, `iri_allocations`, `iri_allocation_changes`, `iri_usage_ledger` and `iri_usage_running` are owned by `htcondor-iri@iri-ap.test` (`HTCONDORDB_TABLE_<NAME>_OWNER`); every other identity, `condor` included, can only read them.
+- The htcondordb tables `iri_incidents`, `iri_events`, `iri_allocations`, `iri_allocation_changes`, `iri_usage_ledger` and `iri_usage_running` are owned by `condor@iri-ap.test` (`HTCONDORDB_TABLE_<NAME>_OWNER`); every other identity, `condor` included, can only read them.
 - `/usr/libexec/iri-firsttest/fsop-test.sh`: the stand-in for `htcondor-iri fsop` that the first tests' task jobs run.
 
 ## The htcondor-iri slot
@@ -48,7 +48,7 @@ Handy inside the AP: `docker exec -u alice iri-ap-ap condor_q`, `docker exec iri
 `test/env/ap/status-account-test.sh` builds `htcondor-iri` and `iri-test-issuer` for the container, copies them and a test configuration into the running AP, starts both on ports 18443 and 18900, and checks:
 
 - `htcondor-iri incident open|resolve` and `event add`, run as root, show up under `GET /status/incidents` and move the resources' `current_status`.
-- The same commands with `IRI_SERVICE_USER` set to `alice` or `condor` are refused by htcondordb and store nothing.
+- The same commands with `IRI_SERVICE_USER` set to `alice` or `htcondor-iri` are refused by htcondordb and store nothing.
 - Jobs alice and bob submit with `ProjectName` appear as projects, allocations and node-hour usage under `/account`, after `htcondor-iri allocation reconcile-now` charges them.
 - `/storage/locations` for `home` and `tmp`.
 

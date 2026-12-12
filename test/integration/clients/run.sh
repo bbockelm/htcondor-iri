@@ -59,10 +59,11 @@ down() { compose down -v --remove-orphans; }
 up() {
 	mkdir -p "$out" "$IRI_SLOT_DIR/config.d" "$IRI_SLOT_DIR/etc" "$CLIENTS_BIN_DIR" "$FIRSTTESTS_BIN_DIR"
 	goarch=${IRI_TEST_GOARCH:-$(docker version -f '{{.Server.Arch}}')}  # the Docker host's, as GOARCH
-	echo "== building htcondor-iri and iri-test-issuer (linux/$goarch)"
+	echo "== building htcondor-iri, iri-test-issuer and htcondor-audit (linux/$goarch)"
 	export PATH="$HOME/sdk/go1.26.8/bin:$PATH"
 	(cd "$root" && GOOS=linux GOARCH=$goarch CGO_ENABLED=0 go build -o "$IRI_SLOT_DIR/htcondor-iri" ./cmd/htcondor-iri &&
-		GOOS=linux GOARCH=$goarch CGO_ENABLED=0 go build -o "$CLIENTS_BIN_DIR/iri-test-issuer" ./cmd/iri-test-issuer)
+		GOOS=linux GOARCH=$goarch CGO_ENABLED=0 go build -o "$CLIENTS_BIN_DIR/iri-test-issuer" ./cmd/iri-test-issuer &&
+		GOOS=linux GOARCH=$goarch CGO_ENABLED=0 go build -o "$CLIENTS_BIN_DIR/htcondor-audit" github.com/htcondor/golang-htcondor/cmd/htcondor-audit)
 	{
 		cat "$here/iri.conf"
 		echo "IRI_PUBLIC_URL = $BASE_URL"
@@ -109,6 +110,7 @@ up() {
 	echo "auth: token accepted; revoked token refused (401)"
 
 	"$here/privdrop-check.sh" "$AP" "$BASE_URL" "$out/tokens/alice"
+	"$here/daemon-check.sh" "$AP" "$BASE_URL" "$out/tokens/alice"
 
 	# One resolved incident, so getIncident and getEventByIncident have real ids.
 	id=$(docker exec "$AP" htcondor-iri incident open -name "Harness seed incident" -resource pool)

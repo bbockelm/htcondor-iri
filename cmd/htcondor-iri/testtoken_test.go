@@ -67,7 +67,7 @@ func startCommandServer(t *testing.T, cur *atomic.Pointer[state], log *slog.Logg
 		s := cur.Load()
 		return s.cfg, s.chain
 	}
-	if err := registerTestTokenCommand(srv, current, log); err != nil {
+	if err := registerTestTokenCommand(srv, current, log, nil); err != nil {
 		t.Fatal(err)
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

@@ -37,7 +37,7 @@ IRI_WEB_SCOPES = openid email profile org.cilogon.userinfo
 IRI_WEB_ADMINS = alice
 ```
 
-The provider must read the issuer's discovery document, which names the authorization and token endpoints: `IRI_AUTH_<name>_JWKS_URL` alone is refused. The ID token's audience is the client ID, so `IRI_AUTH_<name>_AUDIENCE` does not need to list it. `IRI_WEB_CLIENT_SECRET_FILE` is read once at start, before the server gives up root; leave it empty for a public client.
+The provider must read the issuer's discovery document, which names the authorization and token endpoints: `IRI_AUTH_<name>_JWKS_URL` alone is refused. The ID token's audience is the client ID, so `IRI_AUTH_<name>_AUDIENCE` does not need to list it. `IRI_WEB_CLIENT_SECRET_FILE` is read once at start, as root; leave it empty for a public client.
 
 `IRI_PUBLIC_URL` is required, at the root of its host (no path), and `https`: session cookies are `Secure`. Plain `http` is accepted only for `localhost`.
 
