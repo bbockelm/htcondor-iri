@@ -1,7 +1,7 @@
 # htcondor-iri
 
 GO            ?= go
-GOLANGCI_LINT ?= golangci-lint
+GOLANGCI_LINT ?= $(shell command -v golangci-lint 2>/dev/null || echo $(HOME)/go/bin/golangci-lint)
 NFPM          ?= nfpm
 PYTHON        ?= python3
 
@@ -39,9 +39,8 @@ test-race: ## Unit tests with the race detector
 lint: ## golangci-lint
 	$(GOLANGCI_LINT) run ./...
 
-fmt: ## gofmt and goimports
+fmt: ## gofmt
 	$(GO) fmt ./...
-	$(GO) tool goimports -w .
 
 vet: ## go vet
 	$(GO) vet ./...

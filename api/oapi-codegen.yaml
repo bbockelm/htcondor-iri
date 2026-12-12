@@ -1,0 +1,14 @@
+# oapi-codegen configuration for package api. Regenerate with `make generate`.
+package: api
+generate:
+  models: true
+  std-http-server: true
+  strict-server: true
+output: api.gen.go
+output-options:
+  # JSON numbers in the spec carry Unix timestamps (JobStatus.time) and
+  # allocation amounts; float32 would round them.
+  type-mapping:
+    number:
+      default:
+        type: float64
