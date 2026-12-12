@@ -47,8 +47,9 @@ sudo htcondor-iri mode show            # -json for JSON
 
 ### When htcondordb cannot be read
 
-- A server that cannot read the mode at start serves as `normal`, logs a warning, and reads again with the next requests; the stored mode applies once a read succeeds.
-- A server that read the mode before keeps the last one read while htcondordb is out of reach.
+- A server that cannot read the mode at start serves as `normal` until it can: a stored `read-only` or `maintenance` mode is not applied in that time. It logs `the service mode cannot be read at start; serving as normal until it can`, and reads again with the next requests and at least every 30 seconds.
+- A server that read the mode before keeps the last one read while htcondordb is out of reach, across a `condor_reconfig` too.
+- A server that could not reach htcondordb at all when it started keeps incidents, events and the mode in its own memory until it restarts, and logs `htcondordb unavailable for incidents, events and the service mode; keeping them in memory`. The CLI still writes htcondordb, which that server does not read: restart the server once htcondordb is back, or use the API or the web interface, which act on the server's memory.
 - A stored mode this version does not know (written by a newer one) is treated as `read-only`.
 - `GET /api/v2/x-htcondor/service` answers the mode, its message and until-time, and the resource status overrides, to anyone.
 

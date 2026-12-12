@@ -452,3 +452,72 @@ func webControls(t *testing.T) map[string]bool {
 	}
 	return out
 }
+
+// TestReconfigKeepsMode: a reconfig that rebuilds the status backend (new
+// resources) keeps the mode the running server knows when htcondordb
+// cannot be read, and, in memory, keeps the store and takes the new
+// resources.
+func TestReconfigKeepsMode(t *testing.T) {
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	knobs := params{"IRI_FACILITY_NAME": "Test", "IRI_FACILITY_SHORT_NAME": "test"}
+	load := func() *config.Config {
+		t.Helper()
+		cfg, err := config.FromParams(knobs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	ctx := context.Background()
+	caller := admin.Caller{Surface: admin.SurfaceCLI, User: "root"}
+
+	// htcondordb: the second build cannot read it.
+	db := store.NewMemory()
+	old := statusStore
+	statusStore = func(*conditionalConn) (*store.Store, error) { return store.New(db), nil }
+	t.Cleanup(func() { statusStore = old })
+	s := &server{rp: &rootParts{conn: &conditionalConn{err: errors.New("no schedd in this test")}}, rec: iriaudit.New(), log: quiet, httpLog: quiet}
+	_, first, err := s.build(load(), backends{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.status.admin.SetMode(ctx, caller, admin.ModeInput{Mode: "read-only"}); err != nil {
+		t.Fatal(err)
+	}
+	db.Fail = errors.New("htcondordb is down")
+	knobs["IRI_PELICAN_FEDERATION_URL"] = "pelican://federation.example.com"
+	_, second, err := s.build(load(), first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.status.admin == first.status.admin {
+		t.Fatal("new resources did not rebuild the admin operations")
+	}
+	if second.status.admin.WriteGate(ctx) == nil || second.status.admin.Mode().Mode != "read-only" {
+		t.Errorf("the rebuilt server forgot the mode: %+v", second.status.admin.Mode())
+	}
+
+	// In memory: the store and its mode carry over; the new resources apply.
+	statusStore = old
+	db.Fail = nil
+	knobs = params{"IRI_FACILITY_NAME": "Test", "IRI_FACILITY_SHORT_NAME": "test", "IRI_STATUS_STORE": "memory"}
+	s = &server{rp: &rootParts{conn: &conditionalConn{err: errors.New("no schedd in this test")}}, rec: iriaudit.New(), log: quiet, httpLog: quiet}
+	_, m1, err := s.build(load(), backends{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m1.status.admin.SetMode(ctx, caller, admin.ModeInput{Mode: "maintenance"}); err != nil {
+		t.Fatal(err)
+	}
+	knobs["IRI_PELICAN_FEDERATION_URL"] = "pelican://federation.example.com"
+	_, m2, err := s.build(load(), m1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m2.status.store != m1.status.store || m2.status.admin.Mode().Mode != "maintenance" {
+		t.Errorf("the memory store or its mode did not carry over: %+v", m2.status.admin.Mode())
+	}
+	if _, err := m2.status.admin.SetResourceStatus(ctx, caller, config.PelicanResourceName, "down", ""); err != nil {
+		t.Errorf("the new resource: %v", err)
+	}
+}

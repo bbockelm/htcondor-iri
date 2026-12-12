@@ -278,11 +278,12 @@ func (s *server) build(cfg *config.Config, prev backends) (http.Handler, backend
 		}
 	}
 	// The Status backend and the admin operations are kept while their
-	// resources are unchanged; in-memory ones are kept always, with their
-	// incidents and mode.
+	// resources are unchanged, and rebuilt for new ones: over the same
+	// in-memory store, with its incidents and mode, and starting from the
+	// mode the running ones know.
 	sp := prev.status
-	if prev.cfg == nil || (!sp.memory && !reflect.DeepEqual(statusKeyOf(prev.cfg), statusKeyOf(cfg))) {
-		sp = buildStatus(cfg, s.rp.conn, s.rec.Record, s.log)
+	if prev.cfg == nil || !reflect.DeepEqual(statusKeyOf(prev.cfg), statusKeyOf(cfg)) {
+		sp = buildStatus(cfg, s.rp.conn, s.rec.Record, s.log, prev.status)
 	}
 	next.status = sp
 	st := iri.Status(sp.status)

@@ -63,6 +63,19 @@ func (s *Service) Load(ctx context.Context) error {
 	return nil
 }
 
+// Seed starts s from the mode and overrides p knows, for a service that
+// replaces p (a reconfig): they stand until s reads the table.
+func (s *Service) Seed(p *Service) {
+	p.mu.Lock()
+	st := p.state
+	p.mu.Unlock()
+	st.Overrides = slices.Clone(st.Overrides)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state = st
+	s.gen++
+}
+
 // generation is the count of changes this process made to its copy.
 func (s *Service) generation() uint64 {
 	s.mu.Lock()

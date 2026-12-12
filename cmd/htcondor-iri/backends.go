@@ -86,6 +86,7 @@ var statusStore = func(conn *conditionalConn) (*store.Store, error) {
 type statusParts struct {
 	status *status.Service
 	admin  *admin.Service
+	store  *store.Store
 	// memory: the store is in this process (IRI_STATUS_STORE = memory, or
 	// htcondordb unavailable at start), kept across reconfigs.
 	memory bool
@@ -107,12 +108,19 @@ const modeLoadTimeout = 5 * time.Second
 // IRI_STATUS_STORE = memory, or when htcondordb cannot be reached, the
 // incidents, events, mode and overrides are kept in memory, with no live
 // probes (lost on restart; the CLI cannot reach them).
-func buildStatus(cfg *config.Config, conn *conditionalConn, record func(context.Context, audit.AppEvent), log *slog.Logger) statusParts {
+//
+// prev is the running backend on a reconfig, zero at start: an in-memory
+// store is kept, with what it holds, and the mode prev knows stands until
+// the new backend reads the table.
+func buildStatus(cfg *config.Config, conn *conditionalConn, record func(context.Context, audit.AppEvent), log *slog.Logger, prev statusParts) statusParts {
 	var st *store.Store
-	memory := cfg.StatusStore == config.StatusStoreMemory
-	if memory {
+	memory := cfg.StatusStore == config.StatusStoreMemory || prev.memory
+	switch {
+	case prev.memory && prev.store != nil:
+		st = prev.store
+	case memory:
 		log.Warn("IRI_STATUS_STORE = memory: incidents, events and the service mode are kept in memory only")
-	} else {
+	default:
 		var err error
 		if st, err = statusStore(conn); err != nil {
 			log.Warn("htcondordb unavailable for incidents, events and the service mode; keeping them in memory", "error", err)
@@ -121,7 +129,9 @@ func buildStatus(cfg *config.Config, conn *conditionalConn, record func(context.
 	}
 	opts := status.Options{IDNamespace: cfg.Facility.ID, Logger: log}
 	if memory {
-		st = store.New(store.NewMemory())
+		if st == nil {
+			st = store.New(store.NewMemory())
+		}
 	} else {
 		for _, c := range cfg.Compute {
 			opts.Resources = append(opts.Resources, status.Resource{ID: c.ID, Kind: status.Compute})
@@ -152,12 +162,19 @@ func buildStatus(cfg *config.Config, conn *conditionalConn, record func(context.
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), modeLoadTimeout)
 	defer cancel()
+	if prev.admin != nil {
+		adm.Seed(prev.admin)
+	}
 	if err := adm.Load(ctx); err != nil {
-		log.Warn("the service mode cannot be read at start; serving as normal until it can", "error", err)
+		if prev.admin != nil {
+			log.Warn("the service mode cannot be read; keeping the one read before the reconfig", "error", err, "mode", adm.Mode().Mode)
+		} else {
+			log.Warn("the service mode cannot be read at start; serving as normal until it can", "error", err)
+		}
 	} else if m := adm.Mode(); m.Mode != store.ModeNormal {
 		log.Warn("service mode", "mode", m.Mode, "message", m.Message, "set_by", m.SetBy)
 	}
-	return statusParts{status: svc, admin: adm, memory: memory}
+	return statusParts{status: svc, admin: adm, store: st, memory: memory}
 }
 
 // buildAccount returns the Account backend for IRI_ACCOUNT_SOURCE, or nil
