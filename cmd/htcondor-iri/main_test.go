@@ -30,15 +30,6 @@ func TestUsage(t *testing.T) {
 	}
 }
 
-func TestStubs(t *testing.T) {
-	for _, c := range []string{"incident", "event", "issuer"} {
-		code, _, errs := runCmd(c, "anything")
-		if code != 2 || !strings.Contains(errs, "not built yet") {
-			t.Errorf("%s: %d %q", c, code, errs)
-		}
-	}
-}
-
 func TestConfigCheck(t *testing.T) {
 	t.Setenv("CONDOR_CONFIG", "ONLY_ENV")
 	path, _ := filepath.Abs("../../examples/ap-colocated.conf")

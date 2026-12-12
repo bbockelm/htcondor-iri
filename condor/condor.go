@@ -28,6 +28,12 @@ type Credentials interface {
 	ServiceToken(ctx context.Context) (string, error)
 }
 
+// MethodRestricter is implemented by Credentials whose tokens only some
+// authentication methods can present. Conn then offers exactly those.
+type MethodRestricter interface {
+	AuthMethods() []security.AuthMethod
+}
+
 // Conn is a backend's handle on one schedd and its htcondordb mirror.
 // It is safe for concurrent use.
 type Conn struct {
@@ -119,6 +125,10 @@ func (c *Conn) Schedd(ctx context.Context) (*htcondor.Schedd, error) {
 	return c.schedd, nil
 }
 
+// Collector returns the collector the schedd and htcondordb are located
+// through, or nil when the schedd is reached by address alone.
+func (c *Conn) Collector() *htcondor.Collector { return c.coll }
+
 // Mirror returns the htcondordb locator, or nil when none is configured.
 func (c *Conn) Mirror() *dbmirror.Locator { return c.mirror }
 
@@ -149,6 +159,13 @@ func (c *Conn) withToken(ctx context.Context, tok string) (context.Context, erro
 	sec, err := htcondor.NewClientSecurityConfigWithConfig(ctx, c.cfg, tok, "", 0, "CLIENT", nil)
 	if err != nil {
 		return nil, err
+	}
+	if m, ok := c.creds.(MethodRestricter); ok {
+		// The credential names its own method (SCITOKENS for the
+		// off-host issuer), whatever this host's SEC_CLIENT_* list
+		// says. Its TLS trust anchors come from AUTH_SSL_CLIENT_*.
+		sec.AuthMethods = m.AuthMethods()
+		htcondor.ApplySSLClientTrust(c.cfg, sec)
 	}
 	sec.AuthMethods = TokenOnly(sec.AuthMethods)
 	if len(sec.AuthMethods) == 0 {

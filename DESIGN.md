@@ -145,10 +145,12 @@ IRI_FILESYSTEM_staging_LOGICAL_NAME = project
 # Authentication
 IRI_AUTH_PROVIDERS = amsc cilogon
 IRI_AUTH_amsc_TYPE = amsc_keycard
+IRI_AUTH_amsc_ISSUER = <AmSC Keycard issuer URL>
 IRI_AUTH_amsc_AUDIENCE = https://iri.chtc.wisc.edu
 IRI_AUTH_amsc_PROJECT_MAP = /etc/htcondor-iri/amsc_projects.map
 IRI_AUTH_cilogon_TYPE = oidc
 IRI_AUTH_cilogon_ISSUER = https://cilogon.org
+IRI_AUTH_cilogon_AUDIENCE = <the CILogon client id registered for this server>
 IRI_AUTH_cilogon_MAPFILE = /etc/htcondor-iri/cilogon.map
 
 # Accounting
@@ -273,7 +275,7 @@ Both refuse `alg: none` and symmetric algorithms, and both refuse a token that m
   - it publishes the issuer metadata and JWKS over its own HTTPS listener;
   - it offers only `SCITOKENS`.
 
-  The AP or CE admin adds one line to the schedd host's mapfile, for example `SCITOKENS /^https:\/\/iri\.example\.edu\/issuer,(.*)$/ \1`. Deleting that line revokes the server. Copying the AP's or CE's signing key to the IRI host would make that host as trusted as the whole pool; the mapfile line trusts it only to act as the users it names. On an AP, the schedd must accept `SCITOKENS` for `READ` and `WRITE`.
+  The AP or CE admin adds one line to the schedd host's mapfile, for example `SCITOKENS ^https://iri\.example\.edu/issuer,([A-Za-z_][A-Za-z0-9_.-]*)$ \1` (with the default `CERTIFICATE_MAPFILE_ASSUME_HASH_KEYS = false` the name field is a bare regex, so it takes no `/…/` delimiters). `htcondor-iri issuer schedd-config` prints this line and the rest of the schedd's configuration: `CERTIFICATE_MAPFILE`, the audience in `SCITOKENS_SERVER_AUDIENCE`, a host certificate so the SCITOKENS handshake can run, and the IRI server's CA in the system trust store, because the SciTokens library fetches keys over HTTPS only. Deleting that line revokes the server. Copying the AP's or CE's signing key to the IRI host would make that host as trusted as the whole pool; the mapfile line trusts it only to act as the users it names. On an AP, the schedd must accept `SCITOKENS` for `READ` and `WRITE`.
 
 **No filesystem access in the server.** All user-file work runs in task jobs (section 4.9), which the schedd starts as the user. Co-located, the server reads the host's signing keys as root through `droppriv`, as htcondor-api does, and otherwise runs as the `htcondor-iri` user. Off-host it needs no root.
 
@@ -291,17 +293,17 @@ Every `JobSpec` field is either translated, accepted and ignored with a note in 
 | `inherit_environment` (default `true`) | Accepted. An API call has no submitting environment, so the job gets the execute node's default environment (`getenv` is never set). | Same. |
 | `name` | `JobBatchName`. | Same. |
 | `container.image` | `container_image` (container universe). `volume_mounts` → `501`. | `501` in M2; Apptainer through the wrapper later (section 8). |
-| `pre_launch`, `post_launch`, `launcher` | Generated wrapper script. `launcher` → `501` (single node). | Generated wrapper script: `pre_launch`, then `<launcher> <executable> <arguments>`, then `post_launch`. |
-| `resources.node_count` | `1` or absent. Anything else → `501`. | Host count passed to BLAHP (`HostNumber`). Needs a CE route change (section 4.6). |
-| `process_count`, `processes_per_node`, `cpu_cores_per_process` | `request_cpus` = cores per node. | `xcount` = cores per node. |
-| `gpu_cores_per_process` | `request_gpus`. | GPU count passed to BLAHP (`--gres`). Needs a CE route change. |
-| `memory` (bytes) | `request_memory` in MiB, rounded up. | `maxMemory` in MiB, rounded up. |
+| `pre_launch`, `post_launch`, `launcher` | Generated wrapper script. `launcher` → `501` (single node). | Generated wrapper script: `cd` to `directory`, `pre_launch`, then `<launcher> <executable> <arguments>`, then `post_launch`. BLAHP runs the job in a temporary `<initialdir>/home_bl_<id>` that is deleted at exit, so without the `cd` (or `blah_run_in_workdir = yes`) files written to relative paths are lost. |
+| `resources.node_count` | `1` or absent. Anything else → `501`. | `HostNumber` on the source job; BLAHP emits `-N`. Needs the CE route change (section 4.6); without it, `node_count > 1` → `501`. |
+| `process_count`, `processes_per_node`, `cpu_cores_per_process` | `request_cpus` = cores per node. | `xcount` = **total** cores across all nodes (BLAHP emits `-n <xcount> -N <hosts>`). |
+| `gpu_cores_per_process` | `request_gpus`. | `RequestGPUs`, passed through unchanged by today's routes; Slurm's `--gres` is per node. |
+| `memory` (bytes) | `request_memory` in MiB, rounded up. | `maxMemory` in MiB, rounded up. Slurm's `--mem` is per node. |
 | `exclusive_node_use` (default `true`) | Ignored by default (`IRI_AP_EXCLUSIVE = ignore`). `whole_machine` or `reject` are configurable. | `WantWholeNode` (`IRI_CE_EXCLUSIVE = honor` by default). |
 | `attributes.duration` | `allowed_execute_duration`. | `BatchRuntime` (seconds). |
 | `attributes.queue_name` | Accepted when it equals a configured name (default `default`). Otherwise `422`. | `queue` → `BatchQueue`. Must name a configured queue. |
-| `attributes.account` | The configured accounting attribute (`ProjectName` or `AccountingGroup`). Must be one of the caller's projects from `account`. | Project passed to BLAHP (`sbatch -A`). Needs a CE route change. |
+| `attributes.account` | The configured accounting attribute (`ProjectName` or `AccountingGroup`). Must be one of the caller's projects from `account`. | `BatchProject`, passed through unchanged by today's routes (`sbatch -A`). |
 | `attributes.reservation_id` | `501` in M1. | `501` in M2. |
-| `attributes.custom_attributes` | Allow-listed keys only, each mapped to a job attribute by configuration. Unknown key → `422`. | Same, plus allow-listed `remote_*` attributes for the route. |
+| `attributes.custom_attributes` | Allow-listed keys only, each mapped to a job attribute by configuration. Unknown key → `422`. | Same. (The router drops `remote_*` attributes from source jobs, so they cannot be passed this way.) |
 
 Every submitted job also gets:
 - `IriJob = true`;
@@ -342,9 +344,11 @@ Status, listing and history reads go to the htcondordb mirror, not the schedd, s
 ### 4.6 CE mode specifics
 
 - **Route check at submit.** A source job that matches no route sits idle forever. Before submitting, the server runs `condor_ce_job_router_info -match-jobs` on the would-be job ad and refuses with `422` if no route matches. Co-located it runs the command directly; off-host it runs it as a task job on the CE (section 3.7).
-- **Source and routed jobs.** The CE queue holds both. Reads use only source jobs (`RoutedFromJobId` undefined) and take the batch job id from the routed copy.
-- **Route changes in htcondor-ce.** The default router transforms read `xcount`, `maxMemory`, `maxWallTime`/`BatchRuntime`, `queue` and `WantWholeNode`. They set `remote_NodeNumber` and `remote_SMPGranularity` from `xcount` and never set a host count, a project, or a GPU count. BLAHP's Slurm script already emits `#SBATCH -N`, `-A` and `--gres` from those options. An htcondor-ce PR adds transforms that carry the host count, project and GPU count from the source job to the routed job, guarded so existing glidein traffic is unchanged.
-- **Local universe for task jobs.** The CE ships `START_LOCAL_UNIVERSE = false`. The CE admin enables it for task jobs only, `START_LOCAL_UNIVERSE = IriTask =?= true`, the way managed-fork setups once allowed only `GridMonitorJob`. The router's hold clauses already skip local-universe jobs.
+- **Route check input.** The ad passed to `condor_ce_job_router_info -match-jobs -diagnostic -jobads <ad>` must have `Owner` set; without `-diagnostic` the tool prints nothing useful. The route name and match count are parsed from its `Found candidate job src=…,route=…` and `<n> candidate jobs found` lines.
+- **Source and routed jobs.** For BLAHP routes the CE queue holds both, linked by `RoutedToJobId`/`RoutedFromJobId`, and the routed job's `GridJobId` carries the batch job id. Reads use only source jobs (`RoutedFromJobId` undefined) and take the batch job id from the routed copy. For HTCondor routes the routed job lives in the pool's schedd, which the CE's mirror does not see; state comes from the source job alone.
+- **Route change in htcondor-ce.** The default routes already pass `BatchProject` and `RequestGPUs` through to BLAHP. They force `HostNumber = 1` on every job. The htcondor-ce change sets `HostNumber = 1` only when the source job does not set it, so a source job's `HostNumber` reaches `sbatch -N`. Routed ads and batch scripts for jobs without `HostNumber` are unchanged.
+- **Local universe for task jobs.** The CE ships `START_LOCAL_UNIVERSE = false`. The CE admin enables it for task jobs only, `START_LOCAL_UNIVERSE = IriTask =?= true`, the way managed-fork setups once allowed only `GridMonitorJob`. The router's hold clauses can apply to an idle local-universe job, so task jobs must start promptly.
+- **Identity.** The IDTOKEN subject is `<user>@<CE UID_DOMAIN>`.
 - **Accounting data.** `account/slurm` reads associations with `sacctmgr show assoc` and usage with `sshare`, directly when co-located and as a task job off-host. An association gets an allocation entry only when its Slurm limit is expressed in node TRES minutes, converted to node-hours. Other associations are listed as projects without allocations.
 
 ### 4.7 Status, facility, account in AP mode
@@ -371,7 +375,7 @@ Each filesystem operation is one local-universe job:
    - `executable` = the installed `htcondor-iri`, with `transfer_executable = false` and arguments `fsop <op>`;
    - the request as a spooled input file (`request.json`), plus the content for `upload`;
    - `transfer_output_files = result.json`, so the result lands in the job's spool;
-   - `IriTask = true`, `IriTaskOp`, `IriResource`, and `LeaveJobInQueue` until the result is read or for 1 day.
+   - `IriTask = true`, `IriTaskOp`, `IriResource`, and `LeaveJobInQueue` until the result is read or for 1 day. Once the server has read the result it sets `LeaveJobInQueue = false`; the job then leaves on the schedd's next periodic pass with history status 4. (golang-htcondor's sandbox fetch closes before the schedd's final acknowledgement, so `StageOutFinish` is never set and cannot be used.)
 2. The server asks the schedd to reschedule, so the job starts without waiting for the next `SCHEDD_INTERVAL`.
 3. The task id is `<cluster>.<proc>`.
 4. `GET /task/{id}`: the job's state gives the task status. Once complete, the server fetches `result.json` from the spool over cedar, as the user.
@@ -394,15 +398,11 @@ What this design buys:
 - per-user schedd limits apply to them.
 
 What it costs:
-- start latency, which has not been measured;
+- start latency: median 1.07 s and p95 1.09 s from submit to result readable (100 tasks, HTCondor 25.0). About 1.0 s of that is a fixed pause in the schedd's spool worker, which applies even when nothing is spooled;
 - one history record per operation, tagged `IriTask` so they can be filtered out;
 - on a CE, an admin change to allow local universe.
 
-Two things are unverified and are the first tests in M1:
-- that a local-universe job's spooled output can be fetched over cedar;
-- the latency, submit to result readable, for `ls`.
-
-If the median exceeds 2 s, the alternative is running `fsop` directly from the server through `droppriv` for the read-only operations.
+Both first tests passed: a local-universe job's spooled output is fetched over cedar as the user, and the median is under the 2 s threshold. Going below about 1 s would need a path that does not spool, such as running `fsop` from the server through `droppriv` for read-only operations.
 
 ### 4.10 Idempotency
 

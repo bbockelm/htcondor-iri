@@ -11,6 +11,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 cd "$here"
 HTCONDORDB_REPO=${HTCONDORDB_REPO:-$HOME/projects/htcondordb}
 HTCONDORDB_REF=${HTCONDORDB_REF:-origin/main}
+# The AP container's name; set it (with a compose override, see README) to
+# run a second copy of the environment beside the first.
+AP_CONTAINER=${IRI_AP_CONTAINER:-iri-ap-ap}
 
 snapshot() {
     mkdir -p .build/firsttests iri
@@ -26,7 +29,7 @@ snapshot() {
 wait_ready() {
     local deadline=$((SECONDS + ${WAIT_TIMEOUT:-180}))
     while (( SECONDS < deadline )); do
-        if docker exec iri-ap-ap bash -c '
+        if docker exec "$AP_CONTAINER" bash -c '
             test -s /etc/condor/passwords.d/POOL &&
             [[ -n "$(condor_status -schedd -af Name 2>/dev/null)" ]] &&
             [[ -n "$(condor_status -af Name 2>/dev/null)" ]] &&
@@ -38,7 +41,7 @@ wait_ready() {
         sleep 2
     done
     echo "ap not ready after ${WAIT_TIMEOUT:-180}s" >&2
-    docker exec iri-ap-ap bash -c 'condor_status -any -af MyType Name; tail -20 /var/log/condor/MasterLog' >&2 || true
+    docker exec "$AP_CONTAINER" bash -c 'condor_status -any -af MyType Name; tail -20 /var/log/condor/MasterLog' >&2 || true
     return 1
 }
 
