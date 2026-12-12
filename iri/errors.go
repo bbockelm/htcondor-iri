@@ -132,6 +132,9 @@ func asError(err error) *Error {
 
 // writeProblem answers r with e as an application/problem+json body.
 func (h *handler) writeProblem(w http.ResponseWriter, r *http.Request, e *Error) {
+	if big := overLimit(r); big != nil {
+		e = big
+	}
 	base := h.origin(r)
 	slug := problemTypes[e.Status]
 	if slug == "" {

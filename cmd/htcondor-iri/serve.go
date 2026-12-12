@@ -102,12 +102,15 @@ func runServe(args []string, _, stderr io.Writer) int {
 		Catalog:        cfg.Catalog(time.Now()),
 		PublicURL:      cfg.PublicURL,
 		Authenticators: auths,
-		Status:         buildStatus(cfg, conn, log),
-		Account:        account,
-		Storage:        buildStorage(cfg),
-		Compute:        compute,
-		Tasks:          tasks,
-		Logger:         log,
+		// An upload's body is bounded by the task backend's own limit.
+		MaxRequestBytes: cfg.HTTP.MaxRequestBytes,
+		MaxUploadBytes:  cfg.Tasks.UploadLimit,
+		Status:          buildStatus(cfg, conn, log),
+		Account:         account,
+		Storage:         buildStorage(cfg),
+		Compute:         compute,
+		Tasks:           tasks,
+		Logger:          log,
 	}
 	handler := iri.New(deps)
 	if iss != nil {
@@ -131,7 +134,10 @@ func serve(ctx context.Context, cfg *config.Config, h http.Handler, log *slog.Lo
 	}
 	srv := &http.Server{
 		Handler:           h,
-		ReadHeaderTimeout: 30 * time.Second,
+		ReadHeaderTimeout: config.ReadHeaderTimeout,
+		ReadTimeout:       cfg.HTTP.ReadTimeout,
+		WriteTimeout:      cfg.HTTP.WriteTimeout,
+		IdleTimeout:       cfg.HTTP.IdleTimeout,
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}
 	errc := make(chan error, 1)

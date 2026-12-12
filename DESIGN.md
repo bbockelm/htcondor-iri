@@ -122,6 +122,9 @@ IRI_BACKEND = AP                        # AP or CE
 IRI_TOPOLOGY = COLOCATED                # COLOCATED or REMOTE (section 3.7)
 IRI_SCHEDD_NAME =                       # REMOTE: the target schedd (or IRI_SCHEDD_ADDRESS)
 IRI_LISTEN = :8443
+IRI_MAX_REQUEST_BYTES = 1048576         # JSON bodies; an upload's is bounded by IRI_TASK_UPLOAD_SIZE_LIMIT
+IRI_HTTP_READ_TIMEOUT = 300             # seconds: whole request, body included
+IRI_HTTP_WRITE_TIMEOUT = 300            # seconds: the operation and its answer
 
 # Facility and site
 IRI_FACILITY_NAME = Center for High Throughput Computing

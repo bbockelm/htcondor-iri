@@ -100,7 +100,10 @@ func (f *fakeTasks) Supports(op FilesystemOp) bool { return op != OpChown }
 
 func (f *fakeTasks) Submit(_ context.Context, _ principal.Principal, _ string, op FilesystemOp, request any) (string, error) {
 	if u, ok := request.(UploadRequest); ok {
-		b, _ := io.ReadAll(u.Content)
+		b, err := io.ReadAll(u.Content)
+		if err != nil {
+			return "", BadRequest("Unreadable file part: %v", err)
+		}
 		f.lastRequest = UploadRequest{Path: u.Path, Filename: u.Filename, Content: bytes.NewReader(b)}
 	} else {
 		f.lastRequest = request

@@ -150,6 +150,9 @@ type Config struct {
 	// IRI_TLS_KEY_FILE) enable HTTPS on the listener. Both or neither.
 	TLSCertFile string
 	TLSKeyFile  string
+	// HTTP bounds the requests the listener accepts (IRI_MAX_REQUEST_BYTES,
+	// IRI_HTTP_*_TIMEOUT).
+	HTTP HTTP
 
 	Facility    Facility
 	Site        Site
@@ -273,6 +276,7 @@ func FromParams(p Params) (*Config, error) {
 	if (c.TLSCertFile == "") != (c.TLSKeyFile == "") {
 		r.errf("IRI_TLS_CERTIFICATE_FILE", "IRI_TLS_CERTIFICATE_FILE and IRI_TLS_KEY_FILE must be set together")
 	}
+	c.HTTP = r.http()
 
 	// Facility and site.
 	c.Facility.Name = r.str("IRI_FACILITY_NAME", "")
