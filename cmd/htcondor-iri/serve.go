@@ -378,7 +378,17 @@ func serveHTTP(ctx context.Context, cfg *config.Config, ln net.Listener, tlsCfg 
 // authenticator. With no provider configured every secured operation
 // answers 401.
 func buildAuthenticators(cfg *config.Config, log *slog.Logger) ([]principal.Authenticator, error) {
-	chain, err := auth.FromConfig(cfg.Param, auth.WithLogger(log))
+	chain, err := buildChain(cfg.Param, log)
+	if chain == nil || err != nil {
+		return nil, err
+	}
+	return []principal.Authenticator{chain}, nil
+}
+
+// buildChain is buildAuthenticators' chain, read through lookup; nil when
+// no provider is configured.
+func buildChain(lookup auth.Lookup, log *slog.Logger) (*auth.Chain, error) {
+	chain, err := auth.FromConfig(lookup, auth.WithLogger(log))
 	if errors.Is(err, auth.ErrNoProviders) {
 		log.Warn("no authentication provider configured; secured operations answer 401")
 		return nil, nil
@@ -387,5 +397,5 @@ func buildAuthenticators(cfg *config.Config, log *slog.Logger) ([]principal.Auth
 		return nil, err
 	}
 	log.Info("authentication providers", "providers", chain.Providers())
-	return []principal.Authenticator{chain}, nil
+	return chain, nil
 }

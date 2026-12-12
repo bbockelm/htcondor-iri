@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -254,4 +256,55 @@ func journalAds(t *testing.T, path string) []*classad.ClassAd {
 		ads = append(ads, ad)
 	}
 	return ads
+}
+
+// TestBuildKeepsState: a rebuild keeps the authenticator chain while its
+// knobs are unchanged, and the task backend while its settings are.
+func TestBuildKeepsState(t *testing.T) {
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	s := &server{
+		rp:  &rootParts{conn: &conditionalConn{err: errors.New("no schedd in this test")}},
+		rec: iriaudit.New(), log: quiet, httpLog: quiet,
+	}
+	projects := filepath.Join(t.TempDir(), "projects.json")
+	if err := writeFile(projects, "{}"); err != nil {
+		t.Fatal(err)
+	}
+	knobs := params{
+		"IRI_FACILITY_NAME": "Test", "IRI_FACILITY_SHORT_NAME": "test",
+		"IRI_AUTH_PROVIDERS": "amsc", "IRI_AUTH_amsc_TYPE": "amsc_keycard",
+		"IRI_AUTH_amsc_ISSUER": "https://keycard.example.org", "IRI_AUTH_amsc_AUDIENCE": "https://iri.example.org",
+		"IRI_AUTH_amsc_PROJECT_MAP": projects,
+	}
+	load := func() *config.Config {
+		t.Helper()
+		cfg, err := config.FromParams(knobs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	_, first, err := s.build(load(), backends{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.chain == nil || len(first.authKnobs) < 5 {
+		t.Fatalf("chain %v, %d knobs recorded", first.chain, len(first.authKnobs))
+	}
+	knobs["IRI_FACILITY_NAME"] = "Renamed"
+	_, second, err := s.build(load(), first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.chain != first.chain {
+		t.Error("a reconfig that left the IRI_AUTH_* knobs alone replaced the chain")
+	}
+	knobs["IRI_AUTH_amsc_AUDIENCE"] = "https://other.example.org"
+	_, third, err := s.build(load(), second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third.chain == second.chain || third.chain == nil {
+		t.Error("a changed audience kept the old chain")
+	}
 }

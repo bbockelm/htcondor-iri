@@ -23,12 +23,14 @@ import (
 	"github.com/htcondor/golang-htcondor/logging"
 
 	"github.com/bbockelm/htcondor-iri/api"
+	"github.com/bbockelm/htcondor-iri/auth"
 	"github.com/bbockelm/htcondor-iri/backend/memstatus"
 	"github.com/bbockelm/htcondor-iri/backend/status"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/daemoncmd"
 	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
 	"github.com/bbockelm/htcondor-iri/iri"
+	"github.com/bbockelm/htcondor-iri/principal"
 )
 
 // AdType is the MyType of the server's collector ad.
@@ -47,12 +49,12 @@ type server struct {
 	httpLog *slog.Logger
 	listen  string // serve -listen, which overrides IRI_LISTEN on every reload
 
-	started *config.Config // the configuration the server started with
-	mu      sync.Mutex     // serializes reloads
-	cfg     atomic.Pointer[config.Config]
-	handler atomic.Pointer[http.Handler]
-	status  iri.Status
-	pending atomic.Pointer[[]string] // settings that take effect at restart
+	started  *config.Config // the configuration the server started with
+	mu       sync.Mutex     // serializes reloads
+	cfg      atomic.Pointer[config.Config]
+	handler  atomic.Pointer[http.Handler]
+	backends backends                 // the running backends, guarded by mu
+	pending  atomic.Pointer[[]string] // settings that take effect at restart
 
 	requests, serverErrors, authRefused atomic.Int64
 	scheddProbe                         atomic.Pointer[status.Probe]
@@ -64,12 +66,12 @@ func runDaemon(ctx context.Context, d *daemon.Daemon, cfg *config.Config, rp *ro
 		httpLog: d.Logger().Slog(logging.DestinationHTTP),
 		started: cfg,
 	}
-	h, st, err := s.build(cfg, nil)
+	h, b, err := s.build(cfg, backends{})
 	if err != nil {
 		return err
 	}
 	s.handler.Store(&h)
-	s.status = st
+	s.backends = b
 	s.cfg.Store(cfg)
 	s.pending.Store(&[]string{})
 	d.OnReconfig(s.reload)
@@ -154,29 +156,81 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 // Unwrap lets http.ResponseController reach the underlying writer.
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// build assembles the API handler for cfg. prev is the running Status
-// backend: an in-memory one is kept, with its incidents.
-func (s *server) build(cfg *config.Config, prev iri.Status) (http.Handler, iri.Status, error) {
-	auths, err := buildAuthenticators(cfg, s.log)
-	if err != nil {
-		return nil, nil, fmt.Errorf("authentication setup: %w", err)
+// backends are the backends that keep state between requests, which a
+// reconfig carries over when it can.
+type backends struct {
+	cfg    *config.Config
+	status iri.Status
+	tasks  iri.Tasks
+	// chain is the authenticator chain (nil: no provider), and authKnobs
+	// the knobs it was built from, with their values.
+	chain     *auth.Chain
+	authKnobs map[string]knobValue
+}
+
+// knobValue is a knob's value as a lookup returned it.
+type knobValue struct {
+	v  string
+	ok bool
+}
+
+// sameKnobs reports whether cfg gives every knob in read the value it had.
+func sameKnobs(read map[string]knobValue, cfg *config.Config) bool {
+	if read == nil {
+		return false
+	}
+	for k, was := range read {
+		v, ok := cfg.Param(k)
+		if v != was.v || ok != was.ok {
+			return false
+		}
+	}
+	return true
+}
+
+// build assembles the API handler for cfg. prev holds the running
+// backends: an in-memory Status is kept, with its incidents, and the task
+// backend (which remembers the tasks it just deleted) while its settings
+// are unchanged.
+func (s *server) build(cfg *config.Config, prev backends) (http.Handler, backends, error) {
+	// The chain is kept while its knobs are unchanged: it rereads its
+	// mapfiles itself, and keeps the keys installed in it.
+	chain, authKnobs := prev.chain, prev.authKnobs
+	if !sameKnobs(prev.authKnobs, cfg) {
+		authKnobs = map[string]knobValue{}
+		lookup := func(k string) (string, bool) {
+			v, ok := cfg.Param(k)
+			authKnobs[k] = knobValue{v, ok}
+			return v, ok
+		}
+		var err error
+		if chain, err = buildChain(lookup, s.log); err != nil {
+			return nil, prev, fmt.Errorf("authentication setup: %w", err)
+		}
+	}
+	var auths []principal.Authenticator
+	if chain != nil {
+		auths = []principal.Authenticator{chain}
 	}
 	account, err := buildAccount(cfg, s.rp.conn, s.log)
 	if err != nil {
-		return nil, nil, fmt.Errorf("account setup: %w", err)
+		return nil, prev, fmt.Errorf("account setup: %w", err)
 	}
 	compute, err := buildCompute(cfg, s.rp.conn, account, s.log)
 	if err != nil {
-		return nil, nil, fmt.Errorf("compute setup: %w", err)
+		return nil, prev, fmt.Errorf("compute setup: %w", err)
 	}
-	tasks, err := buildTasks(cfg, s.rp.conn, s.log)
-	if err != nil {
-		return nil, nil, fmt.Errorf("filesystem task setup: %w", err)
+	next := backends{cfg: cfg, status: prev.status, tasks: prev.tasks, chain: chain, authKnobs: authKnobs}
+	if prev.cfg == nil || !reflect.DeepEqual(prev.cfg.Tasks, cfg.Tasks) || !reflect.DeepEqual(prev.cfg.Filesystems, cfg.Filesystems) {
+		if next.tasks, err = buildTasks(cfg, s.rp.conn, s.log); err != nil {
+			return nil, prev, fmt.Errorf("filesystem task setup: %w", err)
+		}
 	}
-	st := prev
-	if _, mem := prev.(*memstatus.Store); !mem {
+	st := prev.status
+	if _, mem := prev.status.(*memstatus.Store); !mem {
 		st = buildStatus(cfg, s.rp.conn, s.log)
 	}
+	next.status = st
 	h := iri.New(iri.Deps{
 		Catalog:        cfg.Catalog(time.Now()),
 		PublicURL:      cfg.PublicURL,
@@ -189,7 +243,7 @@ func (s *server) build(cfg *config.Config, prev iri.Status) (http.Handler, iri.S
 		Account:         account,
 		Storage:         buildStorage(cfg),
 		Compute:         s.rec.Compute(compute),
-		Tasks:           s.rec.Tasks(tasks),
+		Tasks:           s.rec.Tasks(next.tasks),
 		Logger:          s.httpLog,
 		AuthRefused: func(ctx context.Context, err error) {
 			s.authRefused.Add(1)
@@ -199,7 +253,7 @@ func (s *server) build(cfg *config.Config, prev iri.Status) (http.Handler, iri.S
 	if s.rp.iss != nil {
 		h = s.rp.iss.Mount(h)
 	}
-	return h, st, nil
+	return h, next, nil
 }
 
 // reload applies a reconfig: the API is rebuilt from the new
@@ -221,13 +275,13 @@ func (s *server) reload(hc *htcconfig.Config) {
 	for _, w := range merged.Warnings {
 		s.log.Warn("configuration", "warning", w)
 	}
-	h, st, err := s.build(merged, s.status)
+	h, b, err := s.build(merged, s.backends)
 	if err != nil {
 		s.log.Error("reconfig: the running configuration stays", "error", err)
 		return
 	}
 	s.handler.Store(&h)
-	s.status = st
+	s.backends = b
 	s.cfg.Store(merged)
 	s.pending.Store(&pending)
 	for _, k := range pending {
@@ -332,7 +386,15 @@ func (s *server) commandServer(cfg *config.Config) (net.Listener, *cedarserver.S
 	}
 	daemoncmd.AllowReport(iriaudit.Incident, iriaudit.StatusEvent, iriaudit.IssuerKey)
 	handle(daemoncmd.RecordEvent, daemoncmd.Names[daemoncmd.RecordEvent], daemoncmd.RecordEventHandler(s.rec.Record), "ADMINISTRATOR")
-	daemoncmd.Install(&daemoncmd.Context{Handle: handle, Record: s.rec.Record, Logger: s.log})
+	daemoncmd.Install(&daemoncmd.Context{
+		Handle: handle, Server: srv, Record: s.rec.Record, Logger: s.log,
+		Config: s.cfg.Load,
+		Chain: func() *auth.Chain {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return s.backends.chain
+		},
+	})
 	return ln, srv, az, nil
 }
 

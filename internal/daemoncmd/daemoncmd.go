@@ -20,6 +20,9 @@ import (
 	"github.com/htcondor/cedar/message"
 	cedarserver "github.com/htcondor/cedar/server"
 	"github.com/htcondor/golang-htcondor/audit"
+
+	"github.com/bbockelm/htcondor-iri/auth"
+	"github.com/bbockelm/htcondor-iri/internal/config"
 )
 
 // Command numbers.
@@ -30,7 +33,6 @@ const (
 	// in its audit journal for a change made outside it (the incident,
 	// event and issuer commands). ADMINISTRATOR level.
 	RecordEvent = Base
-	// Base+1 is reserved for the self-test's verification-key command.
 )
 
 // Names of the commands, for the daemon's denial logs.
@@ -41,6 +43,18 @@ type Context struct {
 	// Handle registers fn for command at the authorization levels perms
 	// (ADMINISTRATOR, DAEMON, ...), with name for the denial logs.
 	Handle func(command int, name string, fn cedarserver.HandlerFunc, perms ...string)
+	// Server is the command server, for a package that registers its
+	// handlers itself. Its Authorizer is set, so the levels a command is
+	// registered at are enforced. A command registered on it directly is
+	// named in denial logs by number only.
+	Server *cedarserver.Server
+	// Config returns the configuration in effect now (it changes on
+	// reconfig).
+	Config func() *config.Config
+	// Chain returns the authenticator chain in effect now, nil when no
+	// provider is configured. A reconfig that changes the IRI_AUTH_*
+	// knobs replaces it, and what was installed in the old one is gone.
+	Chain func() *auth.Chain
 	// Record records an application event in the daemon's audit journal.
 	Record func(ctx context.Context, e audit.AppEvent)
 	// Logger is the daemon's general log.
