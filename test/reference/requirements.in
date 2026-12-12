@@ -1,0 +1,13 @@
+# Runtime dependencies of iri-facility-api-python @ IRI_REF_COMMIT (its pyproject.toml)
+# plus the demo adapter's (redis). Both packages are installed --no-deps on top.
+fastapi[standard]>=0.128.0,<0.129.0
+uvicorn[standard]>=0.40.0,<0.41.0
+opentelemetry-api>=1.39.1,<1.40.0
+opentelemetry-sdk>=1.39.1,<1.40.0
+opentelemetry-instrumentation-fastapi>=0.60b1,<0.61b0
+opentelemetry-exporter-otlp>=1.39.1,<1.40.0
+typer>=0.24.1
+pyjwt[crypto]>=2.10.1,<3.0.0
+httpx>=0.28.1,<0.29.0
+dnspython>=2.8.0,<3.0.0
+redis>=7.2.0,<8.0.0
