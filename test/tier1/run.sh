@@ -61,13 +61,16 @@ for t in /opt/tier1/*.test; do
 done
 exit $rc'
 echo "== ${pkgs[*]} in $image as an ordinary user"
+# The host user's uid, unless the image already has an account with it
+# (GitHub's runner is 1001, which htcondor/mini uses): /out is world-writable.
 uid=$(id -u)
 ((uid != 0)) || uid=1000
 args=
 (($# == 0)) || args="-- tier1 $(printf '%q ' "$@")"
 set +e
 docker run --rm --name "$name" -v "$work:/opt/tier1:ro" -v "$out:/out" --entrypoint /bin/bash "$image" -c "
-	useradd -m -u $uid tier1 && su tier1 -s /bin/bash -c $(printf '%q' "$script") $args
+	if getent passwd $uid >/dev/null; then useradd -m tier1; else useradd -m -u $uid tier1; fi &&
+		su tier1 -s /bin/bash -c $(printf '%q' "$script") $args
 "
 rc=$?
 set -e
