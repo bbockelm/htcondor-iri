@@ -6,7 +6,7 @@ An IRI Facility API v2 server in Go in front of one HTCondor schedd (an Access P
 
 | Path | What |
 |---|---|
-| `cmd/htcondor-iri` | The one binary: `serve`, `config check`, `incident`, `event`, `issuer`, `fsop` |
+| `cmd/htcondor-iri` | The one binary: `serve`, `config check`, `incident`, `event`, `issuer`, `fsop`, `demo` |
 | `cmd/iri-test-issuer` | A local token issuer and revocation DNS zone for tests |
 | `iri` | The `http.Handler`: routing, auth, validation, errors, the served OpenAPI overlay. No mode logic; backends come in as interfaces |
 | `api` | Code generated from the pinned spec (`api.gen.go`, committed) |
@@ -19,6 +19,7 @@ An IRI Facility API v2 server in Go in front of one HTCondor schedd (an Access P
 | `condor` | The schedd and htcondordb connection, acting as a user (IDTOKENs or SciTokens) |
 | `issuer`, `store/keystore` | The off-host SciTokens issuer and its sealed keystore |
 | `internal/config` | Every `IRI_*` knob, read from HTCondor configuration |
+| `internal/demo`, `internal/demo/idp` | `htcondor-iri demo`: a personal AP under `condor_master`, the server, and the demo's own OIDC provider ([Demo mode](docs/using/demo.md)) |
 | `internal/privdrop`, `internal/reload` | Giving up root; files reread when they change |
 | `docs` | Markdown documentation and the `docs` package that embeds it |
 | `test` | Docker environments, integration tests, client and contract runners |
