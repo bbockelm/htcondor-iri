@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -369,23 +370,30 @@ func htcondordbBinary(t *testing.T) string {
 	return out
 }
 
-// runPlaywright runs web/e2e/demo.spec.ts against the demo at base and
-// requires every one of its tests to pass.
+// runPlaywright runs web/e2e/demo.spec.ts against the demo at base, in
+// the browsers IRI_DEMO_BROWSERS names (default chromium,webkit), and
+// requires every one of its tests to pass in each.
 func runPlaywright(t *testing.T, base, password string) {
 	t.Helper()
 	web := filepath.Join(repoRoot(t), "web")
 	if _, err := os.Stat(filepath.Join(web, "node_modules", "@playwright", "test")); err != nil {
 		t.Fatalf("IRI_DEMO_BROWSER=1 but web/node_modules has no Playwright (make web-install): %v", err)
 	}
+	browsers := os.Getenv("IRI_DEMO_BROWSERS")
+	if browsers == "" {
+		browsers = "chromium,webkit"
+	}
 	cmd := exec.Command("npx", "playwright", "test", "e2e/demo.spec.ts", "--reporter=line")
 	cmd.Dir = web
-	cmd.Env = append(os.Environ(), "BASE_URL="+base, "DEMO_PASSWORD="+password, "DEMO_USER=bob", "DEMO_ADMIN=alice")
+	cmd.Env = append(os.Environ(), "BASE_URL="+base, "DEMO_PASSWORD="+password, "DEMO_USER=bob", "DEMO_ADMIN=alice",
+		"PLAYWRIGHT_BROWSERS="+browsers)
 	out, err := cmd.CombinedOutput()
 	t.Logf("playwright:\n%s", out)
 	if err != nil {
 		t.Fatalf("playwright: %v", err)
 	}
-	if !strings.Contains(string(out), "4 passed") {
-		t.Fatalf("playwright did not report 4 passed tests")
+	want := fmt.Sprintf("%d passed", 4*len(strings.Split(browsers, ",")))
+	if !strings.Contains(string(out), want) {
+		t.Fatalf("playwright did not report %s (%s)", want, browsers)
 	}
 }
