@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { ActivityTable, StateBadge } from '@/components/ActivityTable';
+import { AdminDashboard } from '@/components/AdminDashboard';
 import { loginHref, useJSON, useSession, type ActivityResponse, type Row } from '@/lib/api';
 import { useEvents } from '@/lib/events';
 
@@ -76,6 +77,7 @@ export default function Admin() {
     <section>
       <h1>Admin overview</h1>
       <p className="muted">IRI jobs and tasks of every user, in the queue or finished in the last {d.window_days} days. Read-only.</p>
+      <AdminDashboard version={version} />
       {d.activity?.truncated && (
         <p className="notice" id="truncated">
           More jobs and tasks matched than one read takes: the counts below are of the newest.

@@ -141,7 +141,7 @@ for run in ${RUNS:-fixture serve}; do
     echo "=== run: $run"
     start_run "$run"
     if [[ -n "${SCREENSHOT_DIR:-}" ]]; then export SCREENSHOT_DIR_RUN=$SCREENSHOT_DIR/$run; fi
-    if ! SCREENSHOT_DIR=${SCREENSHOT_DIR_RUN:-} playwright e2e/webui.spec.ts "$@"; then
+    if ! SCREENSHOT_DIR=${SCREENSHOT_DIR_RUN:-} playwright e2e/webui.spec.ts e2e/dashboard.spec.ts "$@"; then
         status=1
         echo "--- $run server log (tail)" >&2
         tail -30 "$tmp/$run-server.log" >&2 || true

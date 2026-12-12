@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 
+import { Dashboard } from '@/components/Dashboard';
 import { loginHref, useJSON, useSession, type Info } from '@/lib/api';
 
 const loginErrors: Record<string, string> = {
@@ -53,6 +54,7 @@ export default function Home() {
           </a>
         </p>
       )}
+      {session && <Dashboard />}
       <ul>
         <li>
           <Link href="/docs">Documentation</Link>

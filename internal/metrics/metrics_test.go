@@ -574,3 +574,25 @@ func TestRateLimitCounters(t *testing.T) {
 		t.Errorf("calls %v, want 1", got)
 	}
 }
+
+// TestHoursInMemory: without htcondordb the hours are this process's, up
+// to the moment they are read.
+func TestHoursInMemory(t *testing.T) {
+	c := &clock{t: time.Unix(1700000000, 0)}
+	m := newAt(c)
+	p := m.NewPersister(PersistOptions{Instance: "a", Logger: quiet})
+	if err := p.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	m.Request("x", 200, 0, false)
+	m.Request("x", 503, 0, false)
+	hours, err := p.Hours(context.Background(), c.now().Add(-time.Hour))
+	if err != nil || len(hours) != 1 || hours[0].Requests != 2 || hours[0].ServerErrors != 1 {
+		t.Fatalf("hours %+v %v", hours, err)
+	}
+	p.Tick(context.Background())
+	m.Request("x", 200, 0, false)
+	if hours, _ := p.Hours(context.Background(), c.now().Add(-time.Hour)); len(hours) != 1 || hours[0].Requests != 3 {
+		t.Errorf("after a tick: %+v", hours)
+	}
+}

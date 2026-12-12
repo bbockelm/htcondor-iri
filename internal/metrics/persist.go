@@ -440,6 +440,12 @@ func encodeBucket(instance string, b Bucket, now time.Time) string {
 	return ad.MarshalOld()
 }
 
+// HourRow is the table row of instance's bucket b, for fixtures: its key
+// and its ad.
+func HourRow(instance string, b Bucket) (key, text string) {
+	return hourKey(instance, b.Hour), encodeBucket(instance, b, time.Unix(b.Hour, 0))
+}
+
 func decodeBucket(ad *classad.ClassAd) Bucket {
 	var b Bucket
 	b.Hour, _ = ad.EvaluateAttrInt("Hour")
@@ -485,6 +491,8 @@ func (p *Persister) Hours(ctx context.Context, since time.Time) ([]Bucket, error
 	}
 	if p.o.DB == nil || err != nil {
 		p.mu.Lock()
+		// Brought up to this moment: nothing writes them out.
+		p.accrue(p.m.rawCounters(), p.m.now())
 		for h, b := range p.hours {
 			if h >= floor {
 				c := *b

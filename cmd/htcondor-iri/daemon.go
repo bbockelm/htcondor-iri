@@ -31,7 +31,6 @@ import (
 	"github.com/bbockelm/htcondor-iri/internal/daemoncmd"
 	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
 	"github.com/bbockelm/htcondor-iri/internal/metrics"
-	"github.com/bbockelm/htcondor-iri/internal/opname"
 	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 	"github.com/bbockelm/htcondor-iri/internal/safefs"
 	"github.com/bbockelm/htcondor-iri/internal/websessions"
@@ -173,42 +172,13 @@ func runDaemon(ctx context.Context, d *daemon.Daemon, cfg *config.Config, rp *ro
 	})
 }
 
-// ServeHTTP hands the request to the current API handler and counts it
-// under the operation the handlers named.
+// ServeHTTP hands the request to the current API handler, counted under
+// the operation the handlers name.
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	start := time.Now()
-	ctx, slot := opname.With(r.Context())
-	sw := &statusWriter{ResponseWriter: w}
-	(*s.handler.Load()).ServeHTTP(sw, r.WithContext(ctx))
-	code := sw.status
-	if code == 0 {
-		code = http.StatusOK
-	}
-	s.rp.m.Request(slot.Name(), code, time.Since(start), slot.Streaming())
+	s.rp.m.Instrument(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		(*s.handler.Load()).ServeHTTP(w, r)
+	})).ServeHTTP(w, r)
 }
-
-// statusWriter notes the status of a response.
-type statusWriter struct {
-	http.ResponseWriter
-	status int
-}
-
-func (w *statusWriter) WriteHeader(code int) {
-	if w.status == 0 {
-		w.status = code
-	}
-	w.ResponseWriter.WriteHeader(code)
-}
-
-func (w *statusWriter) Write(b []byte) (int, error) {
-	if w.status == 0 {
-		w.status = http.StatusOK
-	}
-	return w.ResponseWriter.Write(b)
-}
-
-// Unwrap lets http.ResponseController reach the underlying writer.
-func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // backends are the backends that keep state between requests, which a
 // reconfig carries over when it can.
