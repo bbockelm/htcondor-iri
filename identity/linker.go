@@ -14,6 +14,9 @@ const (
 	AuditLinked      = "app.iri.identity.linked"
 	AuditUnlinked    = "app.iri.identity.unlinked"
 	AuditLinkRefused = "app.iri.identity.link_refused"
+	// AuditListRefused is an administrators' list of links refused to a
+	// caller who is not one.
+	AuditListRefused = "app.iri.identity.list"
 )
 
 // Refusal reasons (the link_refused event's Reason).
@@ -147,30 +150,41 @@ func (k *Linker) Link(ctx context.Context, account string, p Proof, a Actor) (Li
 	return l, nil
 }
 
-func (k *Linker) link(ctx context.Context, account string, p Proof, a Actor) (Link, error) {
+// Check applies the rules a link must meet before it is written: a proof
+// naming an issuer and a subject, of a provider that takes links, for a
+// plain, unreserved and active account. It writes nothing and records
+// nothing.
+func (k *Linker) Check(ctx context.Context, account string, p Proof) error {
 	if p.Issuer == "" || p.Subject == "" {
-		return Link{}, Refused(ReasonVerification, errors.New("the proof names no issuer or subject"))
+		return Refused(ReasonVerification, errors.New("the proof names no issuer or subject"))
 	}
 	if k.o.Enabled == nil {
-		return Link{}, Refused(ReasonDisabledProvider, fmt.Errorf("provider %q does not take links", p.Provider))
+		return Refused(ReasonDisabledProvider, fmt.Errorf("provider %q does not take links", p.Provider))
 	}
 	iss, ok := k.o.Enabled(p.Provider)
 	if !ok {
-		return Link{}, Refused(ReasonDisabledProvider, fmt.Errorf("provider %q does not take links", p.Provider))
+		return Refused(ReasonDisabledProvider, fmt.Errorf("provider %q does not take links", p.Provider))
 	}
 	if iss != p.Issuer {
-		return Link{}, Refused(ReasonVerification, fmt.Errorf("the proof's issuer %q is not provider %q's", p.Issuer, p.Provider))
+		return Refused(ReasonVerification, fmt.Errorf("the proof's issuer %q is not provider %q's", p.Issuer, p.Provider))
 	}
 	if err := k.o.Reserved().CheckAccount(account); err != nil {
-		return Link{}, Refused(ReasonPrivileged, err)
+		return Refused(ReasonPrivileged, err)
 	}
 	if k.o.Standing != nil {
 		if err := k.o.Standing(ctx, account); err != nil {
 			if errors.Is(err, ErrSuspendedAccount) {
-				return Link{}, Refused(ReasonSuspended, err)
+				return Refused(ReasonSuspended, err)
 			}
-			return Link{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
+			return fmt.Errorf("%w: %w", ErrUnavailable, err)
 		}
+	}
+	return nil
+}
+
+func (k *Linker) link(ctx context.Context, account string, p Proof, a Actor) (Link, error) {
+	if err := k.Check(ctx, account, p); err != nil {
+		return Link{}, err
 	}
 	now := k.o.Now().UTC().Truncate(time.Second)
 	verified := p.VerifiedAt

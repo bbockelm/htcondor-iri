@@ -200,6 +200,54 @@ func (m Mirror) ReplaceIf(ctx context.Context, table, key string, match func(old
 	return true, nil
 }
 
+// DeleteIf removes the ad under key in one transaction when match accepts
+// it. It reports whether it removed one: false when there is none, when
+// match refused, or when another writer changed the ad first.
+func (m Mirror) DeleteIf(ctx context.Context, table, key string, match func(old string) bool) (bool, error) {
+	done, err := m.Gate.Enter(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer done()
+	dbc, release, _, err := m.Locator.Client(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	names, err := dbc.Tables(ctx)
+	if err != nil {
+		return false, err
+	}
+	if !slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, table) }) {
+		return false, nil
+	}
+	tx, err := dbc.BeginTable(ctx, table)
+	if err != nil {
+		return false, err
+	}
+	old, exists, err := tx.LookupClassAd(ctx, key)
+	if err != nil {
+		_ = tx.Abort(ctx)
+		return false, err
+	}
+	if !exists || !match(old) {
+		_ = tx.Abort(ctx)
+		return false, nil
+	}
+	if err := tx.DestroyClassAd(ctx, key); err != nil {
+		_ = tx.Abort(ctx)
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		var conflict *db.ConflictError
+		if errors.As(err, &conflict) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
 // Sum returns the number of ads of table matching constraint and the sum
 // of each of attrs over them, computed by htcondordb. An attribute that is
 // not a number in an ad adds nothing. A table that does not exist yet sums
@@ -394,6 +442,21 @@ func (m *Memory) ReplaceIf(_ context.Context, table, key string, match func(old 
 		m.tables[table] = map[string]string{}
 	}
 	m.tables[table][key] = text
+	return true, nil
+}
+
+// DeleteIf implements Mirror.DeleteIf in memory.
+func (m *Memory) DeleteIf(_ context.Context, table, key string, match func(old string) bool) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.Fail != nil {
+		return false, m.Fail
+	}
+	old, exists := m.tables[table][key]
+	if !exists || !match(old) {
+		return false, nil
+	}
+	delete(m.tables[table], key)
 	return true, nil
 }
 

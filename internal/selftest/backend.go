@@ -2,10 +2,14 @@ package selftest
 
 import (
 	"context"
+
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/bbockelm/htcondor-iri/account/directory"
+	"github.com/bbockelm/htcondor-iri/identity"
 
 	"github.com/PelicanPlatform/classad/classad"
 	htcondor "github.com/htcondor/golang-htcondor"
@@ -92,7 +96,31 @@ func checkSchedd(ctx context.Context, r *Report, e *Env) {
 		r.Pass("schedd", "flush-delay", "SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY = %s", v)
 	}
 
+	checkScheddIdentity(tctx, r, e)
 	checkLocalUniverse(tctx, r, e)
+}
+
+// checkScheddIdentity compares the schedd's UID_DOMAIN and
+// QUEUE_SUPER_USERS with the server's.
+func checkScheddIdentity(ctx context.Context, r *Report, e *Env) {
+	cfg := e.Config
+	uid, _ := cfg.Param("UID_DOMAIN")
+	reserved := identity.ReservedFrom(identity.Lookup(cfg.Param), cfg.ServiceUser)
+	problem, supers, err := directory.ScheddConfig(ctx, e.Schedd.ConfigVal, uid, func(u string) bool { return reserved[u] })
+	switch {
+	case err != nil:
+		r.Warn("schedd", "uid-domain", "the schedd must answer DC_CONFIG_VAL at READ", "could not ask the schedd: %v", err)
+	case problem != "" && cfg.Directory.Check:
+		r.Fail("schedd", "uid-domain", "set UID_DOMAIN in the server's configuration to the schedd's", "%s", problem)
+	case problem != "":
+		r.Warn("schedd", "uid-domain", "set UID_DOMAIN in the server's configuration to the schedd's", "%s", problem)
+	default:
+		r.Pass("schedd", "uid-domain", "the schedd's UID_DOMAIN is the server's (%s)", uid)
+	}
+	if err == nil && len(supers) > 0 {
+		r.Warn("schedd", "queue-super-users", "add them to QUEUE_SUPER_USERS in the server's configuration",
+			"the schedd's QUEUE_SUPER_USERS lists %s, which the server does not reserve", strings.Join(supers, ", "))
+	}
 }
 
 // taskAd is the job ad of a task job, as the tasks backend submits it.

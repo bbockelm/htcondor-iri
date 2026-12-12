@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"math"
@@ -89,6 +90,11 @@ type Access struct {
 	// IRI_ADMINS). A token signed by a temporary test key never does.
 	Authenticators []principal.Authenticator
 	IsAdmin        func(principal.Principal) bool
+	// AccountCheck, when set, checks an administrator's account against
+	// the account directory, as every API request's is: a refusal is
+	// answered with its status (403 for a suspended account, 503 when its
+	// standing cannot be confirmed).
+	AccountCheck func(ctx context.Context, p principal.Principal) (status int, detail string)
 }
 
 // Protected serves the metrics on the API's listener: only to a request
@@ -125,6 +131,15 @@ func (m *Metrics) Protected(a Access) http.Handler {
 			if p.TestKey != "" || a.IsAdmin == nil || !a.IsAdmin(p) {
 				http.Error(w, "this account may not read the metrics", http.StatusForbidden)
 				return
+			}
+			if a.AccountCheck != nil {
+				if status, detail := a.AccountCheck(r.Context(), p); status != 0 {
+					if status == http.StatusServiceUnavailable {
+						w.Header().Set("Retry-After", "30")
+					}
+					http.Error(w, detail, status)
+					return
+				}
 			}
 			if ref := ratelimit.Admit(r.Context(), p.LocalUser); ref != nil {
 				w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(ref.RetryAfter.Seconds())))))

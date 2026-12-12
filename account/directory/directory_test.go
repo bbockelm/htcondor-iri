@@ -245,9 +245,29 @@ func fakeSCIM(t *testing.T, recs *records, multiAP map[string]map[string]bool) *
 		var users []map[string]any
 		filter := r.URL.Query().Get("filter")
 		for name, rec := range recs.recs {
+			// active: enabled on this AP, or with per-AP entries, on any.
 			active := !rec.IsDisabled()
+			ext := map[string]any{}
+			if rec.DisableReason != "" {
+				ext["disableReason"] = rec.DisableReason
+			}
+			if aps, ok := multiAP[name]; ok {
+				var list []map[string]any
+				active = false
+				for ap, en := range aps {
+					e := map[string]any{"name": ap, "active": en}
+					if !en {
+						e["disableReason"] = rec.DisableReason
+					}
+					list = append(list, e)
+					active = active || en
+				}
+				ext["aps"] = list
+			}
 			match := false
 			switch {
+			case filter == "active pr":
+				match = true
 			case filter == "active eq false":
 				match = !active
 			case strings.HasPrefix(filter, "userName eq "):
@@ -255,18 +275,6 @@ func fakeSCIM(t *testing.T, recs *records, multiAP map[string]map[string]bool) *
 			}
 			if !match {
 				continue
-			}
-			ext := map[string]any{}
-			if rec.DisableReason != "" {
-				ext["disableReason"] = rec.DisableReason
-			}
-			if aps, ok := multiAP[name]; ok {
-				var list []map[string]any
-				for ap, en := range aps {
-					list = append(list, map[string]any{"name": ap, "active": en, "disableReason": rec.DisableReason})
-					active = active || en
-				}
-				ext["aps"] = list
 			}
 			users = append(users, map[string]any{"id": name, "userName": name, "active": active, APExtension: ext})
 		}
@@ -335,27 +343,55 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 	return b.rt.RoundTrip(r)
 }
 
-// TestSCIMMultiAP: a User disabled on this AP but active on another is
-// suspended here; per-AP entries switch the directory to per-account
-// lookups.
+// TestSCIMMultiAP: in multi-AP mode active means enabled on any AP. An
+// account disabled on this AP and enabled on another is active in the
+// directory and absent from active eq false, yet suspended here: the
+// checker reads this AP's entry, one account at a time. An account with
+// no entry for this AP has no record here.
 func TestSCIMMultiAP(t *testing.T) {
 	recs := newRecords()
 	recs.disable("alice", "AP review")
-	srv := fakeSCIM(t, recs, map[string]map[string]bool{"alice": {"ap.example.org": false, "ap2.example.org": true}})
-	scim := &SCIM{Client: &HTTPClient{BaseURL: srv.URL, HTTP: &http.Client{Transport: bearer{http.DefaultTransport}}}, ScheddName: "ap.example.org"}
-	if !scim.Bulk() {
-		t.Fatal("bulk before any per-AP entry")
+	recs.enable("bob")
+	srv := fakeSCIM(t, recs, map[string]map[string]bool{
+		"alice": {"ap.example.org": false, "ap2.example.org": true},
+		"bob":   {"ap.example.org": true},
+	})
+	client := &HTTPClient{BaseURL: srv.URL, HTTP: &http.Client{Transport: bearer{http.DefaultTransport}}}
+	inactive, err := client.InactiveUsers(ctx)
+	if err != nil || len(inactive) != 0 {
+		t.Fatalf("active eq false lists %+v %v: alice is active on ap2", inactive, err)
 	}
-	rec, err := scim.Lookup(ctx, "alice")
-	if err != nil || !rec.Disabled || rec.Reason != "AP review" {
-		t.Fatalf("alice: %+v %v", rec, err)
+	scim := &SCIM{Client: client, ScheddName: "ap.example.org"}
+	var ch changes
+	clk := &clock{t: time.Unix(1800000000, 0)}
+	c := newChecker(t, scim, clk, false, &ch)
+	if err := c.Refresh(ctx); err != nil {
+		t.Fatalf("refresh: %v", err)
 	}
 	if scim.Bulk() {
-		t.Error("still bulk after a per-AP entry")
+		t.Error("still bulk with per-AP entries")
 	}
-	other := &SCIM{Client: scim.Client, ScheddName: "ap2.example.org"}
-	if rec, err := other.Lookup(ctx, "alice"); err != nil || rec.Disabled {
+	var se *SuspendedError
+	if err := c.Check(ctx, "alice"); !errors.As(err, &se) || se.Reason != "AP review" {
+		t.Errorf("alice, disabled here and enabled on ap2: %v", err)
+	}
+	if err := c.Check(ctx, "bob"); err != nil {
+		t.Errorf("bob: %v", err)
+	}
+	if got := ch.list(); len(got) != 1 || got[0].User != "alice" || !got[0].Suspended {
+		t.Errorf("changes %+v", got)
+	}
+	other := &SCIM{Client: client, ScheddName: "ap2.example.org"}
+	if rec, err := other.Lookup(ctx, "alice"); err != nil || rec.Disabled || !rec.Present {
 		t.Errorf("alice on ap2: %+v %v", rec, err)
+	}
+	if rec, err := other.Lookup(ctx, "bob"); err != nil || rec.Present {
+		t.Errorf("bob on ap2, where he has no entry: %+v %v", rec, err)
+	}
+	// Through the fallback, too.
+	fb := newChecker(t, &Fallback{Primary: &SCIM{Client: client, ScheddName: "ap.example.org"}, Secondary: recs.schedd()}, clk, false, &changes{})
+	if err := fb.Check(ctx, "alice"); !suspended(err) {
+		t.Errorf("alice through the fallback: %v", err)
 	}
 }
 

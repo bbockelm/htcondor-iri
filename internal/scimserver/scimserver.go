@@ -29,6 +29,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/bbockelm/htcondor-iri/identity"
@@ -321,8 +322,18 @@ func (s *Server) patch(w http.ResponseWriter, r *http.Request, id string, a iden
 	}
 	want := current
 	for _, op := range body.Operations {
-		ids, isIDs, err := opIdentities(op)
+		verb := strings.ToLower(op.Op)
+		if verb != "add" && verb != "replace" && verb != "remove" {
+			scimError(w, http.StatusBadRequest, "invalidSyntax", fmt.Sprintf("op %q is not add, replace or remove", op.Op))
+			return
+		}
+		ids, isIDs, match, err := opIdentities(op)
 		if err != nil {
+			var pe pathError
+			if errors.As(err, &pe) {
+				scimError(w, http.StatusBadRequest, pe.scimType, err.Error())
+				return
+			}
 			scimError(w, http.StatusBadRequest, "invalidValue", err.Error())
 			return
 		}
@@ -330,20 +341,26 @@ func (s *Server) patch(w http.ResponseWriter, r *http.Request, id string, a iden
 			// Core attributes are accepted and ignored.
 			continue
 		}
-		switch strings.ToLower(op.Op) {
-		case "replace":
-			want = ids
-		case "add":
-			want = union(want, ids)
-		case "remove":
-			if len(op.Value) == 0 || string(op.Value) == "null" {
-				want = nil
-			} else {
-				want = minus(want, ids)
-			}
-		default:
-			scimError(w, http.StatusBadRequest, "invalidSyntax", fmt.Sprintf("op %q is not add, replace or remove", op.Op))
+		switch {
+		case match != nil && verb != "remove":
+			scimError(w, http.StatusBadRequest, "invalidPath", "a value filter on identities is served only for remove")
 			return
+		case match != nil:
+			var keep []Identity
+			for _, x := range want {
+				if !match(x) {
+					keep = append(keep, x)
+				}
+			}
+			want = keep
+		case verb == "replace":
+			want = ids
+		case verb == "add":
+			want = union(want, ids)
+		case len(op.Value) == 0 || string(op.Value) == "null":
+			want = nil
+		default:
+			want = minus(want, ids)
 		}
 	}
 	if !s.replace(w, r, id, want, a) {
@@ -352,42 +369,89 @@ func (s *Server) patch(w http.ResponseWriter, r *http.Request, id string, a iden
 	s.get(w, r, id)
 }
 
+// pathError is a PATCH path this server does not serve.
+type pathError struct{ scimType, msg string }
+
+func (e pathError) Error() string { return e.msg }
+
+// valueFilterRE is a value filter on identities: comparisons of issuer or
+// subject with eq, joined by and.
+var (
+	valueFilterRE = regexp.MustCompile(`^(?i:(?:` + regexp.QuoteMeta(SchemaExtension) + `:)?identities)\[(.*)\]$`)
+	compareRE     = regexp.MustCompile(`^\s*(issuer|subject)\s+eq\s+"((?:[^"\\]|\\.)*)"\s*$`)
+)
+
+// parseValueFilter reads `issuer eq "x" and subject eq "y"`.
+func parseValueFilter(f string) (func(Identity) bool, error) {
+	want := map[string]string{}
+	for _, part := range regexp.MustCompile(`(?i)\s+and\s+`).Split(f, -1) {
+		m := compareRE.FindStringSubmatch(part)
+		if m == nil {
+			return nil, pathError{"invalidFilter", fmt.Sprintf("the value filter %q is not issuer or subject eq a string, joined by and", f)}
+		}
+		var v string
+		if err := json.Unmarshal([]byte(`"`+m[2]+`"`), &v); err != nil {
+			return nil, pathError{"invalidFilter", fmt.Sprintf("the value filter %q: %v", f, err)}
+		}
+		want[m[1]] = v
+	}
+	return func(x Identity) bool {
+		if v, ok := want["issuer"]; ok && x.Issuer != v {
+			return false
+		}
+		if v, ok := want["subject"]; ok && x.Subject != v {
+			return false
+		}
+		return true
+	}, nil
+}
+
 // opIdentities reads the identities a PATCH operation names: a path of
-// the extension's identities with a list, or no path with an object
-// holding the extension. isIDs is false for an operation on anything else.
-func opIdentities(op patchOp) (ids []Identity, isIDs bool, err error) {
+// the extension's identities with a list, a path with a value filter
+// (match), or no path with an object holding the extension. isIDs is
+// false for an operation on a core attribute; a path into the extension
+// this server does not serve is a pathError.
+func opIdentities(op patchOp) (ids []Identity, isIDs bool, match func(Identity) bool, err error) {
 	path := strings.TrimSpace(op.Path)
+	lower := strings.ToLower(path)
 	switch {
 	case strings.EqualFold(path, SchemaExtension+":identities"), strings.EqualFold(path, "identities"):
 		if len(op.Value) == 0 || string(op.Value) == "null" {
-			return nil, true, nil
+			return nil, true, nil, nil
 		}
 		if err := json.Unmarshal(op.Value, &ids); err != nil {
-			return nil, true, fmt.Errorf("identities must be a list of {issuer, subject}: %v", err)
+			return nil, true, nil, fmt.Errorf("identities must be a list of {issuer, subject}: %v", err)
 		}
-		return ids, true, nil
+		return ids, true, nil, nil
+	case valueFilterRE.MatchString(path):
+		m, err := parseValueFilter(valueFilterRE.FindStringSubmatch(path)[1])
+		return nil, true, m, err
 	case strings.EqualFold(path, SchemaExtension):
 		var ext extension
 		if err := json.Unmarshal(op.Value, &ext); err != nil {
-			return nil, true, fmt.Errorf("the extension is not readable: %v", err)
+			return nil, true, nil, fmt.Errorf("the extension is not readable: %v", err)
 		}
-		return ext.Identities, true, nil
+		return ext.Identities, true, nil, nil
+	case strings.Contains(lower, "selflinkedidentities"):
+		return nil, true, nil, pathError{"mutability", "selfLinkedIdentities is read-only"}
+	case strings.Contains(lower, "identities"), strings.HasPrefix(lower, strings.ToLower(SchemaExtension)):
+		return nil, true, nil, pathError{"invalidPath", fmt.Sprintf("the path %q is not served", path)}
 	case path == "":
 		var v map[string]json.RawMessage
 		if json.Unmarshal(op.Value, &v) != nil {
-			return nil, false, nil
+			return nil, false, nil, nil
 		}
 		raw, ok := v[SchemaExtension]
 		if !ok {
-			return nil, false, nil
+			return nil, false, nil, nil
 		}
 		var ext extension
 		if err := json.Unmarshal(raw, &ext); err != nil {
-			return nil, true, fmt.Errorf("the extension is not readable: %v", err)
+			return nil, true, nil, fmt.Errorf("the extension is not readable: %v", err)
 		}
-		return ext.Identities, true, nil
+		return ext.Identities, true, nil, nil
 	}
-	return nil, false, nil
+	return nil, false, nil, nil
 }
 
 func union(a, b []Identity) []Identity {
@@ -432,10 +496,15 @@ func (s *Server) provisioned(ctx context.Context, account string) ([]Identity, e
 	return out, nil
 }
 
-// replace makes want the account's provisioned links: links not in want
-// that were provisioned are removed; identities in want are linked as
-// provisioned, except one the account itself already holds, which stays
-// as it is. It answers the error and reports false on a failure.
+// replace makes want the account's provisioned links. The whole request
+// is checked first, and nothing is written when it is refused: an issuer
+// no provider takes links of, a reserved account, or an identity linked
+// to another account. Then the provisioned links not in want are removed
+// and the new identities linked as provisioned; an identity the account
+// itself already holds stays as it is, and one already provisioned is
+// left alone. A suspended account's removals are applied and its new
+// identities refused (403). A write that fails part way answers with what
+// was applied. It answers the error and reports false on a failure.
 func (s *Server) replace(w http.ResponseWriter, r *http.Request, account string, want []Identity, a identity.Actor) bool {
 	ctx := r.Context()
 	if len(want) > maxIdentities {
@@ -445,7 +514,7 @@ func (s *Server) replace(w http.ResponseWriter, r *http.Request, account string,
 	providers := map[string]string{} // issuer -> provider
 	if s.o.Providers != nil {
 		for name, iss := range s.o.Providers() {
-			if _, dup := providers[iss]; !dup {
+			if old, dup := providers[iss]; !dup || name < old {
 				providers[iss] = name
 			}
 		}
@@ -469,35 +538,90 @@ func (s *Server) replace(w http.ResponseWriter, r *http.Request, account string,
 	for _, l := range links {
 		held[Identity{Issuer: l.Issuer, Subject: l.Subject}] = l
 	}
+	var adds []Identity
 	for _, id := range want {
-		if l, ok := held[id]; ok && l.Via != identity.ViaProvisioned {
-			continue // the account's own link stays as it is
+		if _, ok := held[id]; !ok && !containsID(adds, id) {
+			adds = append(adds, id)
 		}
-		_, err := s.o.Linker.Link(ctx, account, identity.Proof{Provider: providers[id.Issuer], Issuer: id.Issuer, Subject: id.Subject, Via: identity.ViaProvisioned}, a)
+	}
+	var removes []identity.Link
+	for idt, l := range held {
+		if l.Via == identity.ViaProvisioned && !containsID(want, idt) {
+			removes = append(removes, l)
+		}
+	}
+	slices.SortFunc(removes, func(x, y identity.Link) int { return strings.Compare(x.Subject, y.Subject) })
+
+	// Check every addition before writing anything.
+	suspended := false
+	for _, id := range adds {
+		err := s.o.Linker.Check(ctx, account, identity.Proof{Provider: providers[id.Issuer], Issuer: id.Issuer, Subject: id.Subject, Via: identity.ViaProvisioned})
 		switch identity.RefusalReason(err) {
 		case "":
 			if err != nil {
 				s.unavailable(w, err)
 				return false
 			}
-		case identity.ReasonTaken:
-			scimError(w, http.StatusConflict, "uniqueness", fmt.Sprintf("The identity %s %s is linked to another account.", id.Issuer, id.Subject))
-			return false
+		case identity.ReasonSuspended:
+			suspended = true
 		default:
 			scimError(w, http.StatusBadRequest, "invalidValue", err.Error())
 			return false
 		}
-	}
-	for idt, l := range held {
-		if l.Via != identity.ViaProvisioned || containsID(want, idt) {
-			continue
+		if suspended {
+			break
 		}
-		if _, err := s.o.Linker.Unlink(ctx, l.ID, account, identity.UnlinkProvisioned, a); err != nil && !errors.Is(err, identity.ErrNotFound) {
+		if l, ok, err := s.o.Linker.Store().Lookup(ctx, id.Issuer, id.Subject); err != nil {
 			s.unavailable(w, err)
+			return false
+		} else if ok && l.User != account {
+			scimError(w, http.StatusConflict, "uniqueness", fmt.Sprintf("The identity %s %s is linked to another account; nothing was changed.", id.Issuer, id.Subject))
 			return false
 		}
 	}
+
+	var applied []string
+	for _, l := range removes {
+		if _, err := s.o.Linker.Unlink(ctx, l.ID, account, identity.UnlinkProvisioned, a); err != nil && !errors.Is(err, identity.ErrNotFound) {
+			s.partial(w, http.StatusServiceUnavailable, "", applied, fmt.Sprintf("removing %s %s: %v", l.Issuer, l.Subject, err))
+			return false
+		}
+		applied = append(applied, "removed "+l.Issuer+" "+l.Subject)
+	}
+	if suspended && len(adds) > 0 {
+		var refused []string
+		for _, id := range adds {
+			refused = append(refused, id.Issuer+" "+id.Subject)
+		}
+		s.partial(w, http.StatusForbidden, "", applied, "the account is suspended; not linked: "+strings.Join(refused, ", "))
+		return false
+	}
+	for _, id := range adds {
+		_, err := s.o.Linker.Link(ctx, account, identity.Proof{Provider: providers[id.Issuer], Issuer: id.Issuer, Subject: id.Subject, Via: identity.ViaProvisioned}, a)
+		switch {
+		case identity.RefusalReason(err) == identity.ReasonTaken:
+			s.partial(w, http.StatusConflict, "uniqueness", applied, fmt.Sprintf("the identity %s %s is linked to another account", id.Issuer, id.Subject))
+			return false
+		case err != nil:
+			s.partial(w, http.StatusServiceUnavailable, "", applied, fmt.Sprintf("linking %s %s: %v", id.Issuer, id.Subject, err))
+			return false
+		}
+		applied = append(applied, "linked "+id.Issuer+" "+id.Subject)
+	}
 	return true
+}
+
+// partial answers a request that stopped part way, naming what was
+// applied.
+func (s *Server) partial(w http.ResponseWriter, status int, scimType string, applied []string, why string) {
+	done := "nothing was changed"
+	if len(applied) > 0 {
+		done = "applied: " + strings.Join(applied, "; ")
+	}
+	if status == http.StatusServiceUnavailable {
+		w.Header().Set("Retry-After", "30")
+	}
+	scimError(w, status, scimType, fmt.Sprintf("Stopped: %s; %s.", why, done))
 }
 
 func (s *Server) unavailable(w http.ResponseWriter, err error) {

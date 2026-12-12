@@ -371,3 +371,50 @@ func contains(s, sub string) bool {
 	}
 	return false
 }
+
+// TestProvisionedStaysProvisioned: a user's proof of an identity
+// provisioned to their account refreshes when it was proved and leaves it
+// provisioned, so SCIM keeps control of it.
+func TestProvisionedStaysProvisioned(t *testing.T) {
+	f := newFixture(t)
+	scim := Actor{User: "scim:comanage", Surface: SurfaceSCIM}
+	p := proof("prov")
+	p.Via = ViaProvisioned
+	first, err := f.linker.Link(ctx, "alice", p, scim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.clk.add(time.Hour)
+	again := proof("prov")
+	again.VerifiedAt = f.clk.now()
+	l, err := f.linker.Link(ctx, "alice", again, web)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Via != ViaProvisioned || l.LinkedBy != "scim:comanage" || l.ID != first.ID || !l.VerifiedAt.Equal(f.clk.now().Truncate(time.Second)) {
+		t.Errorf("re-proved %+v, first %+v", l, first)
+	}
+}
+
+// TestDeleteOnlyTheRowNamed: an unlink of a link replaced since (unlinked
+// and linked again, here to another account) removes nothing.
+func TestDeleteOnlyTheRowNamed(t *testing.T) {
+	f := newFixture(t)
+	st := NewStore(f.db, -1, nil)
+	old, err := f.linker.Link(ctx, "alice", proof("x"), web)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Delete(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.linker.Link(ctx, "bob", proof("x"), Actor{User: "bob"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Delete(ctx, old); !errors.Is(err, ErrNotFound) {
+		t.Errorf("deleting the replaced row: %v", err)
+	}
+	if u, ok, _ := st.LinkedUser(ctx, iss, "x"); !ok || u != "bob" {
+		t.Errorf("bob's link is gone: %q %v", u, ok)
+	}
+}

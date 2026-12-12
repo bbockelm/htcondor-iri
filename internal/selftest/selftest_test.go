@@ -281,6 +281,9 @@ func TestSchedd(t *testing.T) {
 		{"local: off-host CE, co-located expression", "CE-REMOTE", func(*fakeSchedd) {}, "local-universe", Fail, "not route-check jobs"},
 		{"local: off-host CE", "CE-REMOTE", func(f *fakeSchedd) { f.vals["START_LOCAL_UNIVERSE"] = offhostStartLocal }, "local-universe", Pass, "task and route-check jobs"},
 		{"local: does not parse", "AP", func(f *fakeSchedd) { f.vals["START_LOCAL_UNIVERSE"] = "TARGET.(" }, "local-universe", Fail, "does not parse"},
+		{"uid domain", "AP", func(*fakeSchedd) {}, "uid-domain", Pass, "UID_DOMAIN is the server's"},
+		{"uid domain differs", "AP", func(f *fakeSchedd) { f.vals["UID_DOMAIN"] = "ap.example.net" }, "uid-domain", Fail, "no account is ever seen suspended"},
+		{"queue super users", "AP", func(f *fakeSchedd) { f.vals["QUEUE_SUPER_USERS"] = "root, condor, boss@example.org" }, "queue-super-users", Warn, "lists boss"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -195,7 +195,7 @@ func (c *Checker) loop(ctx context.Context) {
 func (c *Checker) Refresh(ctx context.Context) error {
 	var errs []error
 	if c.o.Backend.Bulk() {
-		if err := c.refreshBulk(ctx); err != nil {
+		if err := c.refreshBulk(ctx); err != nil && !errors.Is(err, ErrPerAccount) {
 			errs = append(errs, err)
 		}
 	}
@@ -306,7 +306,9 @@ func (c *Checker) Check(ctx context.Context, user string) error {
 		at := c.bulkAt
 		c.mu.Unlock()
 		if at.IsZero() || now.Sub(at) >= c.o.TTL {
-			if err := c.refreshBulk(ctx); err != nil {
+			if err := c.refreshBulk(ctx); errors.Is(err, ErrPerAccount) {
+				return c.checkAccount(ctx, user, now)
+			} else if err != nil {
 				c.mu.Lock()
 				at = c.bulkAt
 				c.mu.Unlock()
@@ -326,6 +328,11 @@ func (c *Checker) Check(ctx context.Context, user string) error {
 			return nil
 		}
 	}
+	return c.checkAccount(ctx, user, now)
+}
+
+// checkAccount checks user from the per-account cache.
+func (c *Checker) checkAccount(ctx context.Context, user string, now time.Time) error {
 	rec, err := c.account(ctx, user, now)
 	if err != nil {
 		return err

@@ -44,17 +44,25 @@ func init() {
 }
 
 // linkDB is the store of the identity links: htcondordb, or memory with
-// IRI_STATUS_STORE = memory or without htcondordb.
-func linkDB(cfg *config.Config, conn *conditionalConn, log *slog.Logger) identity.DB {
-	if cfg.StatusStore == config.StatusStoreMemory {
-		log.Warn("IRI_STATUS_STORE = memory: identity links are kept in memory only")
-		return store.NewMemory()
+// IRI_IDENTITY_STORE = memory. Without htcondordb the server refuses to
+// start when anything uses links (a provider with LINKS, or SCIM); when
+// nothing does, the links are kept in memory.
+func linkDB(cfg *config.Config, conn *conditionalConn, log *slog.Logger) (identity.DB, error) {
+	if cfg.Links.Store == config.IdentityStoreMemory {
+		log.Warn("IRI_IDENTITY_STORE = memory: identity links are kept in memory only, and lost at a restart")
+		return store.NewMemory(), nil
 	}
 	if conn == nil || conn.err != nil || conn.c == nil || conn.c.Mirror() == nil {
-		log.Warn("no htcondordb: identity links are kept in memory only")
-		return store.NewMemory()
+		why := "no htcondordb is configured (COLLECTOR_HOST or IRI_HTCONDORDB_ADDRESS)"
+		if conn != nil && conn.err != nil {
+			why = conn.err.Error()
+		}
+		if cfg.LinksUsed() {
+			return nil, fmt.Errorf("identity links need htcondordb: %s; IRI_IDENTITY_STORE = memory keeps them in memory, for demos and tests", why)
+		}
+		return store.NewMemory(), nil
 	}
-	return store.Mirror{Locator: conn.c.Mirror(), Gate: conn.c.MirrorGate()}
+	return store.Mirror{Locator: conn.c.Mirror(), Gate: conn.c.MirrorGate()}, nil
 }
 
 // readLinkSecrets reads each linking provider's LINK_CLIENT_SECRET_FILE;
@@ -87,7 +95,11 @@ func readLinkSecrets(cfg *config.Config) (map[string]string, error) {
 // authentication chain.
 func buildIdentity(cfg *config.Config, conn *conditionalConn, chain func() *auth.Chain, record func(context.Context, audit.AppEvent),
 	onChange func(directory.Change), log *slog.Logger) (*identityParts, error) {
-	links := identity.NewStore(linkDB(cfg, conn, log), cfg.Links.CacheTTL, nil)
+	db, err := linkDB(cfg, conn, log)
+	if err != nil {
+		return nil, err
+	}
+	links := identity.NewStore(db, cfg.Links.CacheTTL, nil)
 	ip := &identityParts{links: links, guard: &suspension.Guard{Host: webui.ScheddHost(cfg), Record: record}}
 	if cfg.Directory.Check {
 		backend, err := directoryBackend(cfg, conn, log)
@@ -131,7 +143,7 @@ func buildIdentity(cfg *config.Config, conn *conditionalConn, chain func() *auth
 // records, or the SCIM directory with the schedd as its fallback.
 func directoryBackend(cfg *config.Config, conn *conditionalConn, log *slog.Logger) (directory.Backend, error) {
 	uid, _ := cfg.Param("UID_DOMAIN")
-	schedd := &directory.Schedd{UIDDomain: uid, Records: func(ctx context.Context) (directory.UserRecords, context.Context, error) {
+	schedd := &directory.Schedd{UIDDomain: uid, Logger: log, Records: func(ctx context.Context) (directory.UserRecords, context.Context, error) {
 		if conn == nil || conn.err != nil {
 			err := errors.New("no schedd connection")
 			if conn != nil && conn.err != nil {
@@ -243,5 +255,43 @@ func (s *server) suspensionHooks() suspension.Hooks {
 			}
 		},
 		Record: s.rec.Record,
+	}
+}
+
+// checkScheddConfig warns when the schedd's UID_DOMAIN is not the
+// server's (its user records then never match, so no account is seen
+// suspended) or its QUEUE_SUPER_USERS lists accounts the server does not
+// reserve (off-host, the server reads only its own configuration).
+func (s *server) checkScheddConfig(ctx context.Context, cfg *config.Config, log *slog.Logger) {
+	conn := s.rp.conn
+	if conn == nil || conn.err != nil || conn.c == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	sd, err := conn.c.Schedd(ctx)
+	if err != nil {
+		log.Warn("the schedd's UID_DOMAIN and QUEUE_SUPER_USERS cannot be compared with the server's", "error", err)
+		return
+	}
+	sctx, err := conn.c.AsService(ctx)
+	if err != nil {
+		return
+	}
+	uid, _ := cfg.Param("UID_DOMAIN")
+	reserved := identity.ReservedFrom(identity.Lookup(cfg.Param), cfg.ServiceUser)
+	if c := s.chain.Load(); c != nil {
+		reserved = c.Reserved()
+	}
+	problem, supers, err := directory.ScheddConfig(sctx, sd.ConfigVal, uid, func(u string) bool { return reserved[u] })
+	switch {
+	case err != nil:
+		log.Warn("the schedd's UID_DOMAIN and QUEUE_SUPER_USERS cannot be compared with the server's", "error", err)
+	case problem != "" && cfg.Directory.Check:
+		log.Error("account directory: "+problem, "fix", "set UID_DOMAIN in the server's configuration to the schedd's")
+	}
+	if len(supers) > 0 {
+		log.Warn("the schedd's QUEUE_SUPER_USERS lists accounts the server does not reserve; add them to the server's QUEUE_SUPER_USERS so no login, link or mapping names them",
+			"accounts", supers)
 	}
 }

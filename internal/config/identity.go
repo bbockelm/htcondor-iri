@@ -14,7 +14,16 @@ type Links struct {
 	// CacheTTL (IRI_LINK_CACHE_TTL, seconds, default 30) is how long a
 	// link lookup is cached in each process.
 	CacheTTL time.Duration
+	// Store (IRI_IDENTITY_STORE) keeps the links: htcondordb (the
+	// default) or memory (lost on restart; for demos and tests).
+	Store string
 }
+
+// Identity stores.
+const (
+	IdentityStoreHTCondorDB = "htcondordb"
+	IdentityStoreMemory     = "memory"
+)
 
 // Account directories.
 const (
@@ -60,10 +69,29 @@ type SCIM struct {
 }
 
 func (r *reader) links() Links {
-	return Links{
+	l := Links{
 		SessionMaxAge: r.seconds("IRI_LINK_SESSION_MAX_AGE", 900),
 		CacheTTL:      r.seconds("IRI_LINK_CACHE_TTL", 30),
+		Store:         strings.ToLower(r.str("IRI_IDENTITY_STORE", IdentityStoreHTCondorDB)),
 	}
+	if l.Store != IdentityStoreHTCondorDB && l.Store != IdentityStoreMemory {
+		r.errf("IRI_IDENTITY_STORE", "must be htcondordb or memory, not %q", l.Store)
+	}
+	return l
+}
+
+// LinksUsed reports whether anything reads or writes identity links: a
+// provider with IRI_AUTH_<p>_LINKS, or the SCIM identities extension.
+func (c *Config) LinksUsed() bool {
+	if c.SCIM.Enable {
+		return true
+	}
+	for _, ap := range c.AuthProviders {
+		if ap.Links {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *reader) directory(c *Config) Directory {

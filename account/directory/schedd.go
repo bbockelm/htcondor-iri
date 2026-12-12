@@ -3,7 +3,9 @@ package directory
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
+	"sync"
 
 	"github.com/PelicanPlatform/classad/classad"
 	htcondor "github.com/htcondor/golang-htcondor"
@@ -25,6 +27,10 @@ type Schedd struct {
 	// UIDDomain is the schedd's UID_DOMAIN: records are "<user>@<domain>".
 	// Empty: records of any domain are read by their local part.
 	UIDDomain string
+	// Logger warns, once, about disabled records of another domain.
+	Logger *slog.Logger
+
+	warned sync.Once
 }
 
 var recordProjection = []string{"MyType", "User", "Enabled", "DisableReason"}
@@ -49,12 +55,23 @@ func (s *Schedd) Disabled(ctx context.Context) (map[string]string, error) {
 		return nil, fmt.Errorf("schedd user records: %w", err)
 	}
 	out := map[string]string{}
+	var foreign []string
 	for i := range rows {
+		if !disabled(&rows[i]) {
+			continue
+		}
 		user, ok := s.local(rows[i].User)
-		if !ok || !disabled(&rows[i]) {
+		if !ok {
+			foreign = append(foreign, rows[i].User)
 			continue
 		}
 		out[user] = rows[i].DisableReason
+	}
+	if len(foreign) > 0 && s.Logger != nil {
+		s.warned.Do(func() {
+			s.Logger.Warn("account directory: disabled user records of another UID_DOMAIN are not applied; set the server's UID_DOMAIN to the schedd's",
+				"uid_domain", s.UIDDomain, "records", foreign)
+		})
 	}
 	return out, nil
 }
@@ -104,4 +121,34 @@ func disabled(r *htcondor.UserRecord) bool {
 		}
 	}
 	return false
+}
+
+// ConfigVal returns the schedd's own value of a configuration knob.
+type ConfigVal func(ctx context.Context, name string) (value string, ok bool, err error)
+
+// ScheddConfig compares the schedd's own settings with the server's: its
+// UID_DOMAIN, which its user records carry and which the server must
+// share for the schedd directory to recognise them (empty when they
+// match), and the accounts of its QUEUE_SUPER_USERS the server does not
+// reserve (reserved reports whether it does).
+func ScheddConfig(ctx context.Context, val ConfigVal, uidDomain string, reserved func(string) bool) (domainProblem string, supers []string, err error) {
+	d, ok, err := val(ctx, "UID_DOMAIN")
+	if err != nil {
+		return "", nil, err
+	}
+	if ok && !strings.EqualFold(strings.TrimSpace(d), uidDomain) {
+		domainProblem = fmt.Sprintf("the schedd's UID_DOMAIN is %q and the server's is %q: the schedd's user records are not recognised, and no account is ever seen suspended",
+			strings.TrimSpace(d), uidDomain)
+	}
+	su, ok, err := val(ctx, "QUEUE_SUPER_USERS")
+	if err != nil || !ok {
+		return domainProblem, nil, err
+	}
+	for _, u := range strings.FieldsFunc(su, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
+		local, _, _ := strings.Cut(u, "@")
+		if local != "" && !reserved(local) {
+			supers = append(supers, local)
+		}
+	}
+	return domainProblem, supers, nil
 }

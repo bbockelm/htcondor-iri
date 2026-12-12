@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/htcondor/golang-htcondor/audit"
+
 	"github.com/bbockelm/htcondor-iri/identity"
 	"github.com/bbockelm/htcondor-iri/iri"
 	"github.com/bbockelm/htcondor-iri/principal"
@@ -155,9 +157,16 @@ func (s *Service) identityExtensions() []iri.Extension {
 			return map[string]any{"links": links}, nil
 		},
 		Refused: func(ctx context.Context, p principal.Principal) {
+			if s.o.Record == nil {
+				return
+			}
 			c := CallerFrom(ctx)
-			c.User, c.Principal = p.LocalUser, &p
-			s.Denied(ctx, c, OpLinkIdentity)
+			e := audit.AppEvent{Type: identity.AuditListRefused, Actor: p.LocalUser, Peer: c.Peer, Outcome: audit.OutcomeDenied, Reason: "not_admin",
+				Details: map[string]any{"Via": c.Surface, "RequestID": c.RequestID, "Provider": p.Provider}}
+			if p.TestKey != "" {
+				e.Details["TestKey"] = p.TestKey
+			}
+			s.o.Record(ctx, e)
 		},
 	}}
 }

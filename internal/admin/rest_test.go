@@ -343,3 +343,20 @@ func TestIsAdmin(t *testing.T) {
 		t.Error("an empty list admits someone")
 	}
 }
+
+// TestIdentityListRefused: a non-administrator's list of links is 403 and
+// recorded as app.iri.identity.list, denied.
+func TestIdentityListRefused(t *testing.T) {
+	e := newREST(t)
+	n := len(e.j.all())
+	if a := e.do("GET", IdentitiesPath, "alice-token", ""); a.code != http.StatusForbidden {
+		t.Fatalf("list as alice: %d %s", a.code, a.body)
+	}
+	evs := e.j.all()
+	if len(evs) != n+1 || evs[n].Type != "app.iri.identity.list" || evs[n].Outcome != audit.OutcomeDenied || evs[n].Actor != "alice" {
+		t.Errorf("recorded %+v", evs[n:])
+	}
+	if a := e.do("GET", IdentitiesPath, "ops-token", ""); a.code != http.StatusOK {
+		t.Errorf("list as ops: %d %s", a.code, a.body)
+	}
+}

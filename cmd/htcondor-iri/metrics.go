@@ -144,8 +144,18 @@ func metricsRoute(next, protected http.Handler) http.Handler {
 // metricsAccess is who reads /metrics on the API's listener.
 func (s *server) metricsAccess(cfg *config.Config, auths []principal.Authenticator) metrics.Access {
 	admins := cfg.Admins
-	return metrics.Access{Token: s.rp.metricsToken, Authenticators: auths,
+	a := metrics.Access{Token: s.rp.metricsToken, Authenticators: auths,
 		IsAdmin: func(p principal.Principal) bool { return admin.IsAdmin(admins, p) }}
+	if s.id != nil && s.id.guard.Enabled() {
+		g := s.id.guard
+		a.AccountCheck = func(ctx context.Context, p principal.Principal) (int, string) {
+			if ref := g.Check(ctx, p.LocalUser); ref != nil {
+				return ref.Status, ref.Detail
+			}
+			return 0, ""
+		}
+	}
+	return a
 }
 
 // probeAll probes the schedd and htcondordb, for the daemon ad and the

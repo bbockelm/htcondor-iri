@@ -185,7 +185,7 @@ A login is refused (`unmapped`, with a log line naming the reason) when `whoami`
 
 ## Linked identities
 
-A user logged in to the web interface can link external identities (CILogon, AmSC Keycards) to their account. A link is `(issuer, subject) -> account`, kept in htcondordb's `iri_identity_links` table, owned by the server's identity (`HTCONDORDB_TABLE_IRI_IDENTITY_LINKS_OWNER`, set by the package's configuration). With `IRI_STATUS_STORE = memory` the links are kept in memory.
+A user logged in to the web interface can link external identities (CILogon, AmSC Keycards) to their account. A link is `(issuer, subject) -> account`, kept in htcondordb's `iri_identity_links` table, owned by the server's identity (`HTCONDORDB_TABLE_IRI_IDENTITY_LINKS_OWNER`, set by the package's configuration). The server does not start when a provider has `LINKS = true`, or SCIM is enabled, and no htcondordb is configured; `IRI_IDENTITY_STORE = memory` keeps the links in memory instead (lost at a restart; for demos and tests).
 
 A provider maps its tokens through links, and lets users link its identities, only with `LINKS`:
 
@@ -202,7 +202,7 @@ Mapping order, inside the provider that accepted the token:
 | `oidc` | `MAPFILE`, then links, then `MAPPING_URL` |
 | `amsc_keycard` | `PROJECT_MAP` (and its `allowed_sub` refusals), then links, then `MAPPING_URL` |
 
-A link is looked up only after the token passes every other check. A linked Keycard maps to its owner's account for every project the project map does not list; the Keycard's project is still the caller's project. Turning `LINKS` off stops the provider's links mapping at once; the rows stay. Each server process caches a lookup for `IRI_LINK_CACHE_TTL` seconds. When htcondordb cannot be read, a caller whose token needs a link answers `503`, not `401`.
+A link is looked up only after the token passes every other check. A linked Keycard maps to its owner's account for every project the project map does not list; the Keycard's project is still the caller's project. Turning `LINKS` off stops the provider's links mapping at once; the rows stay. Each server process caches a lookup for `IRI_LINK_CACHE_TTL` seconds. When htcondordb cannot be read and a lookup is not cached, a caller of a provider with `LINKS = true` whose token the mapfile or project map does not map answers `503` with `Retry-After: 30`, not `401`: links come before the mapping service, so this includes callers the mapping service would map. Callers the mapfile or project map maps are unaffected.
 
 The rules:
 
@@ -213,6 +213,8 @@ The rules:
 - The issuer must give the link client the subjects it puts in the tokens that reach the API (a `public` subject type, as CILogon does); a provider whose discovery document lists only `pairwise` subjects gets no browser links.
 - The link client is registered with the issuer with redirect URI `https://iri.example.org/link/callback` and the `openid` scope.
 
+An identity provisioned through SCIM stays provisioned: a user's or an administrator's link of it refreshes only when it was last proved, and SCIM keeps control of it.
+
 Users list and remove their own links on the web interface's Identities page. Administrators (`IRI_ADMINS`) list, filter and remove any link, and link an identity to an account without a proof:
 
 | Where | What |
@@ -222,7 +224,7 @@ Users list and remove their own links on the web interface's Identities page. Ad
 | `DELETE /api/v2/x-htcondor/admin/identities/{link_id}` | Unlink |
 | `htcondor-iri identity list [-user U] [-issuer I] [-orphans]`, `identity link -user U -provider P -subject S`, `identity unlink ID` | The same from the command line, as the server's identity; `-orphans` lists links whose account has no record at the schedd |
 
-Every link and unlink is recorded in the audit journal: `app.iri.identity.linked`, `app.iri.identity.unlinked` (`Reason` `user`, `admin` or `provisioned`) and `app.iri.identity.link_refused` (`Reason` `taken`, `stale`, `verification`, `privileged`, `suspended` or `disabled_provider`), with the issuer, subject, account, provider, how the link was made (`Via`: `browser`, `admin`, `provisioned`) and the acting account.
+Every link and unlink is recorded in the audit journal: `app.iri.identity.linked`, `app.iri.identity.unlinked` (`Reason` `user`, `admin` or `provisioned`) and `app.iri.identity.link_refused` (`Reason` `taken`, `stale`, `verification`, `privileged`, `suspended` or `disabled_provider`), with the issuer, subject, account, provider, how the link was made (`Via`: `browser`, `admin`, `provisioned`) and the acting account. A non-administrator's request for the administrators' list is refused with `403` and recorded as `app.iri.identity.list`.
 
 ## Suspended accounts
 
@@ -256,6 +258,12 @@ Answers are read again every `IRI_ACCOUNT_DIRECTORY_CACHE_TTL` seconds (default 
 
 When the directory cannot be read for `IRI_ACCOUNT_DIRECTORY_MAX_STALENESS` seconds (default 120), and before its first answer after a start (the server waits up to 5 seconds for it), every request the check applies to answers `503` with `Retry-After: 30`. Public groups are still served.
 
+In multi-AP mode (SCIM Users carry an entry per AP), `active` means enabled on any AP: the server reads each account's entry for its own schedd (`IRI_SCHEDD_NAME`), one account at a time, so an account disabled on this AP is suspended here even when it is enabled on another.
+
+The schedd's records are `<user>@<UID_DOMAIN>`, and the server recognises only those of its own `UID_DOMAIN`. Off-host, set `UID_DOMAIN` in the server's configuration to the schedd's; otherwise no account is ever seen suspended. The server logs an error at start, and `htcondor-iri self-test` fails `schedd uid-domain`, when they differ. Likewise the reserved accounts come from the server's own `QUEUE_SUPER_USERS`: off-host, copy the schedd's value into the server's configuration (the server warns at start, and the self-test, when the schedd's lists an account the server does not reserve).
+
+The administrators' bearer tokens that read `/metrics` are checked too.
+
 `IRI_ACCOUNT_DIRECTORY_REQUIRED = true` also refuses an account with no record, for APs that create a record for every user ahead of time. `IRI_ACCOUNT_DIRECTORY_CHECK = false` turns the check off. AmSC Keycards keep their own revocation check, before this one.
 
 ## Provisioning links through SCIM
@@ -284,7 +292,8 @@ The server serves `GET /scim/v2/Users/{id}`, `GET /scim/v2/Users?filter=userName
    "identities": [{"issuer": "https://cilogon.org", "subject": "http://cilogon.org/serverA/users/1234"}]}}
 ```
 
-- `identities` in a `PUT`, or a `PATCH` `replace`, are the account's provisioned links: links missing from it that were provisioned are removed. `add` and `remove` change single identities.
+- `identities` in a `PUT`, or a `PATCH` `replace`, are the account's provisioned links: links missing from it that were provisioned are removed. `add` and `remove` change single identities; `remove` also takes a value filter, `identities[issuer eq "..." and subject eq "..."]`. Any other path into the extension is `400` (`invalidPath` or `invalidFilter`).
+- A request is checked whole before anything is written: one identity linked to another account (`409` `uniqueness`), an issuer no provider takes links of, or a reserved account (`400`) changes nothing. For a suspended account the removals are applied and new identities refused (`403`, naming what was applied and what was not). A write that fails part way answers with what was applied.
 - Links users made are listed read-only as `selfLinkedIdentities` and are never removed through SCIM.
 - An identity's issuer must be that of a provider with `LINKS = true`. First link wins: an identity linked to another account is `409` with `scimType` `uniqueness`.
 - Provisioned links are recorded as the others, with `Reason` `provisioned`.

@@ -566,13 +566,23 @@ func TestProtected(t *testing.T) {
 		switch tok {
 		case "ops-token":
 			return principal.Principal{LocalUser: "ops"}, nil
+		case "sleepy-token":
+			return principal.Principal{LocalUser: "sleepy"}, nil
 		case "alice-token":
 			return principal.Principal{LocalUser: "alice"}, nil
 		}
 		return principal.Principal{}, errors.New("no")
 	}))
 	h := m.Protected(Access{Token: "scrape-secret-0123456789", Authenticators: []principal.Authenticator{auth},
-		IsAdmin: func(p principal.Principal) bool { return p.LocalUser == "ops" && p.TestKey == "" }})
+		IsAdmin: func(p principal.Principal) bool {
+			return (p.LocalUser == "ops" || p.LocalUser == "sleepy") && p.TestKey == ""
+		},
+		AccountCheck: func(_ context.Context, p principal.Principal) (int, string) {
+			if p.LocalUser == "sleepy" {
+				return http.StatusForbidden, "suspended"
+			}
+			return 0, ""
+		}})
 	cases := []struct {
 		hdr  string
 		code int
@@ -582,6 +592,7 @@ func TestProtected(t *testing.T) {
 		{"Bearer wrong", 401},
 		{"Bearer alice-token", 403},
 		{"Bearer ops-token", 200},
+		{"Bearer sleepy-token", 403},
 		{"Bearer scrape-secret-0123456789", 200},
 	}
 	for _, c := range cases {
@@ -602,7 +613,7 @@ func TestProtected(t *testing.T) {
 	if slot.Name() != "metrics" {
 		t.Errorf("operation %q", slot.Name())
 	}
-	if len(cases) != 6 {
+	if len(cases) != 7 {
 		t.Fatal(len(cases))
 	}
 }

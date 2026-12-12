@@ -123,8 +123,9 @@ IRI_AUTH_tokens_ISSUER = $ISSUER_URL/tokens
 IRI_AUTH_tokens_AUDIENCE = https://iri.test
 IRI_AUTH_tokens_JWKS_URL = $ISSUER_URL/jwks
 IRI_AUTH_tokens_LINKS = true
-# No schedd to read user records from.
+# No schedd to read user records from, and no htcondordb for the links.
 IRI_ACCOUNT_DIRECTORY_CHECK = false
+IRI_IDENTITY_STORE = memory
 IRI_WEB_ENABLE = true
 IRI_WEB_PROVIDER = stub
 IRI_WEB_CLIENT_ID = iri-web

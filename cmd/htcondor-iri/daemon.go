@@ -135,6 +135,7 @@ func runDaemon(ctx context.Context, d *daemon.Daemon, cfg *config.Config, rp *ro
 		c.Start(ctx)
 		log.Info("account directory", "directory", c.Backend().Name(), "cache_ttl", c.TTL())
 	}
+	go s.checkScheddConfig(ctx, cfg, log)
 	if err := d.Logger().StartMaintenance(ctx); err != nil {
 		log.Warn("log maintenance not started", "error", err)
 	}
@@ -482,7 +483,9 @@ var restartOnly = []struct {
 	{"IRI_ISSUER_*", issuerSettings, func(d, s *config.Config) { d.Issuer = s.Issuer }},
 	{"IRI_METRICS_*", func(c *config.Config) any { return c.Metrics }, func(d, s *config.Config) { d.Metrics = s.Metrics }},
 	{"IRI_ACCOUNT_DIRECTORY*", func(c *config.Config) any { return c.Directory }, func(d, s *config.Config) { d.Directory = s.Directory }},
-	{"IRI_LINK_CACHE_TTL", func(c *config.Config) any { return c.Links.CacheTTL }, func(d, s *config.Config) { d.Links.CacheTTL = s.Links.CacheTTL }},
+	{"IRI_LINK_CACHE_TTL,IRI_IDENTITY_STORE", func(c *config.Config) any { return [2]any{c.Links.CacheTTL, c.Links.Store} }, func(d, s *config.Config) {
+		d.Links.CacheTTL, d.Links.Store = s.Links.CacheTTL, s.Links.Store
+	}},
 }
 
 // accountCheck is the API's per-request account check, nil when the

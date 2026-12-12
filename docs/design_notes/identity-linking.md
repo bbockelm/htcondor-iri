@@ -154,7 +154,9 @@ Recommendation: an htcondordb table, `iri_identity_links`, beside this server's 
 - Owned like the others: `HTCONDORDB_TABLE_IRI_IDENTITY_LINKS_OWNER = condor@$(UID_DOMAIN)`. The packaged configuration sets it.
 - A link is written in one transaction that looks the key up first: present for another account is `taken`, present for the same account refreshes it. That is what makes "first link wins" hold between server processes.
 - Each server process caches lookups for `IRI_LINK_CACHE_TTL` seconds (default 30) and drops its own entries on its own writes. An unlink through another process takes effect here within that time.
-- `IRI_STATUS_STORE = memory` keeps links in memory as well, for development.
+- `IRI_IDENTITY_STORE = memory` keeps links in memory, for demos and tests. Without it, a server with links in use and no htcondordb refuses to start.
+- A delete removes the row only while it is still the link it names (its `LinkId`), so an unlink racing a relink removes nothing.
+- A provisioned link stays provisioned: a user's or an administrator's proof of it refreshes `VerifiedAt` only.
 
 The alternative is a file under `IRI_STATE_DIR`, as the web sessions are. It needs no htcondordb, but it is per host: two replicas, or a container rescheduled without its volume, would each hold different links, and "first link wins" could not hold between them. Every deployment already writes htcondordb.
 
@@ -267,7 +269,7 @@ The schedd's own enforcement of `ProjectName` ([Accounts and projects](../operat
 | htcondor-api down | No new logins with the site account (`/login` shows `unavailable`). Open sessions continue. Bearer tokens are unaffected. In `scim` mode the directory falls back to the schedd. |
 | htcondor-api answers `authenticated: false` | Login fails (`unmapped`): a placement-only session or a token it no longer honours. |
 | External issuer down | No new browser links for it. Existing links keep mapping that issuer's tokens, which verify against the cached key set until it expires. |
-| htcondordb down | Link writes fail with `503`. Link lookups are served from the cache for `IRI_LINK_CACHE_TTL`; then link-mapped callers get `503`, not `401`, and nothing is cached. Mapfile and project-map callers are unaffected. |
+| htcondordb down | Link writes fail with `503`. Link lookups are served from the cache for `IRI_LINK_CACHE_TTL`; then callers of a provider with `LINKS = true` that the mapfile or project map does not map get `503`, not `401` (links come before `MAPPING_URL`, so this includes callers the mapping service would map), and nothing is cached. Mapfile and project-map callers are unaffected. |
 | Schedd down (`schedd` mode) | The suspension check fails closed after 120 s. |
 | SCIM directory down (`scim` mode) | Falls back to the schedd, or with `FALLBACK = none` fails closed after 120 s. |
 | Link to a removed or renamed account | The account no longer exists at the schedd; requests through the link fail there. Administrators remove such links; `htcondor-iri identity list -orphans` lists links whose account has no record. |

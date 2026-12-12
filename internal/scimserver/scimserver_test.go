@@ -24,9 +24,10 @@ const (
 )
 
 type fixture struct {
-	h      http.Handler
-	links  *identity.Store
-	linker *identity.Linker
+	h         http.Handler
+	links     *identity.Store
+	linker    *identity.Linker
+	suspended map[string]bool
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -37,14 +38,21 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	links := identity.NewStore(store.NewMemory(), -1, nil)
-	linker := identity.NewLinker(identity.LinkerOptions{Store: links, Enabled: func(p string) (string, bool) { return cilogon, p == "cilogon" }})
+	suspended := map[string]bool{}
+	linker := identity.NewLinker(identity.LinkerOptions{Store: links, Enabled: func(p string) (string, bool) { return cilogon, p == "cilogon" },
+		Standing: func(_ context.Context, u string) error {
+			if suspended[u] {
+				return identity.ErrSuspendedAccount
+			}
+			return nil
+		}})
 	s, err := New(Options{Linker: linker, ClientsFile: file, PublicURL: "https://iri.example.org",
 		Providers: func() map[string]string { return map[string]string{"cilogon": cilogon} },
 		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &fixture{h: s.Mount(http.NotFoundHandler()), links: links, linker: linker}
+	return &fixture{h: s.Mount(http.NotFoundHandler()), links: links, linker: linker, suspended: suspended}
 }
 
 func (f *fixture) do(t *testing.T, method, path, tok, body string) (int, map[string]any) {
@@ -150,5 +158,86 @@ func TestProvisioning(t *testing.T) {
 	links, _ := f.links.List(ctx, identity.Filter{User: "alice", Via: identity.ViaProvisioned})
 	if len(links) != 1 || links[0].Subject != "p3" || links[0].LinkedBy != "scim:comanage" {
 		t.Errorf("provisioned %+v", links)
+	}
+}
+
+func patchBody(ops ...string) string {
+	return `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[` + strings.Join(ops, ",") + `]}`
+}
+
+func subjects(t *testing.T, f *fixture, user string) string {
+	t.Helper()
+	links, err := f.links.List(context.Background(), identity.Filter{User: user, Via: identity.ViaProvisioned})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, l := range links {
+		out = append(out, l.Subject)
+	}
+	return strings.Join(out, ",")
+}
+
+// TestPatchValueFilter: remove with a value filter removes the matching
+// identities; a filter on add, an unknown attribute in the filter, or a
+// path into the extension this server does not serve is 400 and changes
+// nothing.
+func TestPatchValueFilter(t *testing.T) {
+	f := newFixture(t)
+	if code, _ := f.do(t, "PUT", "/scim/v2/Users/alice", secret, putBody("s1", "s2", "s3")); code != http.StatusOK {
+		t.Fatalf("PUT: %d", code)
+	}
+	code, _ := f.do(t, "PATCH", "/scim/v2/Users/alice", secret, patchBody(`{"op":"remove","path":"identities[subject eq \"s1\"]"}`))
+	if code != http.StatusOK || subjects(t, f, "alice") != "s2,s3" {
+		t.Errorf("remove s1: %d %s", code, subjects(t, f, "alice"))
+	}
+	code, _ = f.do(t, "PATCH", "/scim/v2/Users/alice", secret, patchBody(`{"op":"remove","path":"`+SchemaExtension+`:identities[issuer eq \"`+cilogon+`\" and subject eq \"s3\"]"}`))
+	if code != http.StatusOK || subjects(t, f, "alice") != "s2" {
+		t.Errorf("remove s3 by issuer and subject: %d %s", code, subjects(t, f, "alice"))
+	}
+	cases := 0
+	for _, op := range []string{
+		`{"op":"add","path":"identities[subject eq \"s2\"]","value":[]}`,
+		`{"op":"remove","path":"identities[email eq \"x\"]"}`,
+		`{"op":"remove","path":"identities[subject co \"s\"]"}`,
+		`{"op":"remove","path":"identities.subject"}`,
+		`{"op":"replace","path":"selfLinkedIdentities","value":[]}`,
+	} {
+		code, e := f.do(t, "PATCH", "/scim/v2/Users/alice", secret, patchBody(op))
+		if code != http.StatusBadRequest || subjects(t, f, "alice") != "s2" {
+			t.Errorf("%s: %d %v, links %s", op, code, e, subjects(t, f, "alice"))
+		}
+		cases++
+	}
+	if cases != 5 {
+		t.Fatalf("%d cases", cases)
+	}
+}
+
+// TestReplaceAllOrNothing: a request with one identity another account
+// holds changes nothing; a suspended account's removals are applied and
+// its new identities refused, saying so.
+func TestReplaceAllOrNothing(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	if _, err := f.linker.Link(ctx, "bob", identity.Proof{Provider: "cilogon", Issuer: cilogon, Subject: "bobs", Via: identity.ViaBrowser}, identity.Actor{User: "bob"}); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := f.do(t, "PUT", "/scim/v2/Users/alice", secret, putBody("a1", "a2")); code != http.StatusOK {
+		t.Fatalf("PUT: %d", code)
+	}
+	code, e := f.do(t, "PUT", "/scim/v2/Users/alice", secret, putBody("a3", "bobs", "a4"))
+	if code != http.StatusConflict || subjects(t, f, "alice") != "a1,a2" || !strings.Contains(e["detail"].(string), "nothing was changed") {
+		t.Errorf("a conflicting request: %d %v, links %s", code, e, subjects(t, f, "alice"))
+	}
+	f.suspended["alice"] = true
+	code, e = f.do(t, "PUT", "/scim/v2/Users/alice", secret, putBody("a2", "a5"))
+	d, _ := e["detail"].(string)
+	if code != http.StatusForbidden || subjects(t, f, "alice") != "a2" || !strings.Contains(d, "removed "+cilogon+" a1") || !strings.Contains(d, "a5") {
+		t.Errorf("suspended: %d %v, links %s", code, e, subjects(t, f, "alice"))
+	}
+	// Removing only is accepted for a suspended account.
+	if code, _ := f.do(t, "PUT", "/scim/v2/Users/alice", secret, putBody()); code != http.StatusOK || subjects(t, f, "alice") != "" {
+		t.Errorf("removals of a suspended account: %d, links %s", code, subjects(t, f, "alice"))
 	}
 }

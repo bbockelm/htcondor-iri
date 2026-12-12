@@ -24,6 +24,9 @@ type DB interface {
 	// accepts the ad stored there now; a concurrent change to key makes
 	// it write nothing and answer false.
 	ReplaceIf(ctx context.Context, table, key string, match func(old string, exists bool) bool, text string) (bool, error)
+	// DeleteIf removes the ad under key in one transaction when match
+	// accepts it; false when it removed nothing.
+	DeleteIf(ctx context.Context, table, key string, match func(old string) bool) (bool, error)
 }
 
 // Errors.
@@ -190,7 +193,7 @@ func (s *Store) List(ctx context.Context, f Filter) ([]Link, error) {
 // Put writes l under its key, first link wins: when the key holds no
 // link, l is created (with a new ID); when it holds a link to the same
 // account, that link is refreshed (its ID and LinkedAt are kept, the
-// rest is l's); when it holds a link to another account nothing is
+// rest is l's; a provisioned link keeps everything but VerifiedAt); when it holds a link to another account nothing is
 // written and the error is ErrTaken. The check and the write are one
 // transaction,
 // so of two processes linking one identity to different accounts only
@@ -218,6 +221,14 @@ func (s *Store) Put(ctx context.Context, l Link) (Link, bool, error) {
 				return old, false, ErrTaken
 			}
 			next.ID, next.LinkedAt = old.ID, old.LinkedAt
+			if old.Via == ViaProvisioned && l.Via != ViaProvisioned {
+				// A provisioned link stays under the provisioning
+				// system's control: a user's or an administrator's
+				// proof of it refreshes only when it was proved.
+				verified := next.VerifiedAt
+				next = old
+				next.VerifiedAt = verified
+			}
 		} else {
 			next.ID = newID()
 		}
@@ -247,12 +258,21 @@ func sameLink(a, b Link) bool {
 	return a.ID == b.ID && a.User == b.User && a.VerifiedAt.Equal(b.VerifiedAt) && a.Via == b.Via
 }
 
-// Delete removes l.
+// Delete removes l: the row under l's key, only while it is still the
+// link l names (its LinkId). A row another write replaced since is kept,
+// and the error is ErrNotFound.
 func (s *Store) Delete(ctx context.Context, l Link) error {
 	key := l.Key()
 	defer s.forget(key)
-	if err := s.db.Write(ctx, Table, nil, []string{key}); err != nil {
+	removed, err := s.db.DeleteIf(ctx, Table, key, func(old string) bool {
+		o, err := decode(old)
+		return err == nil && o.ID == l.ID
+	})
+	if err != nil {
 		return unavailable(err)
+	}
+	if !removed {
+		return ErrNotFound
 	}
 	return nil
 }
