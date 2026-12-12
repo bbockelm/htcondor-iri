@@ -11,6 +11,7 @@ package config
 import (
 	"fmt"
 	"math"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -146,6 +147,10 @@ type Config struct {
 	// PublicURL (IRI_PUBLIC_URL) is the URL clients reach the server at,
 	// without the /api/v2 suffix. Empty: derive it from each request.
 	PublicURL string
+	// TrustedProxies (IRI_TRUSTED_PROXIES) are the addresses and networks
+	// whose X-Forwarded-Host, -Proto and -Prefix headers name the URL a
+	// request reached when PublicURL is empty. Empty: none.
+	TrustedProxies []netip.Prefix
 	// TLSCertFile and TLSKeyFile (IRI_TLS_CERTIFICATE_FILE,
 	// IRI_TLS_KEY_FILE) enable HTTPS on the listener. Both or neither.
 	TLSCertFile string
@@ -296,6 +301,10 @@ func FromParams(p Params) (*Config, error) {
 	c.PublicURL = strings.TrimRight(r.str("IRI_PUBLIC_URL", ""), "/")
 	if c.PublicURL != "" {
 		r.httpURL("IRI_PUBLIC_URL", c.PublicURL)
+	}
+	c.TrustedProxies = r.prefixes("IRI_TRUSTED_PROXIES")
+	if c.PublicURL != "" && len(c.TrustedProxies) > 0 {
+		c.Warnings = append(c.Warnings, "IRI_TRUSTED_PROXIES has no effect while IRI_PUBLIC_URL is set")
 	}
 	c.TLSCertFile = r.str("IRI_TLS_CERTIFICATE_FILE", "")
 	c.TLSKeyFile = r.str("IRI_TLS_KEY_FILE", "")

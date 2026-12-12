@@ -35,8 +35,8 @@ const cliTimeout = 30 * time.Second
 
 // cliEnv is what an incident or event subcommand works with.
 type cliEnv struct {
-	cfg   *config.Config
-	store *store.Store
+	cfg    *config.Config
+	store  *store.Store
 	now    time.Time
 	out    io.Writer
 	errOut io.Writer
