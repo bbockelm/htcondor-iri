@@ -18,7 +18,7 @@ func TestBuildComputeNone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := buildCompute(cfg, log)
+	c, err := buildCompute(cfg, nil, log)
 	if c != nil || err != nil {
 		t.Errorf("no compute resource: %v %v", c, err)
 	}
@@ -46,16 +46,17 @@ func TestBuildComputeAP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := buildCompute(cfg, log); err == nil || !strings.Contains(err.Error(), "SEC_PASSWORD_DIRECTORY") {
+	if _, err := buildCompute(cfg, nil, log); err == nil || !strings.Contains(err.Error(), "SEC_PASSWORD_DIRECTORY") {
 		t.Errorf("no signing key: %v", err)
 	}
 
-	// REMOTE needs credentials this build does not have.
-	cfg, err = loadConfig(writeConfig(t, "IRI_TOPOLOGY = REMOTE", "IRI_SCHEDD_ADDRESS = <127.0.0.1:9618>"))
+	// REMOTE needs the issuer's credentials.
+	cfg, err = loadConfig(writeConfig(t, "IRI_TOPOLOGY = REMOTE", "IRI_SCHEDD_ADDRESS = <127.0.0.1:9618>",
+		"IRI_ISSUER_URL = https://iri.example.org/issuer", "IRI_ISSUER_AUDIENCE = ANY"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := buildCompute(cfg, log); err == nil || !strings.Contains(err.Error(), "REMOTE") {
+	if _, err := buildCompute(cfg, nil, log); err == nil || !strings.Contains(err.Error(), "REMOTE") {
 		t.Errorf("remote: %v", err)
 	}
 
@@ -70,7 +71,7 @@ func TestBuildComputeAP(t *testing.T) {
 	if cfg.ServiceUser != "condor" {
 		t.Errorf("service user %q", cfg.ServiceUser)
 	}
-	c, err := buildCompute(cfg, log)
+	c, err := buildCompute(cfg, nil, log)
 	if err != nil {
 		t.Fatal(err)
 	}

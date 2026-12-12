@@ -149,13 +149,18 @@ type Config struct {
 
 	StateDir string // IRI_STATE_DIR, default /var/lib/htcondor-iri
 
-	// ServiceUser (IRI_SERVICE_USER) is the local account the server acts
-	// as for its own reads (htcondordb). Empty: the account the process
-	// runs as.
+	// ServiceUser (IRI_SERVICE_USER) as set: the local account the server
+	// acts as for its own reads (htcondordb). Co-located, empty means the
+	// account the process runs as; Issuer.ServiceUser holds the REMOTE
+	// topology's default.
 	ServiceUser string
 
 	// Jobs holds the compute knobs that are not per resource.
 	Jobs JobsConfig
+
+	// Issuer is the off-host SciTokens issuer (IRI_ISSUER_*); validated
+	// only in the REMOTE topology.
+	Issuer Issuer
 
 	// Warnings are problems that do not stop the server.
 	Warnings []string
@@ -357,6 +362,7 @@ func FromParams(p Params) (*Config, error) {
 
 	c.ServiceUser = r.str("IRI_SERVICE_USER", "")
 	c.Jobs = r.jobs()
+	c.Issuer = readIssuer(&r, c)
 
 	if len(r.errs) > 0 {
 		return nil, &Error{Problems: r.errs}

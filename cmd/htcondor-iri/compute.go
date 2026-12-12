@@ -15,14 +15,11 @@ import (
 	"github.com/bbockelm/htcondor-iri/iri"
 )
 
-// remoteCredentials builds the REMOTE topology's credentials (the
-// server's SciTokens issuer). Until it is set, a REMOTE deployment serves
-// no compute operations.
-var remoteCredentials func(cfg *config.Config, htc *htcconfig.Config) (condor.Credentials, error)
-
 // buildCompute returns the deployment's iri.Compute, or nil when it
-// serves none (no compute resource, or a backend built elsewhere).
-func buildCompute(cfg *config.Config, log *slog.Logger) (iri.Compute, error) {
+// serves none (no compute resource, or a backend built elsewhere). creds
+// are the REMOTE topology's (the SciTokens issuer); co-located, they are
+// built here.
+func buildCompute(cfg *config.Config, creds condor.Credentials, log *slog.Logger) (iri.Compute, error) {
 	if len(cfg.Compute) == 0 {
 		return nil, nil
 	}
@@ -34,9 +31,14 @@ func buildCompute(cfg *config.Config, log *slog.Logger) (iri.Compute, error) {
 	if !ok {
 		return nil, errors.New("compute needs the HTCondor configuration")
 	}
-	creds, err := credentials(cfg, htc)
-	if err != nil {
-		return nil, err
+	if creds == nil {
+		if cfg.Topology == config.TopologyRemote {
+			return nil, errors.New("the REMOTE topology needs the SciTokens issuer's credentials")
+		}
+		var err error
+		if creds, err = idTokens(cfg, htc); err != nil {
+			return nil, err
+		}
 	}
 	conn, err := condor.New(condor.Options{
 		Config:            htc,
@@ -93,17 +95,10 @@ func newAPCompute(cfg *config.Config, conn *condor.Conn, log *slog.Logger) (iri.
 	})
 }
 
-// credentials are the tokens the server presents to the schedd and
-// htcondordb: co-located, IDTOKENs signed with this host's pool key, for
-// the mapped user and for IRI_SERVICE_USER (default: the process's own
-// account).
-func credentials(cfg *config.Config, htc *htcconfig.Config) (condor.Credentials, error) {
-	if cfg.Topology == config.TopologyRemote {
-		if remoteCredentials == nil {
-			return nil, errors.New("the REMOTE topology's credentials are not available in this build")
-		}
-		return remoteCredentials(cfg, htc)
-	}
+// idTokens are the co-located server's credentials: IDTOKENs signed with
+// this host's pool key, for the mapped user and for IRI_SERVICE_USER
+// (default: the process's own account).
+func idTokens(cfg *config.Config, htc *htcconfig.Config) (condor.Credentials, error) {
 	svc := cfg.ServiceUser
 	if svc == "" {
 		u, err := user.Current()

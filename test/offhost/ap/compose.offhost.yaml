@@ -1,0 +1,20 @@
+# Overlay on test/env/ap/compose.yaml for the REMOTE-topology test: its own
+# container and network names (so it runs beside the shared `ap` env), the
+# generated certificates and configuration at /opt/offhost, and the
+# htcondor-iri binary in ap-remote. run.sh sets OFFHOST_DIR and IRI_SLOT_DIR.
+services:
+  ap:
+    container_name: iri-offhost-ap
+    volumes:
+      - ${OFFHOST_DIR:?}:/opt/offhost:ro
+  ap-remote:
+    container_name: iri-offhost-remote
+    environment:
+      CONDOR_CONFIG: /opt/offhost/remote.conf
+    volumes:
+      - ${OFFHOST_DIR:?}:/opt/offhost:ro
+      - ${IRI_SLOT_DIR:?}:/opt/htcondor-iri:ro
+
+networks:
+  iri-ap:
+    name: iri-offhost
