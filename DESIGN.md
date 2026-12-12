@@ -13,6 +13,8 @@ Repository: `github.com/bbockelm/htcondor-iri`.
 
 Each deployment stands alone. There is no central service, so losing one AP or CE affects only its own endpoint. A site that runs both an AP and a CE runs two deployments.
 
+A deployment runs either on the AP or CE host, under the same `condor_master` as the schedd, or on a separate host that reaches the schedd over the network (section 3.7).
+
 The repository is separate from golang-htcondor and imports golang-htcondor as a library.
 
 ### Goals
@@ -113,10 +115,12 @@ Two small upstream changes in golang-htcondor come first:
 
 ### 3.4 Configuration
 
-Everything an administrator sets lives in HTCondor configuration, read with golang-htcondor's config package, with an `IRI_` prefix. HTCondor admins already manage that configuration with their usual tools, and `condor_config_val` reads it. In CE mode the binary reads the CE's configuration (`CONDOR_CONFIG=/etc/condor-ce/condor_config`), so the knobs go in `/etc/condor-ce/config.d/`.
+Everything an administrator sets lives in HTCondor configuration, read with golang-htcondor's config package, with an `IRI_` prefix. HTCondor admins already manage that configuration with their usual tools, and `condor_config_val` reads it. Co-located with a CE, the binary reads the CE's configuration (`CONDOR_CONFIG=/etc/condor-ce/condor_config`), so the knobs go in `/etc/condor-ce/config.d/`. Off-host, it reads its own HTCondor configuration (section 3.7).
 
 ```
 IRI_BACKEND = AP                        # AP or CE
+IRI_TOPOLOGY = COLOCATED                # COLOCATED or REMOTE (section 3.7)
+IRI_SCHEDD_NAME =                       # REMOTE: the target schedd (or IRI_SCHEDD_ADDRESS)
 IRI_LISTEN = :8443
 
 # Facility and site
@@ -171,17 +175,17 @@ Static facts come from configuration. Facts that operators change while the serv
 | Filesystem tasks | Schedd queue and history (local-universe jobs, section 4.9) | Durable, run as the user, no second task store. |
 | Idempotency keys | `IdempotencyKey` job attribute; queue, plus history from htcondordb if present | The guard golang-htcondor already ships (section 4.10). |
 | Incidents, events | SQLite in `IRI_STATE_DIR` | Changed at runtime by operators. |
-| SciTokens issuer keys (CE mode) | SQLite, sealed | A secret that must survive restarts. |
+| SciTokens issuer keys (off-host) | SQLite, sealed | A secret that must survive restarts. |
 | Master key wrappings | SQLite | The envelope below. |
 
 **Why SQLite and not htcondordb.** htcondordb is optional here. When an AP runs it in ScheddSync mode, the idempotency guard uses it as its history source. CEs normally don't run it, and the rows above (a few incidents, events and keys) don't justify making it a requirement.
 
-**Encryption.** The only secrets in SQLite are the issuer's private keys. They are sealed with the envelope scheme golang-htcondor already uses:
+**Encryption.** The only secrets in SQLite are the SciTokens issuer's private keys, which exist only off-host (section 3.7). They are sealed with the envelope scheme golang-htcondor already uses:
 
-- a random master key, wrapped once with each signing key `LoadSigningKeys` finds in the deployment's HTCondor configuration (the AP's or the CE's `SEC_PASSWORD_DIRECTORY`), one `master_keys` row per signing key;
+- a random master key, wrapped once with each signing key `LoadSigningKeys` finds in the server's HTCondor configuration, one `master_keys` row per signing key. Off-host, that is the IRI host's own `SEC_PASSWORD_DIRECTORY`, not a copy of the AP's or CE's;
 - issuer keys sealed under `crypt.Subkey(master, "htcondor-iri scitokens issuer")`.
 
-Any one signing key recovers the master, and a newly added signing key gets its own wrapping without re-encrypting anything. A master that no available key can open is an error, and the server refuses to start; it never generates a replacement. CE mode with no signing keys refuses to start, because it has no other way to act as the user.
+Any one signing key recovers the master, and a newly added signing key gets its own wrapping without re-encrypting anything. A master that no available key can open is an error, and the server refuses to start; it never generates a replacement. With no signing keys the server refuses to start: co-located it needs them to mint IDTOKENs, and off-host to seal the issuer key.
 
 Incidents and events are public through `status`, so they are not encrypted.
 
@@ -194,11 +198,40 @@ htcondor-iri serve                      # the HTTP service
 htcondor-iri config check               # validate IRI_* knobs, print resources and their ids
 htcondor-iri incident open|update|resolve|list
 htcondor-iri event add|list
-htcondor-iri issuer list|rotate         # CE mode: issuer keys, published in the JWKS
+htcondor-iri issuer list|rotate         # off-host: issuer keys, published in the JWKS
 htcondor-iri fsop <op>                  # run by task jobs; not for interactive use
 ```
 
 The administrative subcommands write SQLite directly; SQLite in WAL mode handles the server and the CLI together. `config check` also warns about filesystem roots that `os.Root` cannot confine (section 4.9).
+
+### 3.7 Deployment topologies
+
+`IRI_TOPOLOGY` selects one of two topologies. The API, the task jobs and the state layout are the same in both; what differs is how the server reaches the schedd's host.
+
+**Co-located (`COLOCATED`, the default).** The server runs on the AP or CE host, started by the same `condor_master` as the schedd:
+
+```
+DAEMON_LIST = $(DAEMON_LIST) IRI
+IRI = /usr/sbin/htcondor-iri
+IRI_ARGS = serve
+```
+
+- It is not a DaemonCore daemon and is not in `DC_DAEMON_LIST`. The master starts it, restarts it when it exits, and `condor_restart -daemon IRI` restarts it. htcondor-api's `HTTP_API` daemon runs on ap2001 the same way.
+- It reads the schedd's own configuration. On a CE the CE's `condor_master` starts it and the knobs go in `/etc/condor-ce/config.d/`.
+- Acting as the user: IDTOKENs signed with the host's own signing key (section 4.2). The server already runs with the host's privileges, so this adds no trust.
+- CE route checks run `condor_ce_job_router_info` directly, and `account/slurm` runs `sacctmgr` and `sshare` directly.
+- Filesystem resource status comes from a `stat` of each root.
+
+**Off-host (`REMOTE`).** The server runs on its own host (a VM, or Kubernetes, as ap2001-api does) under systemd or a container runtime, with its own HTCondor configuration that names the target schedd (`IRI_SCHEDD_NAME`, plus `COLLECTOR_HOST`, or `IRI_SCHEDD_ADDRESS`).
+
+- Acting as the user: SciTokens in both modes (section 4.2). The AP or CE trusts the server through one mapfile line scoped to the server's issuer, and no signing key leaves the AP or CE.
+- The envelope's key-encryption keys come from the IRI host's own `SEC_PASSWORD_DIRECTORY` (section 3.5).
+- Anything that needs the schedd host runs there as a task job, as the calling user:
+  - CE route check: a task job running `condor_ce_job_router_info -match-jobs` on the would-be job ad, before every submit. This adds one task's latency to each submit.
+  - `account/slurm`: a task job running `sacctmgr` and `sshare`, cached per user for 5 minutes.
+- Filesystem resource status comes from the outcome of recent tasks on each root.
+- AP mode still submits without spooling, so job paths name files on the AP. A schedd accepting such a job from a remote client is unverified, and is one of the first M1 tests.
+- `FS` authentication only works within one host, so the server can never be mistaken for its own OS user.
 
 ## 4. Behavior
 
@@ -224,19 +257,19 @@ The administrative subcommands write SQLite directly; SQLite in WAL mode handles
 
 Both refuse `alg: none` and symmetric algorithms, and both refuse a token that maps to no local user.
 
-**Outbound to the schedd.** The server authenticates to the schedd as the mapped user. Job `Owner` and every queue permission check then come from HTCondor itself, not from the server.
+**Outbound to the schedd.** The server authenticates to the schedd as the mapped user. Job `Owner` and every queue permission check then come from HTCondor itself, not from the server. The credential depends on the topology (section 3.7).
 
-- AP mode: mint a short-lived IDTOKEN signed with the AP's signing key, `sub = <user>@<UID_DOMAIN>`, and remove `FS` from the client's authentication methods. This is what htcondor-api does. With `FS` offered, a same-host schedd that lists `FS` first authenticates the server's own OS user and ignores the token.
-- CE mode: the CE schedd's defaults allow `FS, SCITOKENS, SSL` for `WRITE`, with no `IDTOKENS`. The server therefore acts as a SciTokens issuer:
-  - it mints short-lived tokens with its own key (`aud` = the CE, scope `condor:/READ condor:/WRITE`);
+- **Co-located: IDTOKENs.** Mint a short-lived IDTOKEN signed with the host's signing key, `sub = <user>@<UID_DOMAIN>`, and remove `FS` from the client's authentication methods. This is what htcondor-api does. With `FS` offered, a same-host schedd that lists `FS` first authenticates the server's own OS user and ignores the token.
+  - AP: nothing to configure.
+  - CE: the CE schedd's defaults allow `FS, SCITOKENS, SSL` for `WRITE`, with no `IDTOKENS`. The package ships a disabled drop-in for `/etc/condor-ce/config.d/` that the admin enables: `SCHEDD.SEC_WRITE_AUTHENTICATION_METHODS = $(SCHEDD.SEC_WRITE_AUTHENTICATION_METHODS), IDTOKENS`, and the same for `READ`.
+- **Off-host: SciTokens.** The server acts as a SciTokens issuer:
+  - it mints short-lived tokens with its own key (`aud` = the target schedd's host, scope `condor:/READ condor:/WRITE`);
   - it publishes the issuer metadata and JWKS over its own HTTPS listener;
   - it offers only `SCITOKENS`.
 
-  The CE admin adds one line to the CE mapfile, for example `SCITOKENS /^https:\/\/ce\.example\.edu:8443\/iri,(.*)$/ \1`. Deleting that line revokes the server.
+  The AP or CE admin adds one line to the schedd host's mapfile, for example `SCITOKENS /^https:\/\/iri\.example\.edu\/issuer,(.*)$/ \1`. Deleting that line revokes the server. Copying the AP's or CE's signing key to the IRI host would make that host as trusted as the whole pool; the mapfile line trusts it only to act as the users it names. On an AP, the schedd must accept `SCITOKENS` for `READ` and `WRITE`.
 
-The alternative for CE mode is to enable `IDTOKENS` for the CE schedd's `WRITE` methods and mint with the CE's signing key. That gives the server the CE's full trust, so the SciTokens path is the default. If APs accept `SCITOKENS`, AP mode can use the same path; that decision waits for M1.
-
-**No filesystem access in the server.** All user-file work runs in task jobs (section 4.9), which the schedd starts as the user. The server reads signing keys as root through `droppriv`, as htcondor-api does, and otherwise runs as the `htcondor-iri` user.
+**No filesystem access in the server.** All user-file work runs in task jobs (section 4.9), which the schedd starts as the user. Co-located, the server reads the host's signing keys as root through `droppriv`, as htcondor-api does, and otherwise runs as the `htcondor-iri` user. Off-host it needs no root.
 
 ### 4.3 JobSpec → HTCondor
 
@@ -302,16 +335,16 @@ Status reads come from a per-deployment cache, refreshed by one schedd query per
 
 ### 4.6 CE mode specifics
 
-- **Route check at submit.** A source job that matches no route sits idle forever. Before submitting, the server evaluates the CE's routes against the would-be job ad, the way `condor_ce_job_router_info -match-jobs` does, and refuses with `422` if none matches.
+- **Route check at submit.** A source job that matches no route sits idle forever. Before submitting, the server runs `condor_ce_job_router_info -match-jobs` on the would-be job ad and refuses with `422` if no route matches. Co-located it runs the command directly; off-host it runs it as a task job on the CE (section 3.7).
 - **Source and routed jobs.** The CE queue holds both. Reads use only source jobs (`RoutedFromJobId` undefined) and take the batch job id from the routed copy.
 - **Route changes in htcondor-ce.** The default router transforms read `xcount`, `maxMemory`, `maxWallTime`/`BatchRuntime`, `queue` and `WantWholeNode`. They set `remote_NodeNumber` and `remote_SMPGranularity` from `xcount` and never set a host count, a project, or a GPU count. BLAHP's Slurm script already emits `#SBATCH -N`, `-A` and `--gres` from those options. An htcondor-ce PR adds transforms that carry the host count, project and GPU count from the source job to the routed job, guarded so existing glidein traffic is unchanged.
 - **Local universe for task jobs.** The CE ships `START_LOCAL_UNIVERSE = false`. The CE admin enables it for task jobs only, `START_LOCAL_UNIVERSE = IriTask =?= true`, the way managed-fork setups once allowed only `GridMonitorJob`. The router's hold clauses already skip local-universe jobs.
-- **Accounting data.** `account/slurm` reads associations with `sacctmgr show assoc` and usage with `sshare`. An association gets an allocation entry only when its Slurm limit is expressed in node TRES minutes, converted to node-hours. Other associations are listed as projects without allocations.
+- **Accounting data.** `account/slurm` reads associations with `sacctmgr show assoc` and usage with `sshare`, directly when co-located and as a task job off-host. An association gets an allocation entry only when its Slurm limit is expressed in node TRES minutes, converted to node-hours. Other associations are listed as projects without allocations.
 
 ### 4.7 Status, facility, account in AP mode
 
 - `facility` and `sites` come from the `IRI_FACILITY_*` and `IRI_SITE_*` knobs.
-- `status/resources`: the compute resource's status is derived from the schedd's ad and its collector (schedd reachable, pool has slots). Filesystem resources are up when their root is mounted.
+- `status/resources`: the compute resource's status is derived from the schedd's ad and its collector (schedd reachable, pool has slots). Filesystem resources are up when their root is mounted (co-located) or when recent tasks on the root succeed (off-host).
 - Incidents and events come from SQLite (`htcondor-iri incident ...`), plus one generated incident while the schedd is unreachable.
 - `account/htcondor`: projects are the values of `IRI_ACCOUNT_ATTRIBUTE` the user may charge, from a mapfile or the AP's existing project list. The project allocation lists are empty: HTCondor uses fair share, and an `AllocationEntry` requires a numeric limit in node-hours or bytes.
 
@@ -393,7 +426,9 @@ No response is stored anywhere: the job is the record. A server killed between t
 - Repository: `github.com/bbockelm/htcondor-iri`. Go module, Apache 2.0.
 - Layout: `iri/`, `backend/{ap,ce}/`, `tasks/`, `fsop/`, `account/{htcondor,slurm}/`, `auth/{amsc,oidc}/`, `store/`, `cmd/htcondor-iri/`, `spec/` (pinned YAML + overlay), `test/` (section 6).
 - `Makefile` targets: `build`, `test`, `lint`, `fmt`, `vet`, `spec` (fetch the pinned spec), `generate`, `conformance` (IRI validator against a running server), `packages`, `clean`.
-- Packages: RPM and deb through nfpm, with a systemd unit. The service runs as `htcondor-iri` and reads signing keys as root through `droppriv`.
+- Packages: RPM and deb through nfpm. They install the binary, a disabled `config.d` drop-in for each of HTCondor and HTCondor-CE that adds `IRI` to `DAEMON_LIST`, the disabled CE `IDTOKENS` drop-in (section 4.2), and a systemd unit for off-host use.
+- Co-located, `condor_master` starts the server; it reads signing keys as root through `droppriv` and otherwise runs as `htcondor-iri`. Off-host, systemd or a container runtime starts it as `htcondor-iri`.
+- A container image for off-host deployments.
 - Releases: GitHub Releases; the release workflow runs on `release: published`.
 
 ## 6. Testing and verification
@@ -418,7 +453,7 @@ Rules that apply to every layer:
   - the master opens with any one configured signing key;
   - adding a signing key adds a wrapping;
   - removing every key that wrapped the master is a startup error, and the master is never replaced;
-  - CE mode with no signing keys refuses to start.
+  - with no signing keys, the server refuses to start in either topology.
 - **Idempotency mapping:** each row of the table in section 4.10, with a fake `Lookups`.
 - **Mutation testing** on the translation, auth and `fsop` packages. A surviving mutant is a missing test, not noise.
 
@@ -433,11 +468,15 @@ Docker Compose environments, built in CI, each with two Unix users (`alice`, `bo
 | `ce-condor` | htcondor-ce's `entrypoint` development image (a CE routing to a pool in the same container) and `htcondor-iri` in CE mode | Route check, source/routed job handling, SciTokens mapping, task jobs on a CE |
 | `ce-slurm` | An HTCondor-CE with a BLAHP Slurm route, plus single-node Slurm (`slurmctld`, `slurmd`, `munge`) and a shared `/home` | Everything specific to the batch system |
 
+In `ap`, `ce-condor` and `ce-slurm`, `htcondor-iri` runs co-located, started by the schedd host's `condor_master`. Each environment also has a `-remote` variant (`ap-remote`, `ce-condor-remote`, `ce-slurm-remote`) in which `htcondor-iri` runs in its own container with its own HTCondor configuration and signing key, and the schedd host carries only the SciTokens mapfile line.
+
 First tests, before anything is built on them:
 
 - **Task jobs:** a local-universe job submitted with `SubmitRemote` runs as the user, and its `result.json` can be fetched from the spool over cedar. In `ce-condor`, with `START_LOCAL_UNIVERSE = IriTask =?= true`.
 - **Task latency:** 100 sequential `ls` tasks. Report the median and p95 from submit to result readable. Compare with the 2 s threshold in section 4.9.
 - **CE output delivery (`ce-slurm`):** a locally submitted source job with `output` on the shared `/home` puts its output there. If it doesn't, switch to the fallback in section 4.3.
+- **Remote non-spooled submit (`ap-remote`):** the AP's schedd accepts a job submitted from the IRI container without spooling, runs it, and its shadow writes `output` to the AP path.
+- **Supervision (`ap`):** `condor_master` starts `htcondor-iri`, restarts it after `kill -9`, and `condor_restart -daemon IRI` restarts it.
 
 Scenarios, each asserting at every hop:
 
@@ -448,12 +487,13 @@ Scenarios, each asserting at every hop:
   - Cancel → `canceled`.
   - A finished job that has left the queue still answers from history.
 - **Batch fidelity (`ce-slurm`):** set `blah_debug_save_submit_info` in the BLAHP configuration, which keeps every generated batch script. For each `JobSpec` field that reaches Slurm, assert the exact `#SBATCH` line, then assert the job's record in `sacct` (account, time limit, node count, memory). This proves the field arrived, not just that a job ran.
-- **Identity, with shipped auth defaults:**
+- **Identity, with shipped auth defaults, in both topologies** (IDTOKENs co-located, SciTokens off-host):
   - alice's job and alice's task jobs have `Owner == alice` in the schedd, and the schedd's `D_COMMAND` log names alice as the authenticated identity of the submit connection.
+  - Off-host: with the mapfile line removed, every request fails with an authorization error and nothing is submitted. The server never falls back to another identity.
   - bob gets `404` for alice's jobs and tasks on get, cancel, update and delete, and alice still sees her own. Both directions are asserted, so "everyone sees nothing" cannot pass.
   - A file readable only by alice is unreadable by bob through a `filesystem` task.
   - A task job's process runs with alice's uid (the task records `id -u` in a test-only operation).
-- **Refusals:** no matching CE route → `422` at submit, and no job appears in the queue. An unknown custom attribute → `422`. `node_count: 2` in AP mode → `501`.
+- **Refusals:** no matching CE route → `422` at submit, and no job appears in the queue, in both topologies (off-host, the route check runs as a task job). An unknown custom attribute → `422`. `node_count: 2` in AP mode → `501`.
 - **Idempotency, in `ap` (queue only) and `ap-db` (full):**
   - the same key and body twice → one job, the second response carries `hit`;
   - the same key with a different body → `422`;
@@ -487,7 +527,7 @@ The release gate. Clients are installed from their published versions and pinned
 - **Example scripts.** `genesis_hackathon/01_get_resources.py` through `10_get_allocations.py`, unmodified, with a `config_htcondor.py` added alongside the existing per-facility configs. These are how people try IRI for the first time.
 - **Notebooks.** `iri/compute-jobs-v2.ipynb` and `iri/filesystem-v2.ipynb`, executed headless with parameters injected. Skip them if they cannot be parameterized without edits.
 - **Differential run against the reference implementation.** The Python reference implementation with `iri-facility-api-demo-adapter` runs in the same Compose project. Every Layer 3 client runs against both. A normalizer reduces each response to its shape: status code, key set, value types, and headers such as `Idempotency-Key-Reply`. The test diffs the shapes. Each difference is triaged as our bug, an upstream bug (reported to doe-iri), or an intentional difference recorded in `test/differences.md`. An untriaged difference fails the run.
-- **Matrix:** {`ap`, `ce-condor`, `ce-slurm`} × {pinned clients, latest clients} × {pinned spec}. When the spec pin moves, the matrix also runs the previous pin's clients. Clients upgrade on their own schedule, so a spec move must not break the client versions people actually have installed.
+- **Matrix:** {`ap`, `ce-condor`, `ce-slurm`} × {co-located, off-host} × {pinned clients, latest clients} × {pinned spec}. When the spec pin moves, the matrix also runs the previous pin's clients. Clients upgrade on their own schedule, so a spec move must not break the client versions people actually have installed.
 - **Evidence gate:** each client run must show the expected passed count and the server's access log must contain the run's requests. Otherwise the run is invalid.
 
 Test tokens come from a local issuer that mints Keycard-shaped JWTs (`sub`, `amsc_project_context`, `jti`, our `aud`) and from a local DNS zone acting as the revocation list. This tests our checks, not AmSC's real token contents. Layer 4 covers those.
@@ -502,7 +542,7 @@ Layers 0–3 cannot show:
 
 So:
 
-- **Staging deployments:** one on a development AP and one on a CE in front of a real Slurm cluster at a cooperating site. Nightly: the Layer 3 suite with real AmSC tokens (a service user's PAT) and a CILogon token. Results are published per run.
+- **Staging deployments:** one co-located on a development AP, and one off-host in front of a CE that feeds a real Slurm cluster at a cooperating site. Nightly: the Layer 3 suite with real AmSC tokens (a service user's PAT) and a CILogon token. Results are published per run.
 - **AmSC onboarding:** register an audience for each staging deployment with AmSC, then get them listed in the AmSC IRO facility registry and behind the RIG.
 - **The final real-client test:** `amscrot` with `Client(discover_endpoints=True)` and with an `AMSC_RIG` profile discovers our facility on its own, submits a job, and retrieves its output. Nothing in that path is configured by us on the client side.
 - **IRI subcommittee validation:** ask to be added to the subcommittee's validation runs (`verification/test_results`), so our results sit beside the other facilities'.
@@ -521,11 +561,12 @@ So:
 
 | Milestone | Scope | Exit criterion |
 |---|---|---|
-| M0 | Repo, Makefile, spec pin and code generation, served OpenAPI with overlay, `IRI_*` config and `config check`, `facility` and `status`, SQLite store with envelope, incident and event CLI. Upstream: export the golang-htcondor master-key helpers. | Validator compliance run: only declared-unimplemented operations missing |
-| M1 | AP mode: the two task-job tests first, then compute, filesystem tasks, `oidc` and `amsc_keycard` auth, idempotency, status cache | Layers 0–3 green on `ap` and `ap-db` |
-| M2 | CE mode on `ce-condor`, then `ce-slurm`: route check, CE output-delivery test, SciTokens issuer, htcondor-ce route PR | Layers 0–3 green on both CE environments |
-| M3 | `account/htcondor` and `account/slurm`, update, write filesystem operations | Full Layer 1 scenario list green |
-| M4 | Staging deployments, AmSC onboarding, RIG listing | Layer 4 nightly green for two weeks |
+| M0 | Repo, Makefile, spec pin and code generation, served OpenAPI with overlay, `IRI_*` config and `config check`, `facility` and `status`, SQLite store, incident and event CLI | Validator compliance run: only declared-unimplemented operations missing |
+| M1 | AP mode, co-located: the first tests in section 6.2 (task jobs, task latency, remote non-spooled submit, supervision), then compute, filesystem tasks, `oidc` and `amsc_keycard` auth, idempotency, status cache | Layers 0–3 green on `ap` and `ap-db` |
+| M2 | CE mode, co-located, on `ce-condor` then `ce-slurm`: `IDTOKENS` drop-in, route check, CE output-delivery test, htcondor-ce route PR | Layers 0–3 green on both CE environments |
+| M3 | Off-host: SciTokens issuer, envelope (upstream: export the golang-htcondor master-key helpers), route check and Slurm accounting as task jobs | Layers 0–3 green on the three `-remote` environments |
+| M4 | `account/htcondor` and `account/slurm`, update, write filesystem operations | Full Layer 1 scenario list green in both topologies |
+| M5 | Staging deployments, AmSC onboarding, RIG listing | Layer 4 nightly green for two weeks |
 
 ## 8. Open questions
 
@@ -538,3 +579,4 @@ So:
 7. **Resource profile attributes:** the v2 profiles allow many type-specific attributes. Which ones get `IRI_*` knobs, and whether the rest need a structured value.
 8. **Pelican vocabulary:** the RFC for `https` in `AccessProtocol` and `pelican` in `dtn-technology`.
 9. **Usage without allocations:** whether to propose an IRI extension that reports usage for fair-share projects, or a core-hours unit.
+10. **Topology prerequisites:** whether APs accept `SCITOKENS` for schedd `READ` and `WRITE` by default (needed off-host), and whether CE admins will enable the `IDTOKENS` drop-in (needed co-located on a CE).
