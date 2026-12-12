@@ -392,7 +392,9 @@ func runPlaywright(t *testing.T, base, password string) {
 	if err != nil {
 		t.Fatalf("playwright: %v", err)
 	}
-	want := fmt.Sprintf("%d passed", 4*len(strings.Split(browsers, ",")))
+	// demo.spec.ts's tests, in each browser.
+	const specTests = 5
+	want := fmt.Sprintf("%d passed", specTests*len(strings.Split(browsers, ",")))
 	if !strings.Contains(string(out), want) {
 		t.Fatalf("playwright did not report %s (%s)", want, browsers)
 	}
