@@ -79,6 +79,8 @@ const (
 	idleAfter = time.Hour
 	// maxAccounts bounds the per-account cache.
 	maxAccounts = 100000
+	// requestRefresh bounds a read of the directory a request waits for.
+	requestRefresh = 5 * time.Second
 )
 
 // Change is an account becoming suspended or active again, seen by the
@@ -296,6 +298,8 @@ func (c *Checker) notify(changes []Change) {
 // directory says it may not, and an error wrapping ErrUnavailable when
 // no answer within MaxStale is at hand.
 func (c *Checker) Check(ctx context.Context, user string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestRefresh)
+	defer cancel()
 	now := c.o.Now()
 	if c.o.Backend.Bulk() {
 		c.mu.Lock()

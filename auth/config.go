@@ -470,6 +470,11 @@ func build(lookup Lookup, name string, o options, reserved identity.Reserved) (I
 	var links jwtauth.Links
 	if ls.Enabled {
 		links = o.links
+		if links == nil {
+			// Built without a link store (a command that only reads the
+			// settings): no identity maps through links.
+			links = noLinks{}
+		}
 	}
 	client := o.client
 	if client == nil {
@@ -595,6 +600,11 @@ func build(lookup Lookup, name string, o options, reserved identity.Reserved) (I
 	}
 	return a, ls, nil
 }
+
+// noLinks maps nothing.
+type noLinks struct{}
+
+func (noLinks) LinkedUser(context.Context, string, string) (string, bool, error) { return "", false, nil }
 
 // linkSettings reads a provider's IRI_AUTH_<p>_LINK* knobs.
 func linkSettings(k *knobs, name, typ, issuer string) LinkSettings {

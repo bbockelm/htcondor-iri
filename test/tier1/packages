@@ -7,3 +7,4 @@
 ./test/integration/admin
 ./test/integration/docsamples
 ./test/integration/ids
+./test/integration/identity

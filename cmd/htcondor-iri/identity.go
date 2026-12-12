@@ -170,11 +170,13 @@ func directoryBackend(cfg *config.Config, conn *conditionalConn, log *slog.Logge
 // directoryTimeout bounds one SCIM request.
 const directoryTimeout = 10 * time.Second
 
-// scheddRecords adapts *htcondor.Schedd.
+// scheddRecords reads a schedd's user records. golang-htcondor's
+// Schedd.QueryUserRecords reads each record as its own message, while the
+// schedd sends them all in one, so it fails once a record exists.
 type scheddRecords struct{ s *htcondor.Schedd }
 
 func (r scheddRecords) QueryUserRecords(ctx context.Context, o *htcondor.UserRecordQueryOptions) ([]htcondor.UserRecord, error) {
-	return r.s.QueryUserRecords(ctx, o)
+	return directory.QueryUserRecords(ctx, r.s.Address(), o)
 }
 
 // readTokenFile reads a bearer credential file.
