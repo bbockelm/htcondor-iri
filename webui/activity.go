@@ -305,6 +305,17 @@ func resultSummary(res *map[string]any, inQueue bool, status string) string {
 		return ""
 	case []any:
 		return fmt.Sprintf("%d entries", len(out))
+	case map[string]any:
+		// view, head and tail: the file's content and where it came from.
+		if c, ok := out["content"].(string); ok {
+			s = c
+			break
+		}
+		b, err := json.Marshal(out)
+		if err != nil {
+			return ""
+		}
+		s = string(b)
 	default:
 		b, err := json.Marshal(out)
 		if err != nil {

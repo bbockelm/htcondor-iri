@@ -1,86 +1,36 @@
-import { expect, test, type BrowserContext, type Page } from '@playwright/test';
-import * as fs from 'node:fs';
-import * as path from 'node:path';
+import { expect, test } from '@playwright/test';
+
+import {
+  alice,
+  base,
+  bob,
+  expectActivity,
+  scheddHost,
+  failedFetch,
+  issuer,
+  login,
+  ops,
+  owners,
+  sessionCookie,
+  setup,
+  shot,
+  toIssuer,
+  watch,
+} from './common';
 
 // The web interface in a real browser against the real Go server and a
-// stub OIDC issuer (test/webui/run.sh starts both). Every test watches
-// the console: a Content-Security-Policy violation, an uncaught page
-// error or an unexpected console error fails it.
+// stub OIDC issuer (test/webui/run.sh starts both).
 //
-// EXPECT_ACTIVITY=1 means the server reads test/webui/fixture.json (or a
-// real htcondordb with the same users' jobs): alice and bob each have IRI
-// jobs and tasks, in the queue and in history. Otherwise activity is
-// unavailable and the tests that need it are skipped.
-
-const base = process.env.BASE_URL!;
-const issuer = process.env.ISSUER_URL!;
-const shots = process.env.SCREENSHOT_DIR;
-const expectActivity = process.env.EXPECT_ACTIVITY === '1';
-
-// Fixture identities (test/webui/run.sh maps them).
-const alice = { sub: 'alice-sub', user: 'alice' };
-const bob = { sub: 'bob-sub', user: 'bob' };
-const ops = { sub: 'ops-sub', user: 'ops' }; // IRI_WEB_ADMINS
+// EXPECT_ACTIVITY=1 means the server reads test/webui/fixture.json: alice
+// and bob each have IRI jobs and tasks, in the queue and in history.
+// Otherwise activity is unavailable and the tests that need it are
+// skipped. e2e/live.spec.ts covers activity read from a real htcondordb.
 
 // Fixture items (test/webui/fixture.json).
 const aliceViewTask = '152.0-00000000000000000000000000125de8';
 const bobViewTask = '251.0-000000000000000000000000001e5455';
 
-test.beforeAll(() => {
-  if (!base || !issuer) throw new Error('BASE_URL and ISSUER_URL must be set (test/webui/run.sh sets them)');
-  if (shots) fs.mkdirSync(shots, { recursive: true });
-});
-
-/**
- * Collects problems on page: CSP violations, page errors, and console
- * errors other than the failed fetches allow matches (an expected 401,
- * 403 or 404 shows as "Failed to load resource").
- */
-function watch(page: Page, allow?: RegExp): string[] {
-  const problems: string[] = [];
-  // Without htcondordb the activity reads answer 503 and the pages say so.
-  const unavailable = expectActivity ? undefined : failedFetch(503);
-  page.on('console', (m) => {
-    const t = m.text();
-    if (/Content Security Policy|Refused to/i.test(t)) problems.push('CSP: ' + t);
-    else if (m.type() === 'error' && !allow?.test(t) && !unavailable?.test(t)) problems.push('console error: ' + t);
-  });
-  page.on('pageerror', (e) => problems.push('pageerror: ' + e.message));
-  return problems;
-}
-
-const failedFetch = (...codes: number[]) =>
-  new RegExp(`Failed to load resource: the server responded with a status of (${codes.join('|')})`);
-
-async function shot(page: Page, name: string) {
-  if (shots) await page.screenshot({ path: path.join(shots, name + '.png'), fullPage: true });
-}
-
-const escapeRE = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-/** Starts a login from the home page and stops at the issuer's sign-in page. */
-async function toIssuer(page: Page) {
-  await page.goto('/');
-  await page.locator('#login').click();
-  await expect(page).toHaveURL(new RegExp('^' + escapeRE(issuer) + '/authorize\\?'));
-}
-
-/** Logs in through the issuer's sign-in page; ends on /activity. */
-async function login(page: Page, who: { sub: string; user: string }) {
-  await toIssuer(page);
-  await page.locator('#subject').fill(who.sub);
-  await page.locator('#allow').click();
-  await expect(page).toHaveURL(base + '/activity');
-  await expect(page.locator('#whoami')).toHaveText(who.user);
-}
-
-async function sessionCookie(ctx: BrowserContext) {
-  return (await ctx.cookies(base)).find((c) => c.name === '__Host-iri_session');
-}
-
-async function owners(page: Page, scope = 'main'): Promise<string[]> {
-  return page.locator(`${scope} tr[data-owner]`).evaluateAll((rows) => rows.map((r) => r.getAttribute('data-owner') ?? ''));
-}
+test.beforeAll(setup);
 
 test.describe('login', () => {
   test('logged out, the pages offer login and the data routes answer 401', async ({ page }) => {
@@ -214,7 +164,7 @@ test.describe('login', () => {
 });
 
 test.describe('activity', () => {
-  test('a user sees their own jobs and tasks, current and history, and their details', async ({ page }) => {
+  test('a user sees their own jobs and tasks, current and history, and their details @fixture', async ({ page }) => {
     test.skip(!expectActivity, 'no htcondordb in this run');
     const problems = watch(page);
     await login(page, alice);
@@ -258,7 +208,7 @@ test.describe('activity', () => {
     expect(problems).toEqual([]);
   });
 
-  test("a second user sees none of the first user's items, in the UI or by URL", async ({ page }) => {
+  test("a second user sees none of the first user's items, in the UI or by URL @fixture", async ({ page }) => {
     test.skip(!expectActivity, 'no htcondordb in this run');
     const problems = watch(page, failedFetch(404));
     await login(page, bob);
@@ -300,7 +250,7 @@ test.describe('admin', () => {
     expect(problems).toEqual([]);
   });
 
-  test('an administrator sees activity across users', async ({ page }) => {
+  test('an administrator sees activity across users @fixture', async ({ page }) => {
     const problems = watch(page);
     await login(page, ops);
     await expect(page.locator('header nav')).toContainText('Admin');
@@ -340,7 +290,7 @@ test.describe('documentation and API reference', () => {
     await expect(article.locator('h1')).toHaveText('htcondor-iri documentation');
     let text = await article.innerText();
     for (const c of canonical) expect(text).not.toContain(c);
-    for (const v of [base, 'ap.webtest.test', 'Web Test Facility']) expect(text).toContain(v);
+    for (const v of [base, scheddHost, 'Web Test Facility']) expect(text).toContain(v);
     await shot(page, '12-docs-index');
 
     // A page by client-side navigation, then by a direct load of its URL
@@ -352,7 +302,7 @@ test.describe('documentation and API reference', () => {
     await expect(article.locator('h1')).toBeVisible();
     text = await article.innerText();
     for (const c of canonical) expect(text).not.toContain(c);
-    for (const v of [base, 'ap.webtest.test', 'Web Test Facility']) expect(text).toContain(v);
+    for (const v of [base, scheddHost, 'Web Test Facility']) expect(text).toContain(v);
     await shot(page, '13-docs-page');
 
     // A link to a heading on another page.

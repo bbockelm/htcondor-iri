@@ -256,6 +256,7 @@ func TestResultSummary(t *testing.T) {
 		{m(long), false, "completed", long[:200] + "…"},
 		{m([]any{1, 2, 3}), false, "completed", "3 entries"},
 		{m(map[string]any{"a": 1}), false, "completed", `{"a":1}`},
+		{m(map[string]any{"content": "hello\n", "start_position": 0}), false, "completed", "hello"},
 		{nil, true, "active", ""},
 		{nil, true, "completed", "(result not read yet)"},
 		{nil, false, "failed", "(result no longer available)"},
