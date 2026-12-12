@@ -201,6 +201,9 @@ IRI_LOG = $(LOG)/IriLog
 IRI_BACKEND = AP
 IRI_TOPOLOGY = COLOCATED
 IRI_LISTEN = 127.0.0.1:{{.IRIPort}}
+# Plain HTTP on loopback behind the demo's front end.
+IRI_TLS_CERTIFICATE_FILE =
+IRI_TLS_KEY_FILE =
 IRI_PUBLIC_URL = {{.PublicURL}}
 IRI_DROP_PRIVILEGES = false
 IRI_STATE_DIR = $(LOCAL_DIR)/state
