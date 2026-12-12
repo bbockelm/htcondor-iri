@@ -30,7 +30,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -254,34 +253,6 @@ func (a *Authenticator) checkToken(ctx context.Context, bearer string, claims jw
 // keys.
 func (a *Authenticator) Verifier() *jwtauth.Verifier { return a.verifier }
 
-// ErrTestKeyProof is returned for a proof token signed by a temporary
-// (test) key.
-var ErrTestKeyProof = errors.New("a token signed by a test key is not a proof of identity")
-
-// VerifyProof verifies a Keycard offered as proof of an identity, to link
-// it: exactly as a bearer Keycard (signature, issuer, lifetime, the
-// revocation list and the userinfo check), with audiences as the accepted
-// aud values, and not signed by a temporary key. It maps nothing; the
-// project claim is not required.
-func (a *Authenticator) VerifyProof(ctx context.Context, raw string, audiences []string) (jwtauth.Claims, error) {
-	v, err := a.ProofVerifier(audiences)
-	if err != nil {
-		return jwtauth.Claims{}, err
-	}
-	claims, err := v.Verify(ctx, raw)
-	if err != nil {
-		return claims, err
-	}
-	if claims.TemporaryKey != "" {
-		return claims, fmt.Errorf("%w: %s", ErrTestKeyProof, claims.TemporaryKey)
-	}
-	sub, _ := claims.String("sub")
-	if sub == "" {
-		return claims, fmt.Errorf("%w: sub", ErrMissingClaim)
-	}
-	return claims, a.checkToken(ctx, raw, claims, sub)
-}
-
 // ProofVerifier returns a verifier over the provider's keys and
 // algorithms that accepts audiences.
 func (a *Authenticator) ProofVerifier(audiences []string) (*jwtauth.Verifier, error) {
@@ -294,9 +265,6 @@ func (a *Authenticator) ProofVerifier(audiences []string) (*jwtauth.Verifier, er
 		Now:        a.cfg.Now,
 	})
 }
-
-// Audiences are the provider's accepted aud values.
-func (a *Authenticator) Audiences() []string { return slices.Clone(a.cfg.Audiences) }
 
 // Discovery returns the issuer's discovery document (empty when the
 // provider is configured with a JWKS URL and no discovery URL).

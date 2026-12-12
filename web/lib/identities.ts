@@ -12,7 +12,7 @@ export interface Link {
   subject: string;
   user: string;
   provider: string;
-  via: 'browser' | 'token' | 'admin' | 'provisioned';
+  via: 'browser' | 'admin' | 'provisioned';
   linked_at: string;
   verified_at: string;
   linked_by: string;
@@ -25,12 +25,9 @@ export interface LinkProvider {
   name: string;
   type: string;
   issuer: string;
-  /** A fresh login at the issuer proves the identity. */
+  /** Users link it by a fresh login at the issuer; false: they cannot
+   * (an administrator or SCIM provisioning links it). */
   browser: boolean;
-  /** A pasted token proves it. */
-  token: boolean;
-  audience?: string;
-  token_max_age: number;
 }
 
 export interface IdentitiesResponse {
@@ -63,7 +60,7 @@ export interface LinkError {
 /** What each error code means to the user. */
 export const linkErrors: Record<string, string> = {
   taken: 'This identity is linked to another account. It must be unlinked there first.',
-  stale: 'The proof is too old. Log in at the issuer, or mint a token, and try again at once.',
+  stale: 'The login at the issuer is too old. Start the link again and sign in at the issuer.',
   verification: 'The proof could not be verified.',
   privileged: 'This account cannot have linked identities.',
   suspended: 'Your account is suspended on this access point.',
@@ -72,7 +69,7 @@ export const linkErrors: Record<string, string> = {
   denied: 'The issuer did not sign you in.',
   unavailable: 'Linking is unavailable right now; try again later.',
   login_again: 'Linking needs a recent login. Log in again, then link.',
-  no_browser_proof: 'This provider has no browser login for linking; paste a token instead.',
+  no_browser_proof: 'This issuer offers no login for linking. An administrator can link the identity to your account, or your site\'s provisioning system can.',
 };
 
 async function csrf(): Promise<string> {

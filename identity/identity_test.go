@@ -95,7 +95,7 @@ func (f *fixture) linkerOver(st *Store) *Linker {
 var web = Actor{User: "alice", Surface: SurfaceWeb}
 
 func proof(sub string) Proof {
-	return Proof{Provider: "cilogon", Issuer: iss, Subject: sub, Via: ViaToken, Jti: "jti-" + sub}
+	return Proof{Provider: "cilogon", Issuer: iss, Subject: sub, Via: ViaBrowser}
 }
 
 func TestReserved(t *testing.T) {
@@ -140,17 +140,17 @@ func TestFirstLinkWins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l.ID == "" || l.User != "alice" || l.Via != ViaToken || l.LinkedBy != "alice" {
+	if l.ID == "" || l.User != "alice" || l.Via != ViaBrowser || l.LinkedBy != "alice" {
 		t.Fatalf("link %+v", l)
 	}
-	if ev := f.j.last(t); ev.Type != AuditLinked || ev.Target != "alice" || ev.Details["Via"] != ViaToken || ev.Details["Surface"] != SurfaceWeb {
+	if ev := f.j.last(t); ev.Type != AuditLinked || ev.Target != "alice" || ev.Details["Via"] != ViaBrowser || ev.Details["Surface"] != SurfaceWeb {
 		t.Errorf("recorded %+v", ev)
 	}
 
 	// The same account again: refreshed, same id and LinkedAt.
 	f.clk.add(time.Hour)
 	p := proof("sub-1")
-	p.Jti, p.VerifiedAt = "jti-again", f.clk.now()
+	p.VerifiedAt = f.clk.now()
 	again, err := f.linker.Link(ctx, "alice", p, web)
 	if err != nil {
 		t.Fatal(err)
@@ -162,9 +162,7 @@ func TestFirstLinkWins(t *testing.T) {
 	// Another account, here and in a second process: refused.
 	other := f.linkerOver(NewStore(f.db, -1, f.clk.now))
 	for i, k := range []*Linker{f.linker, other} {
-		p := proof("sub-1")
-		p.Jti = "jti-bob"
-		_, err := k.Link(ctx, "bob", p, Actor{User: "bob", Surface: SurfaceWeb})
+		_, err := k.Link(ctx, "bob", proof("sub-1"), Actor{User: "bob", Surface: SurfaceWeb})
 		if RefusalReason(err) != ReasonTaken {
 			t.Fatalf("process %d: relink to bob: %v", i, err)
 		}
@@ -186,9 +184,7 @@ func TestFirstLinkWins(t *testing.T) {
 	if ev := f.j.last(t); ev.Type != AuditUnlinked || ev.Reason != UnlinkUser {
 		t.Errorf("recorded %+v", ev)
 	}
-	p = proof("sub-1")
-	p.Jti = "jti-bob-2"
-	if l2, err := other.Link(ctx, "bob", p, Actor{User: "bob"}); err != nil || l2.User != "bob" || l2.ID == l.ID {
+	if l2, err := other.Link(ctx, "bob", proof("sub-1"), Actor{User: "bob"}); err != nil || l2.User != "bob" || l2.ID == l.ID {
 		t.Fatalf("bob after the unlink: %+v %v", l2, err)
 	}
 }
@@ -246,19 +242,19 @@ func TestPutLosesARace(t *testing.T) {
 	other := NewStore(mem, -1, nil)
 	db := &raceDB{Memory: mem}
 	db.race = func() {
-		if _, _, err := other.Put(ctx, Link{Issuer: iss, Subject: "s", User: "bob", Via: ViaToken}); err != nil {
+		if _, _, err := other.Put(ctx, Link{Issuer: iss, Subject: "s", User: "bob", Via: ViaBrowser}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	_, _, err := NewStore(db, -1, nil).Put(ctx, Link{Issuer: iss, Subject: "s", User: "alice", Via: ViaToken})
+	_, _, err := NewStore(db, -1, nil).Put(ctx, Link{Issuer: iss, Subject: "s", User: "alice", Via: ViaBrowser})
 	if !errors.Is(err, ErrTaken) {
 		t.Fatalf("Put after a lost race: %v", err)
 	}
 }
 
 // TestLinkRules: reserved and badly named accounts, suspended accounts,
-// providers without links, a proof of another issuer, and a token proof
-// used twice are refused, each recorded with its reason.
+// providers without links and a proof of another issuer are refused,
+// each recorded with its reason.
 func TestLinkRules(t *testing.T) {
 	f := newFixture(t)
 	f.suspended["sleepy"] = true
@@ -286,12 +282,8 @@ func TestLinkRules(t *testing.T) {
 			t.Errorf("%s: recorded %+v", c.account, ev)
 		}
 	}
-	// A token proof's jti proves a link once.
 	if _, err := f.linker.Link(ctx, "alice", proof("h"), web); err != nil {
 		t.Fatal(err)
-	}
-	if _, err := f.linker.Link(ctx, "alice", proof("h"), web); RefusalReason(err) != ReasonVerification || !errors.Is(err, ErrProofReused) {
-		t.Errorf("a reused jti: %v", err)
 	}
 	// A directory that cannot answer is not a refusal: the link waits.
 	if _, err := f.linker.Link(ctx, "dark", proof("i"), web); !errors.Is(err, ErrUnavailable) || RefusalReason(err) != "" {
@@ -318,7 +310,7 @@ func TestLookupCache(t *testing.T) {
 	clk := &clock{t: time.Unix(1800000000, 0)}
 	db := store.NewMemory()
 	a, b := NewStore(db, 30*time.Second, clk.now), NewStore(db, 30*time.Second, clk.now)
-	l, _, err := a.Put(ctx, Link{Issuer: iss, Subject: "s", User: "alice", Via: ViaToken})
+	l, _, err := a.Put(ctx, Link{Issuer: iss, Subject: "s", User: "alice", Via: ViaBrowser})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +333,7 @@ func TestLookupCache(t *testing.T) {
 		t.Error("the other process still maps the identity after the TTL")
 	}
 	// Issuer and subject compare exactly.
-	if _, _, err := a.Put(ctx, Link{Issuer: iss, Subject: "Case", User: "alice", Via: ViaToken}); err != nil {
+	if _, _, err := a.Put(ctx, Link{Issuer: iss, Subject: "Case", User: "alice", Via: ViaBrowser}); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok, _ := a.LinkedUser(ctx, iss, "case"); ok {
@@ -359,7 +351,7 @@ func TestLookupCache(t *testing.T) {
 
 func TestEncodeDecode(t *testing.T) {
 	in := Link{ID: "x", Issuer: iss, Subject: "s\nub", User: "alice", Provider: "cilogon", Via: ViaBrowser,
-		LinkedAt: time.Unix(1, 0).UTC(), VerifiedAt: time.Unix(2, 0).UTC(), ProofJti: "j", LinkedBy: "alice",
+		LinkedAt: time.Unix(1, 0).UTC(), VerifiedAt: time.Unix(2, 0).UTC(), LinkedBy: "alice",
 		Email: "a@example.org", Name: "Alice A"}
 	out, err := decode(encode(in))
 	if err != nil {

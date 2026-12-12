@@ -4,16 +4,15 @@ A token from CILogon or an AmSC Keycard acts as your account on Example Facility
 
 Linking is offered for the issuers the facility enables; the web interface's **Linked identities** page lists them. It is not shown when the facility enables none.
 
+You link an identity by signing in at its issuer, through the web interface. The facility never asks you for a token.
+
 ## Link an identity
 
 Log in to the web interface at `https://iri.example.org` and open **Linked identities**. A login older than 15 minutes is asked to log in again first.
 
-Prove the identity one of two ways:
+Press **Log in at** the issuer. Its login page asks you to sign in again, and sends you back. The page then shows the identity you signed in as and your account: "Link this CILogon identity to `alice`?". **Link it** makes the link; **Cancel** drops it.
 
-- **Log in at the issuer.** Press the issuer's button; its login page asks you to sign in again, and sends you back.
-- **Paste a token.** Mint a token from the issuer, paste it within 5 minutes, and press **Check token**. The page names the audience the token must carry when the facility requires one.
-
-Either way the page then shows the identity and your account: "Link this CILogon identity to `alice`?". **Confirm** makes the link; **Cancel** drops it.
+Some issuers offer no login page for linking (a service that only issues tokens). The page says so for them: ask the facility's administrators to link the identity to your account, or your site's provisioning system links it.
 
 From then on, a token of that identity reaches the API as your account; `GET /account/whoami` shows it ([Getting a token](tokens.md#check-the-token)):
 
@@ -27,8 +26,8 @@ curl -s -H @$HOME/.iri-auth https://iri.example.org/api/v2/account/whoami
 | Shown | Why |
 |---|---|
 | Linked to another account | The identity is linked to another account. It must be unlinked there first, by that account or an administrator. |
-| Too old | The login at the issuer, or the token, is older than the facility accepts. Prove it again. |
-| Not verified | The token's signature, issuer, audience or lifetime is refused, or the token was already used to link. |
+| Too old | The login at the issuer is older than the facility accepts. Start the link again and sign in at the issuer. |
+| Not verified | The issuer's answer to the login could not be verified. |
 | Privileged account | Privileged accounts cannot link identities. |
 | Suspended | Your account is suspended on ap.example.org. |
 

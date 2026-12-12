@@ -26,7 +26,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -345,28 +344,6 @@ func (a *Authenticator) mapUser(ctx context.Context, claims jwtauth.Claims, sub 
 	return "", fmt.Errorf("%w: %s,%s", ErrUnmapped, claims.Issuer, sub)
 }
 
-// VerifyProof verifies a token offered as proof of an identity, to link
-// it: exactly as a bearer token (signature, issuer, lifetime), with
-// audiences as the accepted aud values, and not signed by a temporary
-// key. It maps nothing.
-func (a *Authenticator) VerifyProof(ctx context.Context, raw string, audiences []string) (jwtauth.Claims, error) {
-	v, err := a.ProofVerifier(audiences)
-	if err != nil {
-		return jwtauth.Claims{}, err
-	}
-	claims, err := v.Verify(ctx, raw)
-	if err != nil {
-		return claims, err
-	}
-	if claims.TemporaryKey != "" {
-		return claims, fmt.Errorf("%w: signed by test key %s", ErrTestKeyLogin, claims.TemporaryKey)
-	}
-	if sub, _ := claims.String("sub"); sub == "" {
-		return claims, ErrMissingSubject
-	}
-	return claims, nil
-}
-
 // ProofVerifier returns a verifier over the provider's keys and
 // algorithms that accepts audiences.
 func (a *Authenticator) ProofVerifier(audiences []string) (*jwtauth.Verifier, error) {
@@ -379,6 +356,3 @@ func (a *Authenticator) ProofVerifier(audiences []string) (*jwtauth.Verifier, er
 		Now:        a.cfg.Now,
 	})
 }
-
-// Audiences are the provider's accepted aud values.
-func (a *Authenticator) Audiences() []string { return slices.Clone(a.cfg.Audiences) }

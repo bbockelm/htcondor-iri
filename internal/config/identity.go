@@ -126,10 +126,8 @@ func (r *reader) scim() SCIM {
 // linkKnobs checks a provider's IRI_AUTH_<p>_LINK_* knobs (package auth
 // reads them).
 func (r *reader) linkKnobs(ap AuthProvider) {
-	for _, k := range []string{"LINK_MAX_AGE", "LINK_TOKEN_MAX_AGE"} {
-		if v, _ := r.raw(ap.Knob(k)); v != "" {
-			r.seconds(ap.Knob(k), 300)
-		}
+	if v, _ := r.raw(ap.Knob("LINK_MAX_AGE")); v != "" {
+		r.seconds(ap.Knob("LINK_MAX_AGE"), 300)
 	}
 	r.boolean(ap.Knob("LINK_REQUIRE_AUTH_TIME"), true)
 	id := r.str(ap.Knob("LINK_CLIENT_ID"), "")
@@ -140,5 +138,4 @@ func (r *reader) linkKnobs(ap AuthProvider) {
 	case secret != "" && !filepath.IsAbs(secret):
 		r.errf(ap.Knob("LINK_CLIENT_SECRET_FILE"), "%q is not an absolute path", secret)
 	}
-	_ = r.str(ap.Knob("LINK_AUDIENCE"), "")
 }

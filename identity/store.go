@@ -32,8 +32,6 @@ var (
 	ErrUnavailable = errors.New("the identity links cannot be read now")
 	// ErrTaken: the identity is linked to another account.
 	ErrTaken = errors.New("the identity is linked to another account")
-	// ErrProofReused: the token proof's jti was used for a link already.
-	ErrProofReused = errors.New("this token was already used to link an identity")
 	// ErrNotFound: no such link.
 	ErrNotFound = errors.New("no such link")
 )
@@ -193,8 +191,8 @@ func (s *Store) List(ctx context.Context, f Filter) ([]Link, error) {
 // link, l is created (with a new ID); when it holds a link to the same
 // account, that link is refreshed (its ID and LinkedAt are kept, the
 // rest is l's); when it holds a link to another account nothing is
-// written and the error is ErrTaken. A link whose ProofJti is the stored
-// one's is ErrProofReused. The check and the write are one transaction,
+// written and the error is ErrTaken. The check and the write are one
+// transaction,
 // so of two processes linking one identity to different accounts only
 // one succeeds. It returns the stored link and whether it was new.
 func (s *Store) Put(ctx context.Context, l Link) (Link, bool, error) {
@@ -218,9 +216,6 @@ func (s *Store) Put(ctx context.Context, l Link) (Link, bool, error) {
 		if exists {
 			if old.User != l.User {
 				return old, false, ErrTaken
-			}
-			if l.ProofJti != "" && old.ProofJti == l.ProofJti {
-				return old, false, ErrProofReused
 			}
 			next.ID, next.LinkedAt = old.ID, old.LinkedAt
 		} else {
@@ -249,7 +244,7 @@ func (s *Store) Put(ctx context.Context, l Link) (Link, bool, error) {
 
 // sameLink reports whether a and b are the same stored row.
 func sameLink(a, b Link) bool {
-	return a.ID == b.ID && a.User == b.User && a.VerifiedAt.Equal(b.VerifiedAt) && a.ProofJti == b.ProofJti && a.Via == b.Via
+	return a.ID == b.ID && a.User == b.User && a.VerifiedAt.Equal(b.VerifiedAt) && a.Via == b.Via
 }
 
 // Delete removes l.

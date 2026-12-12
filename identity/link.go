@@ -18,7 +18,6 @@ const Table = "iri_identity_links"
 // How a link was proved (Link.Via).
 const (
 	ViaBrowser     = "browser"
-	ViaToken       = "token"
 	ViaAdmin       = "admin"
 	ViaProvisioned = "provisioned"
 )
@@ -33,14 +32,12 @@ type Link struct {
 	User string `json:"user"`
 	// Provider is the IRI_AUTH_PROVIDERS entry the link was made through.
 	Provider string `json:"provider"`
-	// Via is ViaBrowser, ViaToken, ViaAdmin or ViaProvisioned.
+	// Via is ViaBrowser, ViaAdmin or ViaProvisioned.
 	Via string `json:"via"`
 	// LinkedAt is when the link was first made; VerifiedAt when the
-	// identity was last proved (the proof's auth_time or iat).
+	// identity was last proved (the issuer login's auth_time).
 	LinkedAt   time.Time `json:"linked_at"`
 	VerifiedAt time.Time `json:"verified_at"`
-	// ProofJti is the token proof's jti, "" for other proofs.
-	ProofJti string `json:"-"`
 	// LinkedBy is the account that made the link.
 	LinkedBy string `json:"linked_by"`
 	// Email and Name are the proof's display claims.
@@ -73,7 +70,6 @@ const (
 	attrVia        = "Via"
 	attrLinkedAt   = "LinkedAt"
 	attrVerifiedAt = "VerifiedAt"
-	attrProofJti   = "ProofJti"
 	attrLinkedBy   = "LinkedBy"
 	attrDisplay    = "Display"
 )
@@ -100,9 +96,6 @@ func encode(l Link) string {
 	ad.InsertAttrString(attrVia, l.Via)
 	ad.InsertAttr(attrLinkedAt, l.LinkedAt.Unix())
 	ad.InsertAttr(attrVerifiedAt, l.VerifiedAt.Unix())
-	if l.ProofJti != "" {
-		ad.InsertAttrString(attrProofJti, clean(l.ProofJti))
-	}
 	ad.InsertAttrString(attrLinkedBy, l.LinkedBy)
 	if l.Email != "" || l.Name != "" {
 		d := classad.New()
@@ -140,7 +133,7 @@ func decode(text string) (Link, error) {
 	l := Link{
 		ID: str(attrLinkID), Issuer: str(attrIssuer), Subject: str(attrSubject), User: str(attrUser),
 		Provider: str(attrProvider), Via: str(attrVia), LinkedAt: num(attrLinkedAt), VerifiedAt: num(attrVerifiedAt),
-		ProofJti: str(attrProofJti), LinkedBy: str(attrLinkedBy),
+		LinkedBy: str(attrLinkedBy),
 	}
 	if d, err := ad.EvaluateAttr(attrDisplay).ClassAdValue(); err == nil && d != nil {
 		l.Email, _ = d.EvaluateAttrString("email")

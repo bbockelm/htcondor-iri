@@ -70,13 +70,11 @@ type Proof struct {
 	Provider string
 	Issuer   string
 	Subject  string
-	// Via is ViaBrowser, ViaToken, ViaAdmin or ViaProvisioned.
+	// Via is ViaBrowser, ViaAdmin or ViaProvisioned.
 	Via string
-	// VerifiedAt is the login's auth_time or the token's iat; zero for
-	// an administrator's or a provisioned link (the time of the link).
+	// VerifiedAt is the issuer login's auth_time; zero for an
+	// administrator's or a provisioned link (the time of the link).
 	VerifiedAt time.Time
-	// Jti is a token proof's jti, "" otherwise.
-	Jti string
 	// Email and Name are display claims of the proof.
 	Email, Name string
 }
@@ -181,15 +179,13 @@ func (k *Linker) link(ctx context.Context, account string, p Proof, a Actor) (Li
 	}
 	l, _, err := k.o.Store.Put(ctx, Link{
 		Issuer: p.Issuer, Subject: p.Subject, User: account, Provider: p.Provider, Via: p.Via,
-		LinkedAt: now, VerifiedAt: verified.UTC().Truncate(time.Second), ProofJti: p.Jti,
+		LinkedAt: now, VerifiedAt: verified.UTC().Truncate(time.Second),
 		LinkedBy: a.User, Email: p.Email, Name: p.Name,
 	})
 	switch {
 	case errors.Is(err, ErrTaken):
 		// The other account is not named.
 		return Link{}, Refused(ReasonTaken, errors.New("this identity is linked to another account; it must be unlinked there first"))
-	case errors.Is(err, ErrProofReused):
-		return Link{}, Refused(ReasonVerification, err)
 	case err != nil:
 		return Link{}, err
 	}

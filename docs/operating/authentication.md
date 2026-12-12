@@ -207,7 +207,8 @@ A link is looked up only after the token passes every other check. A linked Keyc
 The rules:
 
 - First link wins: an identity linked to one account cannot be linked to another until it is unlinked there. The refusal does not name the other account.
-- The user proves the identity freshly: a login at the issuer made after the link began (the browser proof, with `LINK_CLIENT_ID`; `prompt=login`, `max_age` of `LINK_MAX_AGE` seconds, and the ID token's `auth_time` checked), or a token the issuer minted within `LINK_TOKEN_MAX_AGE` seconds (the token proof, any provider). A token proof must carry one of `AUDIENCE`, or exactly `LINK_AUDIENCE` when it is set, and passes every check a bearer token does; its `jti` cannot prove a link twice.
+- Users link only by a fresh login at the issuer, through the link client `LINK_CLIENT_ID`: the authorization code flow with PKCE (`S256`), `prompt=login`, `max_age` of `LINK_MAX_AGE` seconds, and a nonce, with its state sealed in a cookie bound to the session. The ID token must verify with the link client as its audience, carry the nonce, and show (`auth_time`) a login made after the link began. Only the user's confirmation writes the link. The server never takes a token from a user as proof.
+- A provider without `LINK_CLIENT_ID`, or whose issuer has no authorization endpoint (a service that only issues tokens), cannot be linked by users. Its identities are linked by an administrator (below) or by SCIM provisioning ([Provisioning links through SCIM](#provisioning-links-through-scim)).
 - The linking user logged in within `IRI_LINK_SESSION_MAX_AGE` seconds (default 900), is active in the account directory, and is not a privileged account.
 - The issuer must give the link client the subjects it puts in the tokens that reach the API (a `public` subject type, as CILogon does); a provider whose discovery document lists only `pairwise` subjects gets no browser links.
 - The link client is registered with the issuer with redirect URI `https://iri.example.org/link/callback` and the `openid` scope.
@@ -221,7 +222,7 @@ Users list and remove their own links on the web interface's Identities page. Ad
 | `DELETE /api/v2/x-htcondor/admin/identities/{link_id}` | Unlink |
 | `htcondor-iri identity list [-user U] [-issuer I] [-orphans]`, `identity link -user U -provider P -subject S`, `identity unlink ID` | The same from the command line, as the server's identity; `-orphans` lists links whose account has no record at the schedd |
 
-Every link and unlink is recorded in the audit journal: `app.iri.identity.linked`, `app.iri.identity.unlinked` (`Reason` `user`, `admin` or `provisioned`) and `app.iri.identity.link_refused` (`Reason` `taken`, `stale`, `verification`, `privileged`, `suspended` or `disabled_provider`), with the issuer, subject, account, provider, how the identity was proved (`Via`: `browser`, `token`, `admin`, `provisioned`) and the acting account.
+Every link and unlink is recorded in the audit journal: `app.iri.identity.linked`, `app.iri.identity.unlinked` (`Reason` `user`, `admin` or `provisioned`) and `app.iri.identity.link_refused` (`Reason` `taken`, `stale`, `verification`, `privileged`, `suspended` or `disabled_provider`), with the issuer, subject, account, provider, how the link was made (`Via`: `browser`, `admin`, `provisioned`) and the acting account.
 
 ## Suspended accounts
 

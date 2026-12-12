@@ -148,33 +148,31 @@ func TestLinkSettings(t *testing.T) {
 	w := newWorld(t)
 	w.knobs["IRI_AUTH_cilogon_LINKS"] = "true"
 	w.knobs["IRI_AUTH_cilogon_LINK_CLIENT_ID"] = "link-client"
-	w.knobs["IRI_AUTH_cilogon_LINK_TOKEN_MAX_AGE"] = "120"
-	w.knobs["IRI_AUTH_cilogon_LINK_AUDIENCE"] = "https://iri.example.edu/link"
+	w.knobs["IRI_AUTH_cilogon_LINK_MAX_AGE"] = "120"
 	c := w.chain(t)
 	ls, ok := c.LinkSettings("CILOGON")
-	if !ok || !ls.Enabled || ls.ClientID != "link-client" || ls.TokenMaxAge.Seconds() != 120 || ls.MaxAge.Seconds() != 300 ||
-		!ls.RequireAuthTime || ls.Audience != "https://iri.example.edu/link" || ls.Issuer != w.oidcIss.URL() || ls.Leeway != jwtauth.DefaultLeeway {
+	if !ok || !ls.Enabled || ls.ClientID != "link-client" || ls.MaxAge.Seconds() != 120 ||
+		!ls.RequireAuthTime || ls.Issuer != w.oidcIss.URL() || ls.Leeway != jwtauth.DefaultLeeway {
 		t.Errorf("settings %+v", ls)
 	}
 	if got := c.Linkable(); len(got) != 1 || got[0].Provider != "cilogon" {
 		t.Errorf("linkable %+v", got)
 	}
-	if _, ok := c.Prover("cilogon"); !ok {
-		t.Error("no prover for cilogon")
+	p, ok := c.Prover("cilogon")
+	if !ok {
+		t.Fatal("no prover for cilogon")
 	}
-	// A proof token: the provider's checks with the link audience; the
-	// API audience is not one.
-	p, _ := c.Prover("cilogon")
-	ok1 := mint(t, w.oidcIss, tokenissuer.Token{Subject: "s", Audience: []string{"https://iri.example.edu/link"}})
-	if _, err := p.VerifyProof(context.Background(), ok1, []string{ls.Audience}); err != nil {
-		t.Errorf("link-audience proof: %v", err)
+	// The link client's ID tokens verify with the provider's keys; a
+	// token for the API audience does not.
+	v, err := p.ProofVerifier([]string{"link-client"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := p.VerifyProof(context.Background(), mint(t, w.oidcIss, tokenissuer.Token{Subject: "s", Audience: []string{aud}}), []string{ls.Audience}); err == nil {
-		t.Error("an API-audience token proved a link")
+	if _, err := v.Verify(context.Background(), mint(t, w.oidcIss, tokenissuer.Token{Subject: "s", Audience: []string{"link-client"}})); err != nil {
+		t.Errorf("link client ID token: %v", err)
 	}
-	// The link audience is not accepted at the API.
-	if _, err := c.Authenticate(context.Background(), ok1); err == nil {
-		t.Error("a link-audience token was accepted at the API")
+	if _, err := v.Verify(context.Background(), mint(t, w.oidcIss, tokenissuer.Token{Subject: "s", Audience: []string{aud}})); err == nil {
+		t.Error("an API-audience token verified as a link client ID token")
 	}
 }
 

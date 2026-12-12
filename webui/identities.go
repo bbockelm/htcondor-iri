@@ -1,7 +1,6 @@
 package webui
 
 import (
-	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -19,10 +18,13 @@ import (
 )
 
 // Identity linking: a logged-in user links an external identity (a
-// CILogon or AmSC identity) to their account, proving it either by a
-// fresh login at the issuer (the browser proof) or by a token the issuer
-// minted minutes ago (the token proof). Either proof ends at a
-// confirmation the user accepts; only the confirmation writes the link.
+// CILogon or AmSC identity) to their account by a fresh login at its
+// issuer: the OAuth2 authorization code flow with PKCE, prompt=login,
+// max_age and a nonce, through the provider's link client. The proof
+// ends at a confirmation the user accepts; only the confirmation writes
+// the link. A user never hands the server a token. A provider without a
+// link client (an issuer with no authorization endpoint) cannot be
+// linked by users; an administrator or SCIM provisioning links it.
 
 // Linking configures identity linking.
 type Linking struct {
@@ -52,11 +54,9 @@ const DefaultLinkSessionMaxAge = 900 * time.Second
 
 // Linking limits.
 const (
-	// linkPendingLifetime is how long a user has to finish a browser
-	// proof, and to confirm a proof.
+	// linkPendingLifetime is how long a user has to finish the login at
+	// the issuer, and to confirm the link.
 	linkPendingLifetime = 10 * time.Minute
-	// maxProofToken bounds a pasted token.
-	maxProofToken = 64 << 10
 )
 
 // Cookies of linking. Both are sealed with a key made at start and bound
@@ -92,7 +92,6 @@ type pendingProof struct {
 // are not sent).
 type proofCookieValue struct {
 	P   pendingProof `json:"p"`
-	Jti string       `json:"j,omitempty"`
 	SID string       `json:"i"`
 	Exp int64        `json:"e"`
 }
@@ -100,7 +99,6 @@ type proofCookieValue struct {
 func (s *Server) identityRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /web/api/identities", s.user(s.handleIdentities))
 	mux.HandleFunc("POST /web/api/identities/link", s.user(s.handleLinkStart))
-	mux.HandleFunc("POST /web/api/identities/link-token", s.user(s.handleLinkToken))
 	mux.HandleFunc("GET /web/api/identities/pending", s.user(s.handlePendingLink))
 	mux.HandleFunc("DELETE /web/api/identities/pending", s.user(s.handleCancelLink))
 	mux.HandleFunc("POST /web/api/identities/confirm", s.user(s.handleConfirmLink))
@@ -132,14 +130,13 @@ func (s *Server) actor(r *http.Request, sess *session) identity.Actor {
 
 // providerView is a linkable provider as the pages show it.
 type providerView struct {
-	Name     string `json:"name"`
-	Type     string `json:"type"`
-	Issuer   string `json:"issuer"`
-	Browser  bool   `json:"browser"`
-	Token    bool   `json:"token"`
-	Audience string `json:"audience,omitempty"`
-	// TokenMaxAge is how old a pasted token may be, in seconds.
-	TokenMaxAge int `json:"token_max_age"`
+	Name   string `json:"name"`
+	Type   string `json:"type"`
+	Issuer string `json:"issuer"`
+	// Browser: users can link by logging in at the issuer. Without a
+	// link client, or for an issuer with no authorization endpoint,
+	// they cannot; an administrator or SCIM provisioning links it.
+	Browser bool `json:"browser"`
 }
 
 // handleIdentities lists the session's own links and the providers it
@@ -158,8 +155,7 @@ func (s *Server) handleIdentities(w http.ResponseWriter, r *http.Request, sess *
 	for _, p := range s.linkProviders() {
 		providers = append(providers, providerView{
 			Name: p.Settings.Provider, Type: p.Settings.Type, Issuer: p.Settings.Issuer,
-			Browser: p.Settings.ClientID != "" && p.Prover.HasDiscovery(), Token: true,
-			Audience: p.Settings.Audience, TokenMaxAge: int(p.Settings.TokenMaxAge / time.Second),
+			Browser: p.Settings.ClientID != "" && p.Prover.HasDiscovery(),
 		})
 	}
 	age := s.now().Sub(sess.created)
@@ -230,12 +226,15 @@ func (s *Server) handleLinkStart(w http.ResponseWriter, r *http.Request, sess *s
 		return
 	}
 	if p.Settings.ClientID == "" || !p.Prover.HasDiscovery() {
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "no_browser_proof",
-			"detail": "This provider has no browser login for linking; paste a token instead."})
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "no_browser_proof", "detail": noLinkLogin})
 		return
 	}
 	disc, err := p.Prover.Discovery(r.Context())
-	if err != nil || disc.AuthorizationEndpoint == "" || disc.TokenEndpoint == "" {
+	if err == nil && (disc.AuthorizationEndpoint == "" || disc.TokenEndpoint == "") {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "no_browser_proof", "detail": noLinkLogin})
+		return
+	}
+	if err != nil {
 		s.log.WarnContext(r.Context(), "identity link: the issuer's discovery document is unavailable", "provider", p.Settings.Provider, "error", err)
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "unavailable", "detail": "The issuer cannot be reached right now."})
 		return
@@ -260,6 +259,9 @@ func (s *Server) handleLinkStart(w http.ResponseWriter, r *http.Request, sess *s
 	}), linkPendingLifetime)
 	writeJSON(w, http.StatusOK, map[string]string{"url": target})
 }
+
+// noLinkLogin explains a provider users cannot link.
+const noLinkLogin = "This issuer offers no login for linking. An administrator can link the identity to your account, or your site's provisioning system can."
 
 // pairwiseOnly reports whether an issuer gives only pairwise subjects.
 func pairwiseOnly(types []string) bool {
@@ -399,7 +401,7 @@ func (s *Server) holdProof(w http.ResponseWriter, sess *session, p identity.Proo
 	setCookie(w, proofCookie, s.linkSealer.sealJSON(proofCookie, proofCookieValue{
 		P: pendingProof{Provider: p.Provider, Issuer: p.Issuer, Subject: p.Subject, Email: p.Email, Name: p.Name,
 			Via: p.Via, VerifiedAt: p.VerifiedAt.Unix()},
-		Jti: p.Jti, SID: sess.sid, Exp: exp.Unix(),
+		SID: sess.sid, Exp: exp.Unix(),
 	}), linkPendingLifetime)
 }
 
@@ -416,85 +418,6 @@ func (s *Server) heldProof(r *http.Request, sess *session) (proofCookieValue, bo
 	return v, true
 }
 
-// handleLinkToken verifies a pasted token as proof of an identity: the
-// provider verifies it as it verifies a bearer token, with the link
-// audience when one is set; it must have been minted within the
-// provider's LINK_TOKEN_MAX_AGE (iat, and auth_time when present). The
-// proof then awaits the user's confirmation.
-func (s *Server) handleLinkToken(w http.ResponseWriter, r *http.Request, sess *session) {
-	if !s.linkPreamble(w, r, sess) {
-		return
-	}
-	var body struct {
-		Provider string `json:"provider"`
-		Token    string `json:"token"`
-	}
-	if err := readJSON(r, &body, maxProofToken); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad_request", "detail": err.Error()})
-		return
-	}
-	body.Token = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(body.Token), "Bearer "))
-	p, ok := s.linkProvider(body.Provider)
-	if !ok {
-		s.o.Linking.Linker.Refuse(r.Context(), sess.p.LocalUser, identity.Proof{Provider: body.Provider, Via: identity.ViaToken}, s.actor(r, sess),
-			identity.Refused(identity.ReasonDisabledProvider, fmt.Errorf("provider %q does not take links", body.Provider)))
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": identity.ReasonDisabledProvider, "detail": "No such provider takes links."})
-		return
-	}
-	proof, err := s.verifyTokenProof(r.Context(), p, body.Token)
-	if err != nil {
-		reason := identity.RefusalReason(err)
-		s.o.Linking.Linker.Refuse(r.Context(), sess.p.LocalUser, proof, s.actor(r, sess), err)
-		s.log.InfoContext(r.Context(), "identity link refused", "user", sess.p.LocalUser, "provider", p.Settings.Provider, "reason", reason, "error", err)
-		detail := "The token is not a proof this server accepts: " + err.Error()
-		if reason == identity.ReasonStale {
-			detail = fmt.Sprintf("The token is too old: mint one and paste it within %d seconds.", int(p.Settings.TokenMaxAge/time.Second))
-		}
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": reason, "detail": detail})
-		return
-	}
-	s.holdProof(w, sess, proof)
-	writeJSON(w, http.StatusOK, map[string]any{"pending": s.pendingView(proof, sess)})
-}
-
-// verifyTokenProof checks a token proof for p.
-func (s *Server) verifyTokenProof(ctx context.Context, p LinkProvider, raw string) (identity.Proof, error) {
-	proof := identity.Proof{Provider: p.Settings.Provider, Issuer: p.Settings.Issuer, Via: identity.ViaToken}
-	if raw == "" {
-		return proof, identity.Refused(identity.ReasonVerification, errors.New("no token"))
-	}
-	auds := p.Prover.Audiences()
-	if p.Settings.Audience != "" {
-		auds = []string{p.Settings.Audience}
-	}
-	claims, err := p.Prover.VerifyProof(ctx, raw, auds)
-	if err != nil {
-		return proof, identity.Refused(identity.ReasonVerification, err)
-	}
-	proof.Subject, _ = claims.String("sub")
-	proof.Jti = claims.ID
-	proof.Email, _ = claims.String("email")
-	proof.Name, _ = claims.String("name")
-	now := s.now()
-	iatF, ok := claims.Raw["iat"].(float64)
-	if !ok || iatF <= 0 {
-		return proof, identity.Refused(identity.ReasonStale, errors.New("the token has no iat"))
-	}
-	iat := time.Unix(int64(iatF), 0)
-	if now.Sub(iat) > p.Settings.TokenMaxAge {
-		return proof, identity.Refused(identity.ReasonStale, fmt.Errorf("issued %s ago", now.Sub(iat).Round(time.Second)))
-	}
-	proof.VerifiedAt = iat
-	if f, ok := claims.Raw["auth_time"].(float64); ok && f > 0 {
-		at := time.Unix(int64(f), 0)
-		if now.Sub(at) > p.Settings.TokenMaxAge {
-			return proof, identity.Refused(identity.ReasonStale, fmt.Errorf("its login was %s ago", now.Sub(at).Round(time.Second)))
-		}
-		proof.VerifiedAt = at
-	}
-	return proof, nil
-}
-
 // pendingView is a proof as the confirmation shows it.
 func (s *Server) pendingView(p identity.Proof, sess *session) map[string]any {
 	return map[string]any{
@@ -506,7 +429,7 @@ func (s *Server) pendingView(p identity.Proof, sess *session) map[string]any {
 func (v proofCookieValue) proof() identity.Proof {
 	return identity.Proof{
 		Provider: v.P.Provider, Issuer: v.P.Issuer, Subject: v.P.Subject, Email: v.P.Email, Name: v.P.Name,
-		Via: v.P.Via, VerifiedAt: time.Unix(v.P.VerifiedAt, 0), Jti: v.Jti,
+		Via: v.P.Via, VerifiedAt: time.Unix(v.P.VerifiedAt, 0),
 	}
 }
 

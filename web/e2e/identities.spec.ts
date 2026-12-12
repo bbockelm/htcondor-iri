@@ -5,19 +5,19 @@ import { alice, bob, escapeRE, expectActivity, failedFetch, issuer, login, ops, 
 // Identity links in a real browser (web/app/identities, web/app/admin/
 // identities). test/webui/run.sh configures the stub issuer's provider with
 // LINKS = true and a public link client (iri-link), so an identity of the
-// stub issuer that the mapfile does not list can be linked by a pasted
-// token or by a fresh login at the stub issuer, and then maps to the
-// account that linked it.
+// stub issuer that the mapfile does not list can be linked by a fresh
+// login at the stub issuer, and then maps to the account that linked it.
+// A second provider, tokens, takes links but has no link client: users
+// cannot link it. No page takes a token from the user.
 
 test.beforeAll(setup);
 
 const audience = 'https://iri.test';
 
-/** Mints a token at the stub issuer (POST /test/mint). */
-async function mint(request: APIRequestContext, sub: string, opts: { aud?: string; iatAgo?: number } = {}): Promise<string> {
-  const extra: Record<string, unknown> = {};
-  if (opts.iatAgo) extra.iat = Math.floor(Date.now() / 1000) - opts.iatAgo;
-  const r = await request.post(issuer + '/test/mint', { data: { sub, aud: [opts.aud ?? audience], extra } });
+/** Mints an API token at the stub issuer (POST /test/mint), as a client
+ * of the API would hold: the test's stand-in for the identity's tokens. */
+async function mint(request: APIRequestContext, sub: string): Promise<string> {
+  const r = await request.post(issuer + '/test/mint', { data: { sub, aud: [audience] } });
   expect(r.status()).toBe(200);
   return (await r.text()).trim();
 }
@@ -39,9 +39,14 @@ async function shots(page: Page, name: string) {
   if (size) await page.setViewportSize(size);
 }
 
-async function pasteToken(page: Page, token: string) {
-  await page.locator('#link-token-stub').fill(token);
-  await page.locator('#link-token-submit-stub').click();
+/** Links subject by a fresh login at the stub issuer; stops at the confirmation. */
+async function linkByLogin(page: Page, subject: string) {
+  await page.locator('#link-browser-stub').click();
+  await expect(page).toHaveURL(new RegExp('^' + escapeRE(issuer) + '/authorize\\?'));
+  await page.locator('#subject').fill(subject);
+  await page.locator('#allow').click();
+  await expect(page).toHaveURL(base('/identities'));
+  await expect(page.locator('#link-confirm-text')).toContainText(subject);
 }
 
 const rows = (page: Page) => page.locator('#links tbody tr');
@@ -50,7 +55,7 @@ const rows = (page: Page) => page.locator('#links tbody tr');
 const refused = failedFetch(409, 422);
 
 test.describe('identity links', () => {
-  test('a user links identities by token and by a fresh login, uses one, and unlinks one', async ({ page, browser }) => {
+  test('a user links identities by a fresh login, uses one, and unlinks one', async ({ page, browser }) => {
     const problems = watch(page, refused);
     await login(page, alice);
     await expect(page.getByRole('link', { name: 'Linked identities' })).toBeVisible();
@@ -60,13 +65,26 @@ test.describe('identity links', () => {
     await expect(page.locator('#no-links')).toBeVisible();
     await expect(page.locator('#link-provider-stub')).toBeVisible();
     await expect(page.locator('#link-browser-stub')).toBeVisible();
+    // No field anywhere takes a token.
+    await expect(page.locator('textarea')).toHaveCount(0);
+    // tokens has no link client: the page says so and offers no button.
+    await expect(page.locator('#link-provider-tokens')).toContainText('administrator');
+    await expect(page.locator('#link-browser-tokens')).toHaveCount(0);
     await shots(page, '60-identities-empty');
 
-    // A token minted now proves alice-work; the link waits for the
-    // confirmation.
-    const tok = await mint(page.request, 'alice-work');
-    await pasteToken(page, tok);
-    await expect(page.locator('#link-confirm')).toBeVisible();
+    // A fresh login at the issuer proves alice-work; the link waits for
+    // the confirmation.
+    await page.locator('#link-browser-stub').click();
+    await expect(page).toHaveURL(new RegExp('^' + escapeRE(issuer) + '/authorize\\?'));
+    const authz = new URL(page.url());
+    expect(authz.searchParams.get('client_id')).toBe('iri-link');
+    expect(authz.searchParams.get('prompt')).toBe('login');
+    expect(authz.searchParams.get('max_age')).toBe('300');
+    expect(authz.searchParams.get('code_challenge_method')).toBe('S256');
+    expect(authz.searchParams.get('nonce')).toBeTruthy();
+    await page.locator('#subject').fill('alice-work');
+    await page.locator('#allow').click();
+    await expect(page).toHaveURL(base('/identities'));
     await expect(page.locator('#link-confirm-text')).toContainText('alice-work');
     await expect(page.locator('#link-confirm-text')).toContainText('alice');
     await expect(rows(page)).toHaveCount(0);
@@ -82,34 +100,14 @@ test.describe('identity links', () => {
     expect(who.status()).toBe(200);
     expect((await who.json()).username).toBe('alice');
 
-    // The same token cannot prove a link twice.
-    await pasteToken(page, tok);
-    await page.locator('#link-confirm-yes').click();
-    await expect(page.locator('#link-error')).toHaveAttribute('data-code', 'verification');
-    await expect(page.locator('#link-error')).toContainText('already used');
-
-    // A token minted too long ago, and one for another audience, are
-    // refused with the reason.
-    await pasteToken(page, await mint(page.request, 'alice-old', { iatAgo: 1000 }));
-    await expect(page.locator('#link-error')).toHaveAttribute('data-code', 'stale');
-    await expect(page.locator('#link-error')).toContainText('too old');
+    // Cancelling a proof writes nothing.
+    await linkByLogin(page, 'alice-cancelled');
+    await page.locator('#link-confirm-no').click();
     await expect(page.locator('#link-confirm')).toHaveCount(0);
-    await shots(page, '62-identities-error');
-    await pasteToken(page, await mint(page.request, 'alice-other', { aud: 'https://elsewhere.test' }));
-    await expect(page.locator('#link-error')).toHaveAttribute('data-code', 'verification');
-    await expect(page.locator('#link-confirm')).toHaveCount(0);
+    await expect(rows(page)).toHaveCount(1);
 
-    // A fresh login at the issuer proves alice-cilogon.
-    await page.locator('#link-browser-stub').click();
-    await expect(page).toHaveURL(new RegExp('^' + escapeRE(issuer) + '/authorize\\?'));
-    const authz = new URL(page.url());
-    expect(authz.searchParams.get('client_id')).toBe('iri-link');
-    expect(authz.searchParams.get('prompt')).toBe('login');
-    expect(authz.searchParams.get('max_age')).toBe('300');
-    await page.locator('#subject').fill('alice-cilogon');
-    await page.locator('#allow').click();
-    await expect(page).toHaveURL(base('/identities'));
-    await expect(page.locator('#link-confirm-text')).toContainText('alice-cilogon');
+    // A second identity.
+    await linkByLogin(page, 'alice-cilogon');
     await page.locator('#link-confirm-yes').click();
     await expect(rows(page)).toHaveCount(2);
     await expect(page.locator('#links tr[data-subject="alice-cilogon"]')).toContainText('Login at the issuer');
@@ -121,7 +119,7 @@ test.describe('identity links', () => {
     const otherProblems = watch(other, refused);
     await login(other, bob);
     await other.goto('/identities');
-    await pasteToken(other, await mint(other.request, 'alice-cilogon'));
+    await linkByLogin(other, 'alice-cilogon');
     await other.locator('#link-confirm-yes').click();
     await expect(other.locator('#link-error')).toHaveAttribute('data-code', 'taken');
     await expect(other.locator('#link-error')).not.toContainText('alice');
@@ -145,7 +143,9 @@ test.describe('identity links', () => {
     await login(page, alice);
     await page.goto('/identities?link_error=stale');
     await expect(page.locator('#link-error')).toHaveAttribute('data-code', 'stale');
+    await expect(page.locator('#link-error')).toContainText('too old');
     await expect(page).toHaveURL(base('/identities'));
+    await shots(page, '62-identities-error');
     await page.goto('/identities?link_error=login_again');
     await expect(page.locator('#link-login-again')).toHaveAttribute('href', '/login?next=%2Fidentities');
     expect(problems).toEqual([]);

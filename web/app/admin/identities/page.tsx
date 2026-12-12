@@ -13,7 +13,7 @@ import { apiJSON } from '@/lib/token';
 // filter, remove any link, and link an identity for an account. Each is a
 // call to the API with the session token, recorded in the audit journal.
 
-const via: Record<string, string> = { browser: 'Login', token: 'Token', admin: 'Administrator', provisioned: 'Provisioned' };
+const via: Record<string, string> = { browser: 'Login', admin: 'Administrator', provisioned: 'Provisioned' };
 
 export default function AdminIdentities() {
   const { loading, session } = useSession();

@@ -187,12 +187,10 @@ A request a limit refuses answers `429` (`503` for `IRI_RATE_LIMIT_IN_FLIGHT` an
 | `IRI_AUTH_<name>_MAPPING_CA_FILE` | | PEM CA certificates trusted for the mapping service's HTTPS, beside the system's. |
 | `IRI_AUTH_<name>_WHOAMI_URL` | `<ISSUER>/api/v1/whoami` | `htcondor_api`: htcondor-api's whoami, asked who the login is. |
 | `IRI_AUTH_<name>_LINKS` | `false` | Map the provider's tokens through the identities users linked to their accounts (after the mapfile or project map, before the mapping service), and let users link identities of its issuer ([Linked identities](authentication.md#linked-identities)). `false` stops its links mapping at once; the links stay. |
-| `IRI_AUTH_<name>_LINK_CLIENT_ID` | | The OAuth2 client a browser link logs in with, registered with redirect URI `IRI_PUBLIC_URL` + `/link/callback`. Without it, a link is proved by a token only. |
+| `IRI_AUTH_<name>_LINK_CLIENT_ID` | | The OAuth2 client a browser link logs in with, registered with redirect URI `IRI_PUBLIC_URL` + `/link/callback`. Without it, users cannot link the provider's identities; administrators and SCIM provisioning can. |
 | `IRI_AUTH_<name>_LINK_CLIENT_SECRET_FILE` | | Absolute path of a file holding that client's secret. Read as root at start. Empty: a public client. |
 | `IRI_AUTH_<name>_LINK_MAX_AGE` | `300` | Seconds since the issuer login a browser link accepts (sent as `max_age`, with `prompt=login`). |
 | `IRI_AUTH_<name>_LINK_REQUIRE_AUTH_TIME` | `true` | Refuse a browser link whose ID token has no `auth_time`. `false` takes `iat` in its place. |
-| `IRI_AUTH_<name>_LINK_TOKEN_MAX_AGE` | `300` | Seconds since `iat` (and `auth_time`, when present) a pasted token accepts as proof. |
-| `IRI_AUTH_<name>_LINK_AUDIENCE` | | The one `aud` a pasted token must carry to prove an identity. Empty: any of `AUDIENCE`. |
 
 ## Identity links and the account directory
 

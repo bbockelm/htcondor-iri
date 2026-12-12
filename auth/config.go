@@ -39,12 +39,10 @@
 //
 //	IRI_AUTH_<name>_LINKS                 bool (default false): map tokens through links, and let
 //	                                      users link identities of this issuer
-//	IRI_AUTH_<name>_LINK_CLIENT_ID        the client for browser links; without it, token proof only
+//	IRI_AUTH_<name>_LINK_CLIENT_ID        the client users link with; without it, users cannot link
 //	IRI_AUTH_<name>_LINK_CLIENT_SECRET_FILE  its secret (none: a public client)
 //	IRI_AUTH_<name>_LINK_MAX_AGE          seconds since the issuer login, for a browser link (default 300)
 //	IRI_AUTH_<name>_LINK_REQUIRE_AUTH_TIME  bool (default true)
-//	IRI_AUTH_<name>_LINK_TOKEN_MAX_AGE    seconds since iat, for a token proof (default 300)
-//	IRI_AUTH_<name>_LINK_AUDIENCE         the one audience a token proof must carry
 //
 // htcondor_api (a login provider only; it authenticates no bearer token):
 //
@@ -150,8 +148,9 @@ type LinkSettings struct {
 	Issuer   string
 	// Enabled is IRI_AUTH_<p>_LINKS.
 	Enabled bool
-	// ClientID and ClientSecretFile are the browser-link client; no
-	// client: token proof only.
+	// ClientID and ClientSecretFile are the client users link with, by
+	// a fresh login at the issuer; no client: users cannot link (an
+	// administrator or SCIM provisioning can).
 	ClientID         string
 	ClientSecretFile string
 	// MaxAge bounds the age of the issuer login of a browser link.
@@ -159,12 +158,6 @@ type LinkSettings struct {
 	// RequireAuthTime refuses a browser link whose ID token has no
 	// auth_time (iat stands in when false).
 	RequireAuthTime bool
-	// TokenMaxAge bounds the age (iat, and auth_time when present) of a
-	// token proof.
-	TokenMaxAge time.Duration
-	// Audience, when set, is the one aud a token proof must carry;
-	// otherwise any of the provider's audiences.
-	Audience string
 	// Leeway is the provider's clock-skew allowance.
 	Leeway time.Duration
 }
@@ -617,15 +610,10 @@ func linkSettings(k *knobs, name, typ, issuer string) LinkSettings {
 		ClientSecretFile: k.str("LINK_CLIENT_SECRET_FILE"),
 		MaxAge:           k.seconds("LINK_MAX_AGE"),
 		RequireAuthTime:  k.boolean("LINK_REQUIRE_AUTH_TIME", true),
-		TokenMaxAge:      k.seconds("LINK_TOKEN_MAX_AGE"),
-		Audience:         k.str("LINK_AUDIENCE"),
 		Leeway:           k.seconds("LEEWAY"),
 	}
 	if ls.MaxAge == 0 {
 		ls.MaxAge = defaultLinkAge
-	}
-	if ls.TokenMaxAge == 0 {
-		ls.TokenMaxAge = defaultLinkAge
 	}
 	if ls.Leeway == 0 && k.str("LEEWAY") != "0" {
 		ls.Leeway = jwtauth.DefaultLeeway
@@ -661,18 +649,13 @@ func (c *Chain) Linkable() []LinkSettings {
 // may name.
 func (c *Chain) Reserved() identity.Reserved { return c.reserved }
 
-// LinkProver verifies proofs of an identity for linking: oidc and
-// amsc_keycard providers implement it.
+// LinkProver verifies a fresh login at a provider's issuer for linking:
+// oidc and amsc_keycard providers implement it.
 type LinkProver interface {
 	Issuing
-	// VerifyProof verifies a token as the provider verifies a bearer
-	// token, with audiences as the accepted aud values; it maps nothing.
-	VerifyProof(ctx context.Context, raw string, audiences []string) (jwtauth.Claims, error)
 	// ProofVerifier is a verifier over the provider's keys accepting
-	// audiences (for a browser link's ID token).
+	// audiences (the link client's ID token).
 	ProofVerifier(audiences []string) (*jwtauth.Verifier, error)
-	// Audiences are the provider's accepted aud values.
-	Audiences() []string
 	Discovery(ctx context.Context) (jwtauth.Discovery, error)
 	HasDiscovery() bool
 	HTTPClient() *http.Client

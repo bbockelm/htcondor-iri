@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import { PageHead, Panel, Spinner } from '@/components/ui';
 import { fmtShort, loginHref, useSession } from '@/lib/api';
@@ -16,12 +16,12 @@ import {
 } from '@/lib/identities';
 
 // The user's linked identities: external identities (CILogon, AmSC) that
-// act as their account at the API. A link needs fresh proof, a login at
-// the issuer or a token minted minutes ago, and the user's confirmation.
+// act as their account at the API. A link needs a fresh login at the
+// issuer (the OAuth2 code flow, through the server) and the user's
+// confirmation; the page never takes a token from the user.
 
 const via: Record<string, string> = {
   browser: 'Login at the issuer',
-  token: 'Token',
   admin: 'Administrator',
   provisioned: 'Provisioned',
 };
@@ -94,7 +94,7 @@ export default function Identities() {
         lede={
           <>
             External identities linked to your account <code>{session.user}</code>. A token from a linked identity, such as a CILogon token or an AmSC Keycard,
-            acts as <code>{session.user}</code> at the API. Each link needs fresh proof that the identity is yours.
+            acts as <code>{session.user}</code> at the API. Each link needs a fresh login at the identity's issuer.
           </>
         }
       />
@@ -269,17 +269,8 @@ export default function Identities() {
   );
 }
 
-/** How to prove an identity of one provider. */
+/** How to link an identity of one provider: a fresh login at its issuer. */
 function ProviderPanel({ p, busy, act }: { p: LinkProvider; busy: boolean; act: (f: () => Promise<string>) => Promise<void> }) {
-  const [token, setToken] = useState('');
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    void act(async () => {
-      await linkCall('POST', '/web/api/identities/link-token', { provider: p.name, token });
-      setToken('');
-      return 'The token proves the identity; confirm the link above.';
-    });
-  };
   const browser = () =>
     void act(async () => {
       const r = await linkCall<{ url: string }>('POST', '/web/api/identities/link', { provider: p.name });
@@ -288,45 +279,23 @@ function ProviderPanel({ p, busy, act }: { p: LinkProvider; busy: boolean; act: 
     });
   return (
     <Panel title={`Link a ${p.name} identity`} aside={p.issuer} id={'link-provider-' + p.name}>
-      {p.browser && (
+      {p.browser ? (
         <>
-          <p className="muted small-text">Log in at the issuer now; the identity you log in as is linked.</p>
+          <p className="muted small-text">
+            Log in at the issuer; it asks you to sign in again. The identity you sign in as is linked once you confirm.
+          </p>
           <p>
             <button id={'link-browser-' + p.name} disabled={busy} onClick={browser}>
               Log in at {p.name}
             </button>
           </p>
         </>
-      )}
-      <form onSubmit={submit} id={'link-token-form-' + p.name}>
-        <div className="field">
-          <label htmlFor={'link-token-' + p.name}>{p.browser ? 'Or paste a token' : 'Paste a token'}</label>
-          <textarea
-            id={'link-token-' + p.name}
-            className="mono"
-            rows={3}
-            value={token}
-            spellCheck={false}
-            autoComplete="off"
-            onChange={(e) => setToken(e.target.value)}
-          />
-          <p className="help">
-            A token from {p.issuer}
-            {p.audience ? (
-              <>
-                {' '}
-                for the audience <code>{p.audience}</code>
-              </>
-            ) : null}
-            , minted in the last {Math.round(p.token_max_age / 60)} minutes. It is checked once and not kept.
-          </p>
-        </div>
-        <p>
-          <button type="submit" className="secondary" id={'link-token-submit-' + p.name} disabled={busy || !token.trim()}>
-            Check the token
-          </button>
+      ) : (
+        <p className="muted small-text" id={'link-unavailable-' + p.name}>
+          This issuer offers no login for linking, so you cannot link its identities here. An administrator can link one to your account, or your
+          site&apos;s provisioning system can.
         </p>
-      </form>
+      )}
     </Panel>
   );
 }

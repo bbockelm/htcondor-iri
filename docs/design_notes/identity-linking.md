@@ -6,7 +6,7 @@ Today every caller reaches an account through a mapfile, a project map or a site
 
 1. **Login with the site account.** Browsers log in through htcondor-api with plain OAuth2: an authorization code, an opaque access token used once to ask htcondor-api's `whoami` who the user is, and nothing kept. htcondor-api issues no ID token and no token for this server.
 2. **Links are kept here.** A logged-in user links external identities (CILogon, AmSC Keycards) to their account; this server stores `(issuer, subject) -> account` and maps bearer tokens with it.
-3. **Link after login, with fresh proof.** The site account is the anchor. A link needs a fresh login at the external issuer, or a token from it minted minutes ago.
+3. **Link after login, with fresh proof.** The site account is the anchor. A link needs a fresh login at the external issuer, through the OAuth2 authorization code flow. Users never hand this server a token.
 4. **The account directory.** `IRI_ACCOUNT_DIRECTORY = schedd | scim` says where this server reads whether an account is active, and later its projects.
 5. **Suspension.** Every request is checked against the directory; a suspended account's sessions, token mints and event streams end.
 
@@ -95,16 +95,14 @@ A provider takes links only with `IRI_AUTH_<p>_LINKS = true` (default `false`), 
 ### Rules
 
 - **First link wins.** Linking an identity no account holds creates the link. Linking one already linked to the same account refreshes its `VerifiedAt`. Linking one linked to another account is refused, without naming that account; the owner must unlink it first, or an administrator does.
-- **Fresh proof** (below) for every link a user makes.
+- **Fresh proof** (below) for every link a user makes: a login at the issuer, and nothing else. **Tokens are acquired only through an OAuth2 flow**: no page, route or command takes a token a user pastes or sends as proof of an identity.
 - **The account linking** must be logged in, with a session no older than `IRI_LINK_SESSION_MAX_AGE` (default 900 seconds; an older one is sent through login again), active in the directory, and not privileged.
 - **Users list and remove their own links**; administrators list, filter and remove anyone's, and may create a link for an account (an administrator's link needs no proof and is recorded as such).
 - **Every link and unlink is audited**: `app.iri.identity.linked`, `app.iri.identity.unlinked` (`Reason`: `user`, `admin`, `provisioned`), and `app.iri.identity.link_refused` (`Reason`: `taken`, `stale`, `verification`, `privileged`, `suspended`, `disabled_provider`). Each carries the issuer, subject, account, provider, how it was proved (`Via`) and the acting account.
 
 ### Proving a fresh identity
 
-Two ways, per provider.
-
-**A fresh browser login at the issuer** (`oidc`, and an `amsc_keycard` issuer that offers an authorization-code client):
+One way: **a fresh browser login at the issuer**, through the provider's link client (`oidc`, and an `amsc_keycard` issuer that offers an authorization-code client):
 
 ```
 IRI_AUTH_cilogon_LINKS = true
@@ -119,21 +117,14 @@ IRI_AUTH_cilogon_LINK_MAX_AGE = 300
 
 The issuer must give the same `sub` to `LINK_CLIENT_ID` as to the clients whose tokens reach the API (a `public` subject type). CILogon does. A provider whose discovery document lists only `pairwise` is refused at start.
 
-**A token minted minutes ago** (every provider; the only way for an AmSC issuer without a browser client):
-
-1. The user pastes a token on the Identities page; it is sent in the body of `POST /web/api/identities/link-token` (never a URL).
-2. The provider verifies it exactly as it verifies a bearer token: signature, issuer, audience, lifetime, and for a Keycard the revocation and userinfo checks. Mapping is not consulted.
-3. Freshness: `iat` within `IRI_AUTH_<p>_LINK_TOKEN_MAX_AGE` seconds (default 300), and `auth_time`, when present, no older than the same bound.
-4. Audience: one of the provider's `AUDIENCE` values, or, when `IRI_AUTH_<p>_LINK_AUDIENCE` is set, exactly that value. Recommended where the issuer can mint a token for a separate audience (for example `https://iri.example.org/link`): a token minted for the API is then not a link proof, and one minted for linking is refused at the API.
-5. Its `jti`, when present, is kept with the link; a `jti` already used for a link is refused.
-6. The same confirmation page, then the link.
+**An issuer with no authorization endpoint** (a service that only issues tokens), or a provider without `LINK_CLIENT_ID`, cannot be linked by users. The Identities page lists it and says so; its identities are linked by an administrator (no proof, recorded as `admin`) or by SCIM provisioning (section 6).
 
 ### Endpoints and commands
 
 | Where | What |
 |---|---|
 | `GET /web/api/identities` | The session's own links: id, provider, issuer, subject, display claims, `LinkedAt`, `VerifiedAt`, `Via` |
-| `POST /web/api/identities/link`, `POST /web/api/identities/link-token`, `/link/callback` | The two proofs |
+| `POST /web/api/identities/link`, `/link/callback`, `GET`/`DELETE /web/api/identities/pending`, `POST /web/api/identities/confirm` | The login at the issuer, and its confirmation |
 | `DELETE /web/api/identities/{id}` | Unlink one of the session's own |
 | `GET /api/v2/x-htcondor/admin/identities?user=&issuer=` | Administrators (`IRI_ADMINS`): list and filter |
 | `POST /api/v2/x-htcondor/admin/identities`, `DELETE /api/v2/x-htcondor/admin/identities/{id}` | Administrators: link for an account, unlink |
@@ -148,7 +139,7 @@ The user logs in with the site account first and then links external identities,
 
 - The site account is what the AP knows: its records, its quotas, its suspension. Anchoring on it means the account is never in question at link time; only the external identity is.
 - Users without AmSC or CILogon still log in and use the web interface.
-- AmSC may not offer an authorization-code client for browser login; with this direction it never needs one, since a fresh Keycard proves the AmSC identity.
+- AmSC may not offer an authorization-code client for browser login. Users then cannot link Keycard identities themselves; administrators and SCIM provisioning can, and nothing else about the login changes.
 
 Cost if this is wrong: low. Either order stores the same row, `(issuer, subject) -> account`, so a later change to log in with the external identity and then prove the site account touches only the login and link pages.
 
@@ -158,7 +149,7 @@ Recommendation: an htcondordb table, `iri_identity_links`, beside this server's 
 
 | Key | Ad |
 |---|---|
-| `<issuer> <subject>` | `MyType = "IriIdentityLink"`, `LinkId` (random, shown to users), `Issuer`, `Subject`, `User`, `Provider`, `Via` (`browser`, `token`, `admin`, `provisioned`), `LinkedAt`, `VerifiedAt` (the proof's `auth_time` or `iat`), `ProofJti`, `LinkedBy` (the acting account), `Display` (the proof's `email` and `name`, shown only to the account and administrators) |
+| `<issuer> <subject>` | `MyType = "IriIdentityLink"`, `LinkId` (random, shown to users), `Issuer`, `Subject`, `User`, `Provider`, `Via` (`browser`, `admin`, `provisioned`), `LinkedAt`, `VerifiedAt` (the issuer login's `auth_time`), `LinkedBy` (the acting account), `Display` (the proof's `email` and `name`, shown only to the account and administrators) |
 
 - Owned like the others: `HTCONDORDB_TABLE_IRI_IDENTITY_LINKS_OWNER = condor@$(UID_DOMAIN)`. The packaged configuration sets it.
 - A link is written in one transaction that looks the key up first: present for another account is `taken`, present for the same account refreshes it. That is what makes "first link wins" hold between server processes.
@@ -286,12 +277,12 @@ The schedd's own enforcement of `ProjectName` ([Accounts and projects](../operat
 | Party | Trusted for | Bounded by |
 |---|---|---|
 | htcondor-api (`whoami`) | The site account of the person who just logged in there | Name and privileged-account checks; the directory |
-| External issuers (CILogon, AmSC) | `iss`, `sub`, and the login's or token's freshness; for a Keycard its project | Only configured providers with `LINKS = true`; the token's own checks |
+| External issuers (CILogon, AmSC) | `iss`, `sub`, and the login's freshness; for a Keycard its project | Only configured providers with `LINKS = true`; the token's own checks |
 | The linking user | That the external identity is theirs, while logged in here within 15 minutes and fresh at the issuer | First link wins; audit; removable by them and by administrators |
 | A SCIM provisioning client | Links for any account | Its secret; first link wins; audit |
 | The account directory | Whether an account may act | `REQUIRED` decides what absence means |
 
-- Replay: a login's code needs the sealed state and the PKCE verifier; the access token is used once and revoked. A browser link needs the sealed state bound to the session and the nonce. A token proof must be minutes old, and its `jti` is single-use for linking.
+- Replay: a login's code needs the sealed state and the PKCE verifier; the access token is used once and revoked. A link needs the sealed state bound to the session, the PKCE verifier and the nonce, and a login at the issuer made after the link began.
 - Mixing issuers: `(issuer, subject)` is always a pair and compared exactly; a token goes only to the providers whose `ISSUER` equals its `iss`.
 
 ## Settings
@@ -301,11 +292,9 @@ The schedd's own enforcement of `ProjectName` ([Accounts and projects](../operat
 | `IRI_AUTH_<p>_TYPE = htcondor_api` | | Login through htcondor-api; web login only |
 | `IRI_AUTH_<p>_WHOAMI_URL` | `<ISSUER>/api/v1/whoami` | `htcondor_api`: who the login is |
 | `IRI_AUTH_<p>_LINKS` | `false` | Map this provider's tokens through links, and let users link it |
-| `IRI_AUTH_<p>_LINK_CLIENT_ID`, `_LINK_CLIENT_SECRET_FILE` | | The client for browser links; without it, token proof only |
+| `IRI_AUTH_<p>_LINK_CLIENT_ID`, `_LINK_CLIENT_SECRET_FILE` | | The client users link with; without it, users cannot link (administrators and SCIM can) |
 | `IRI_AUTH_<p>_LINK_MAX_AGE` | `300` | Seconds since the issuer login, for a browser link |
 | `IRI_AUTH_<p>_LINK_REQUIRE_AUTH_TIME` | `true` | Refuse a browser link whose ID token has no `auth_time` |
-| `IRI_AUTH_<p>_LINK_TOKEN_MAX_AGE` | `300` | Seconds since `iat`, for a token proof |
-| `IRI_AUTH_<p>_LINK_AUDIENCE` | | The one audience a token proof must carry; default any of `AUDIENCE` |
 | `IRI_LINK_SESSION_MAX_AGE` | `900` | Session age allowed to link |
 | `IRI_LINK_CACHE_TTL` | `30` | Seconds a link lookup is cached |
 | `IRI_ACCOUNT_DIRECTORY` | `schedd` | `schedd` or `scim` |
@@ -323,7 +312,7 @@ The schedd's own enforcement of `ProjectName` ([Accounts and projects](../operat
 1. The directory and the suspension check, `schedd` mode: the cache and its refresh, the request check and its `403`/`503` Problems, ending sessions and streams, the mint refusal, audit events, the knobs, `docs/operating/authentication.md` and `configuration.md`. A tier-1 test: disable a demo user with `condor_qusers`, see `403` within one interval on the API, a session-token mint and the event stream; enable, see it accepted. Needs nothing from htcondor-api.
 2. The privileged-account check on mapping-service answers.
 3. The `htcondor_api` provider and its login, with `openid` until htcondor-api has `htcondor:whoami`. An integration test against htcondor-api's test server.
-4. Links: the table, the token proof, the browser proof, the Identities page, the admin operations and commands, audit, and the mapping order. Tests: first link wins between two server processes; a relink is refused until unlinked; a stale token and a stale login are refused; a link proof with the wrong audience is refused; a Keycard link maps for an unlisted project and not over `PROJECT_MAP`.
+4. Links: the table, the browser proof, the Identities page, the admin operations and commands, audit, and the mapping order. Tests: first link wins between two server processes; a relink is refused until unlinked; a stale login is refused; no route takes a token as proof; a Keycard link maps for an unlisted project and not over `PROJECT_MAP`.
 5. `scim` mode, with golang-htcondor's `scimclient`. A differential test: one schedd, the same records read through `schedd` and through the SCIM directory, the same answers for active, disabled with reason, absent, re-enabled and (multi-AP) disabled on this AP only; it runs in CI against golang-htcondor's SCIM test server.
 6. Later: `IRI_ACCOUNT_PROJECTS = directory`; the SCIM identities extension.
 
@@ -333,9 +322,9 @@ The schedd's own enforcement of `ProjectName` ([Accounts and projects](../operat
 2. API access for users with neither CILogon nor AmSC: the web interface's session tokens only (today), or should this server mint longer-lived tokens for its own API to a site-account login?
 3. Should a linked identity also log in to the web interface (a second `IRI_WEB_PROVIDER`), or is login always through the site account?
 4. Links: live until removed (proposed), or expire after a period without use?
-5. The `jti` single-use rule for token proofs: keep, or rely on freshness alone?
+5. Settled: users never offer a token as proof of an identity; tokens are acquired only through an OAuth2 flow.
 6. Fail closed after 120 seconds without an answer (proposed), or fail open with a warning, as the Keycard revocation lookup does by default?
 7. Show the record's `DisableReason` in the `403` and at login (proposed), or a fixed message?
 8. SCIM identities: served here (proposed) or passed through by the AP's SCIM component? And may a provisioning client remove links users made?
-9. AmSC: does it offer an authorization-code client, so Keycard identities can be linked by a browser login, and can it mint a token for a separate link audience?
+9. AmSC: does it offer an authorization-code client, so users can link Keycard identities by a browser login? Until it does, Keycard identities are linked by administrators or SCIM provisioning.
 10. With `IRI_ACCOUNT_DIRECTORY = scim` in multi-AP mode, this server reads its own AP's entry: should a user disabled on another AP, but not this one, be refused here too?

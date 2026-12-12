@@ -140,7 +140,7 @@ var (
 		"subject":     str("Its subject."),
 		"user":        str("The local account it maps to."),
 		"provider":    str("The authentication provider it was linked through."),
-		"via":         enum("How it was proved.", identity.ViaBrowser, identity.ViaToken, identity.ViaAdmin, identity.ViaProvisioned),
+		"via":         enum("How it was proved.", identity.ViaBrowser, identity.ViaAdmin, identity.ViaProvisioned),
 		"linked_at":   dateTime(""),
 		"verified_at": dateTime("When the identity was last proved."),
 		"linked_by":   str("The account that made the link."),

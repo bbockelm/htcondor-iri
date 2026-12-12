@@ -107,7 +107,6 @@ IRI_SCHEDD_NAME = ap.webtest.test
 IRI_STATUS_STORE = memory
 IRI_STATE_DIR = $dir/state
 IRI_DROP_PRIVILEGES = false
-IRI_AUTH_PROVIDERS = stub
 IRI_AUTH_stub_TYPE = oidc
 IRI_AUTH_stub_ISSUER = $ISSUER_URL
 IRI_AUTH_stub_AUDIENCE = https://iri.test
@@ -116,6 +115,14 @@ IRI_AUTH_stub_MAPFILE = $dir/users.map
 # map through links; a public link client proves them by a fresh login.
 IRI_AUTH_stub_LINKS = true
 IRI_AUTH_stub_LINK_CLIENT_ID = iri-link
+# A provider that takes links but offers no login for them (a key set and
+# no discovery document): users cannot link it.
+IRI_AUTH_PROVIDERS = stub tokens
+IRI_AUTH_tokens_TYPE = oidc
+IRI_AUTH_tokens_ISSUER = $ISSUER_URL/tokens
+IRI_AUTH_tokens_AUDIENCE = https://iri.test
+IRI_AUTH_tokens_JWKS_URL = $ISSUER_URL/jwks
+IRI_AUTH_tokens_LINKS = true
 # No schedd to read user records from.
 IRI_ACCOUNT_DIRECTORY_CHECK = false
 IRI_WEB_ENABLE = true

@@ -315,9 +315,9 @@ func TestSiteLoginUnavailable(t *testing.T) {
 	}
 }
 
-// linkEnv is the web interface with the stub issuer as a provider that
-// takes links: token proofs for its API audience, or for linkAudience
-// when set, and browser proofs with the link client.
+// linkEnvT is the web interface with the stub issuer as a provider that
+// takes links through its link client, and a second provider, "tokens",
+// that has none: users cannot link it.
 type linkEnvT struct {
 	*env
 	store  *identity.Store
@@ -327,7 +327,7 @@ type linkEnvT struct {
 
 const linkClient = "iri-link"
 
-func newLinkEnv(t *testing.T, linkAudience string, mods ...func(*Options)) *linkEnvT {
+func newLinkEnv(t *testing.T, mods ...func(*Options)) *linkEnvT {
 	t.Helper()
 	clk := &clockFn{t: time.Now()}
 	le := &linkEnvT{clk: clk, store: identity.NewStore(store.NewMemory(), -1, nil)}
@@ -345,148 +345,78 @@ func newLinkEnv(t *testing.T, linkAudience string, mods ...func(*Options)) *link
 		o.Linking = Linking{
 			Linker: le.linker, RedirectURL: o.PublicURL + "/link/callback",
 			Providers: func() []LinkProvider {
-				return []LinkProvider{{Prover: prov, Settings: auth.LinkSettings{
-					Provider: "stub", Type: "oidc", Issuer: issuerURL, Enabled: true, ClientID: linkClient,
-					MaxAge: 300 * time.Second, RequireAuthTime: true, TokenMaxAge: 300 * time.Second, Audience: linkAudience, Leeway: 30 * time.Second,
-				}}}
+				return []LinkProvider{
+					{Prover: prov, Settings: auth.LinkSettings{
+						Provider: "stub", Type: "oidc", Issuer: issuerURL, Enabled: true, ClientID: linkClient,
+						MaxAge: 300 * time.Second, RequireAuthTime: true, Leeway: 30 * time.Second,
+					}},
+					{Prover: prov, Settings: auth.LinkSettings{Provider: "tokens", Type: "oidc", Issuer: issuerURL + "/tokens", Enabled: true}},
+				}
 			},
 		}
 	}}, mods...)...)
 	return le
 }
 
-// mint signs a token of the stub issuer.
-func (le *linkEnvT) mint(t *testing.T, tok tokenissuer.Token) string {
-	t.Helper()
-	s, err := le.iss.Mint(tok)
+// TestNoTokenProof: there is no route that takes a token as proof, and a
+// provider without a link client cannot be linked by users.
+func TestNoTokenProof(t *testing.T) {
+	le := newLinkEnv(t)
+	b := le.browser()
+	b.login("alice-sub", "/activity")
+	csrf := b.csrfToken()
+	tok, err := le.iss.Mint(tokenissuer.Token{Subject: "s", Audience: []string{"https://iri.test"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s
-}
-
-func tokenBody(tok string) string {
-	b, _ := json.Marshal(map[string]string{"provider": "stub", "token": tok})
-	return string(b)
-}
-
-// TestTokenProof: a fresh token of the provider's audience proves an
-// identity; the link is written only on confirmation; then the identity
-// maps through the link. A stale token, a wrong audience, a test key's
-// token and a jti used before are refused, each with its reason.
-func TestTokenProof(t *testing.T) {
-	le := newLinkEnv(t, "")
-	b := le.browser()
-	b.login("alice-sub", "/activity")
-	csrf := b.csrfToken()
-
-	var got map[string]any
-	tok := le.mint(t, tokenissuer.Token{Subject: "cilogon-123", Audience: []string{"https://iri.test"}, ID: "jti-1",
-		Extra: map[string]any{"email": "alice@example.edu"}})
-	if resp := b.send("POST", "/web/api/identities/link-token", csrf, tokenBody(tok), &got); resp.StatusCode != http.StatusOK {
-		t.Fatalf("link-token: %d %v", resp.StatusCode, got)
+	body, _ := json.Marshal(map[string]string{"provider": "stub", "token": tok})
+	if resp := b.send("POST", "/web/api/identities/link-token", csrf, string(body), nil); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("link-token: %d", resp.StatusCode)
 	}
-	p, _ := got["pending"].(map[string]any)
-	if p["subject"] != "cilogon-123" || p["account"] != "alice" || p["email"] != "alice@example.edu" || p["via"] != "token" {
-		t.Errorf("pending %v", got)
+	var r map[string]string
+	if resp := b.send("POST", "/web/api/identities/link", csrf, string(body), &r); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("a token in the link request: %d %v", resp.StatusCode, r)
+	}
+	var list struct {
+		Providers []map[string]any `json:"providers"`
+	}
+	b.getJSON("/web/api/identities", &list)
+	if len(list.Providers) != 2 || list.Providers[0]["browser"] != true || list.Providers[1]["browser"] != false {
+		t.Errorf("providers %v", list.Providers)
+	}
+	if resp := b.send("POST", "/web/api/identities/link", csrf, `{"provider":"tokens"}`, &r); resp.StatusCode != http.StatusUnprocessableEntity ||
+		r["error"] != "no_browser_proof" || !strings.Contains(r["detail"], "administrator") {
+		t.Errorf("a provider without a link client: %d %v", resp.StatusCode, r)
 	}
 	if links, _ := le.store.List(context.Background(), identity.Filter{}); len(links) != 0 {
-		t.Fatalf("a link was written before the confirmation: %v", links)
-	}
-	// Another session cannot confirm alice's proof.
-	other := le.browser()
-	other.login("bob-sub", "/activity")
-	other.cookies[proofCookie] = b.cookies[proofCookie]
-	if resp := other.send("POST", "/web/api/identities/confirm", other.csrfToken(), "", nil); resp.StatusCode != http.StatusConflict {
-		t.Errorf("bob confirming alice's proof: %d", resp.StatusCode)
-	}
-	if resp := b.send("POST", "/web/api/identities/confirm", csrf, "", &got); resp.StatusCode != http.StatusOK {
-		t.Fatalf("confirm: %d %v", resp.StatusCode, got)
-	}
-	if u, ok, _ := le.store.LinkedUser(context.Background(), le.iss.URL(), "cilogon-123"); !ok || u != "alice" {
-		t.Fatalf("not linked: %q %v", u, ok)
-	}
-	// The same token again: refused (its jti proved a link).
-	var refusal map[string]string
-	b.send("POST", "/web/api/identities/link-token", csrf, tokenBody(tok), nil)
-	if resp := b.send("POST", "/web/api/identities/confirm", csrf, "", &refusal); resp.StatusCode != http.StatusUnprocessableEntity || refusal["error"] != identity.ReasonVerification {
-		t.Errorf("reused jti: %d %v", resp.StatusCode, refusal)
-	}
-	// bob cannot take it.
-	tokB := le.mint(t, tokenissuer.Token{Subject: "cilogon-123", Audience: []string{"https://iri.test"}})
-	other.send("POST", "/web/api/identities/link-token", other.csrfToken(), tokenBody(tokB), nil)
-	if resp := other.send("POST", "/web/api/identities/confirm", other.csrfToken(), "", &refusal); resp.StatusCode != http.StatusConflict || refusal["error"] != identity.ReasonTaken {
-		t.Errorf("bob relinking: %d %v", resp.StatusCode, refusal)
-	}
-
-	cases := 0
-	for name, c := range map[string]struct {
-		tok    tokenissuer.Token
-		reason string
-	}{
-		"stale iat":       {tokenissuer.Token{Subject: "s1", Audience: []string{"https://iri.test"}, Extra: map[string]any{"iat": time.Now().Add(-301 * time.Second).Unix()}}, identity.ReasonStale},
-		"stale auth_time": {tokenissuer.Token{Subject: "s2", Audience: []string{"https://iri.test"}, Extra: map[string]any{"auth_time": time.Now().Add(-400 * time.Second).Unix()}}, identity.ReasonStale},
-		"no iat":          {tokenissuer.Token{Subject: "s3", Audience: []string{"https://iri.test"}, Extra: map[string]any{"iat": nil}}, identity.ReasonStale},
-		"wrong audience":  {tokenissuer.Token{Subject: "s4", Audience: []string{"https://other.example.org"}}, identity.ReasonVerification},
-		"expired":         {tokenissuer.Token{Subject: "s5", Audience: []string{"https://iri.test"}, Bad: tokenissuer.Expired}, identity.ReasonVerification},
-		"bad signature":   {tokenissuer.Token{Subject: "s6", Audience: []string{"https://iri.test"}, Bad: tokenissuer.WrongKey}, identity.ReasonVerification},
-	} {
-		var r map[string]string
-		resp := b.send("POST", "/web/api/identities/link-token", csrf, tokenBody(le.mint(t, c.tok)), &r)
-		if resp.StatusCode != http.StatusUnprocessableEntity || r["error"] != c.reason {
-			t.Errorf("%s: %d %v", name, resp.StatusCode, r)
-		}
-		cases++
-	}
-	if cases != 6 {
-		t.Fatalf("%d cases", cases)
-	}
-}
-
-// TestLinkAudience: with LINK_AUDIENCE a token proof must carry exactly
-// it; a token for the API audience is refused.
-func TestLinkAudience(t *testing.T) {
-	le := newLinkEnv(t, "https://iri.test/link")
-	b := le.browser()
-	b.login("alice-sub", "/activity")
-	csrf := b.csrfToken()
-	var r map[string]any
-	api := le.mint(t, tokenissuer.Token{Subject: "s", Audience: []string{"https://iri.test"}})
-	if resp := b.send("POST", "/web/api/identities/link-token", csrf, tokenBody(api), &r); resp.StatusCode != http.StatusUnprocessableEntity {
-		t.Errorf("API-audience token as a link proof: %d %v", resp.StatusCode, r)
-	}
-	link := le.mint(t, tokenissuer.Token{Subject: "s", Audience: []string{"https://iri.test/link"}})
-	if resp := b.send("POST", "/web/api/identities/link-token", csrf, tokenBody(link), &r); resp.StatusCode != http.StatusOK {
-		t.Errorf("link-audience token: %d %v", resp.StatusCode, r)
+		t.Errorf("links %v", links)
 	}
 }
 
 // TestLinkSessionAge: a login older than the session bound must log in
-// again to link.
+// again to link; a request without the CSRF token is refused.
 func TestLinkSessionAge(t *testing.T) {
-	le := newLinkEnv(t, "")
+	le := newLinkEnv(t)
 	b := le.browser()
 	b.login("alice-sub", "/activity")
 	csrf := b.csrfToken()
+	if resp := b.send("POST", "/web/api/identities/link", "wrong", `{"provider":"stub"}`, nil); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("no CSRF token: %d", resp.StatusCode)
+	}
 	le.clk.add(DefaultLinkSessionMaxAge + time.Second)
 	var r map[string]string
-	tok := le.mint(t, tokenissuer.Token{Subject: "s", Audience: []string{"https://iri.test"}})
-	if resp := b.send("POST", "/web/api/identities/link-token", csrf, tokenBody(tok), &r); resp.StatusCode != http.StatusUnauthorized || r["error"] != "login_again" {
+	if resp := b.send("POST", "/web/api/identities/link", csrf, `{"provider":"stub"}`, &r); resp.StatusCode != http.StatusUnauthorized || r["error"] != "login_again" {
 		t.Errorf("old session: %d %v", resp.StatusCode, r)
-	}
-	if resp := b.send("POST", "/web/api/identities/link", csrf, `{"provider":"stub"}`, &r); resp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("old session, browser proof: %d", resp.StatusCode)
-	}
-	if resp := b.send("POST", "/web/api/identities/link-token", "wrong", tokenBody(tok), nil); resp.StatusCode != http.StatusForbidden {
-		t.Errorf("no CSRF token: %d", resp.StatusCode)
 	}
 }
 
 // TestBrowserProof: a fresh login at the issuer, with prompt=login and
-// max_age, proves the identity; an ID token whose auth_time predates the
-// link's start is stale; a callback in another session is refused.
+// max_age, proves the identity, and only the confirmation writes the
+// link, in the session that began it; another account cannot take the
+// identity; another nonce, a login from before the link began, or none
+// with auth_time, are refused; a callback in another session is refused.
 func TestBrowserProof(t *testing.T) {
-	le := newLinkEnv(t, "")
+	le := newLinkEnv(t)
 	b := le.browser()
 	b.login("alice-sub", "/activity")
 	csrf := b.csrfToken()
@@ -510,11 +440,35 @@ func TestBrowserProof(t *testing.T) {
 	}
 	var p map[string]any
 	b.getJSON("/web/api/identities/pending", &p)
-	if pend, _ := p["pending"].(map[string]any); pend["subject"] != "cilogon-9" || pend["via"] != "browser" {
+	if pend, _ := p["pending"].(map[string]any); pend["subject"] != "cilogon-9" || pend["via"] != "browser" || pend["account"] != "alice" {
 		t.Fatalf("pending %v", p)
+	}
+	if links, _ := le.store.List(context.Background(), identity.Filter{}); len(links) != 0 {
+		t.Fatalf("a link was written before the confirmation: %v", links)
+	}
+	// Another session cannot confirm alice's proof.
+	carol := le.browser()
+	carol.login("ops-sub", "/activity")
+	carol.cookies[proofCookie] = b.cookies[proofCookie]
+	if resp := carol.send("POST", "/web/api/identities/confirm", carol.csrfToken(), "", nil); resp.StatusCode != http.StatusConflict {
+		t.Errorf("another session confirming alice's proof: %d", resp.StatusCode)
 	}
 	if resp := b.send("POST", "/web/api/identities/confirm", csrf, "", nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("confirm: %d", resp.StatusCode)
+	}
+	// bob proves the same identity: refused at the confirmation, without
+	// naming alice.
+	bobTake := le.browser()
+	bobTake.login("bob-sub", "/activity")
+	bcsrf := bobTake.csrfToken()
+	var br map[string]string
+	bobTake.send("POST", "/web/api/identities/link", bcsrf, `{"provider":"stub"}`, &br)
+	if loc := bobTake.callback(bobTake.authorize(br["url"], "cilogon-9", "allow")); loc != "/identities?confirm=1" {
+		t.Fatalf("bob's callback went to %s", loc)
+	}
+	if resp := bobTake.send("POST", "/web/api/identities/confirm", bcsrf, "", &br); resp.StatusCode != http.StatusConflict ||
+		br["error"] != identity.ReasonTaken || strings.Contains(br["detail"], "alice") {
+		t.Errorf("bob taking alice's identity: %d %v", resp.StatusCode, br)
 	}
 	var list struct {
 		Links []identity.Link `json:"links"`

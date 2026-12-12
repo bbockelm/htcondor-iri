@@ -88,10 +88,10 @@ func TestProvisioning(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	// alice made a link herself; bob holds "taken".
-	if _, err := f.linker.Link(ctx, "alice", identity.Proof{Provider: "cilogon", Issuer: cilogon, Subject: "self", Via: identity.ViaToken}, identity.Actor{User: "alice"}); err != nil {
+	if _, err := f.linker.Link(ctx, "alice", identity.Proof{Provider: "cilogon", Issuer: cilogon, Subject: "self", Via: identity.ViaBrowser}, identity.Actor{User: "alice"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.linker.Link(ctx, "bob", identity.Proof{Provider: "cilogon", Issuer: cilogon, Subject: "taken", Via: identity.ViaToken}, identity.Actor{User: "bob"}); err != nil {
+	if _, err := f.linker.Link(ctx, "bob", identity.Proof{Provider: "cilogon", Issuer: cilogon, Subject: "taken", Via: identity.ViaBrowser}, identity.Actor{User: "bob"}); err != nil {
 		t.Fatal(err)
 	}
 	if code, _ := f.do(t, "GET", "/scim/v2/Users/alice", "", ""); code != http.StatusUnauthorized {
@@ -106,7 +106,7 @@ func TestProvisioning(t *testing.T) {
 		t.Fatalf("PUT: %d %v", code, u)
 	}
 	// The self link stays the user's.
-	if l, ok, _ := f.links.Lookup(ctx, cilogon, "self"); !ok || l.Via != identity.ViaToken {
+	if l, ok, _ := f.links.Lookup(ctx, cilogon, "self"); !ok || l.Via != identity.ViaBrowser {
 		t.Errorf("self link %+v", l)
 	}
 	// A PUT without p1 and self: p1 goes, self stays.
