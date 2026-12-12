@@ -1,0 +1,57 @@
+# `ap` test environment
+
+An HTCondor Access Point for htcondor-iri's Layer 1 tests (DESIGN.md section 6.2), plus `ap-remote`, an off-host client on the same network.
+
+| Container | Hostname | What runs |
+|---|---|---|
+| `iri-ap-ap` | `ap.iri-ap.test` | `htcondor/mini:25.0-el9` (HTCondor 25.0 LTS, EL9 aarch64): collector, negotiator, schedd, startd under `condor_master`; htcondordb in ScheddSync mode under the same master; the htcondor-iri slot (off by default) |
+| `iri-ap-remote` | `remote.iri-ap.test` | No daemons. Its own HTCondor configuration (`CONDOR_CONFIG=/etc/condor-remote/condor_config`, `CONDOR_HOST = ap.iri-ap.test`) |
+
+Both run the image `iri-ap:dev`, on the Docker network `iri-ap`.
+
+What the AP is configured with:
+
+- Users `alice` (uid 2001) and `bob` (uid 2002), homes under `/home`; service account `htcondor-iri`.
+- `UID_DOMAIN = TRUST_DOMAIN = iri-ap.test`. The pool signing key `/etc/condor/passwords.d/POOL` is created at first start, so IDTOKENs for `<user>@iri-ap.test` work.
+- Authentication is the shipped `security:recommended` default (`FS,IDTOKENS,KERBEROS,SCITOKENS,SSL`, FS first). Nothing reorders it.
+- `SCHEDD_DEBUG = D_COMMAND`: every command the schedd handles is logged with the authenticated identity (`Calling HandleReq <...> for command N (NAME) from <user> <peer>`).
+- htcondordb is built from a snapshot of `~/projects/htcondordb` (`origin/main` by default; `HTCONDORDB_REF` to change) and runs as `HTCONDORDB` in `DAEMON_LIST`/`DC_DAEMON_LIST` with `HTCONDORDB_SYNC_SCHEDD = true`, using the package's own `50-htcondordb.conf`.
+- `/usr/libexec/iri-firsttest/fsop-test.sh`: the stand-in for `htcondor-iri fsop` that the first tests' task jobs run.
+
+## The htcondor-iri slot
+
+`test/env/ap/iri/` (or `IRI_SLOT_DIR`) is mounted at `/opt/htcondor-iri`:
+
+| In the slot | Becomes |
+|---|---|
+| `htcondor-iri` | `/usr/sbin/htcondor-iri` (a linux/arm64 binary) |
+| `config.d/*.conf` | copied to `/etc/condor/config.d/70-htcondor-iri-*.conf` at start (`IRI_*` knobs) |
+| `etc/` | `/etc/htcondor-iri` (mapfiles and the like) |
+
+`IRI = /usr/sbin/htcondor-iri` and `IRI_ARGS = serve` are always defined. Start with `IRI_ENABLE=true` to add `IRI` to `DAEMON_LIST`; the container refuses to start if the binary is missing. The server listens inside the network; nothing is published on the host.
+
+## Use
+
+```sh
+test/env/ap/env.sh up      # snapshot htcondordb, build iri-ap:dev, start, wait until ready
+test/firsttests/ap/run.sh  # the first tests (below); brings the environment up if needed
+test/env/ap/env.sh down    # remove containers, network and volumes
+```
+
+`env.sh build` only builds; `env.sh wait` waits for the schedd, startd and htcondordb ads and the signing key. A cold build takes about a minute (htcondordb's Go build is most of it; the Go module cache is a BuildKit cache mount).
+
+Handy inside the AP: `docker exec -u alice iri-ap-ap condor_q`, `docker exec iri-ap-ap htcondordb-cli -e 'SELECT ClusterId, Owner, IriTask FROM history'`, `docker exec iri-ap-ap tail -f /var/log/condor/SchedLog`.
+
+## First tests
+
+`test/firsttests/ap/run.sh [a c d e f b]` cross-compiles `iri-ap-firsttest` (a Go program using golang-htcondor v0.34.0 the way the server will), mounts it at `/opt/firsttests`, and runs each test in the right container: as `htcondor-iri` on the AP with IDTOKENs minted as root beforehand, or as a client in `ap-remote`. Each step prints `RESULT {json}` lines; they are collected in `.cache/firsttests/ap/results.jsonl` with each step's stdout and log beside it. The driver exits non-zero unless every expected result is present and `PASS`.
+
+| Test | What it does |
+|---|---|
+| `a` | As alice (IDTOKEN, FS stripped): `SubmitRemote` a local-universe task with `request.json` spooled, reschedule, wait, fetch `result.json` from the spool over cedar. Asserts Owner, the uid and user the script ran as, and the request round trip. Probes `StageOutFinish` and waits for the job to leave the queue |
+| `b` | `LATENCY_N` (100) sequential tasks like `a`, then `NORESCHED_N` (10) without the reschedule. Median, p95, min, max of submit-to-result-readable |
+| `c` | From `ap-remote`, as alice, local `Submit` (no spooling) of a vanilla job with `initialdir = /home/alice/iri-c`; `c-output` checks on the AP that `out.txt` is there, owned by alice, and written by uid 2001 |
+| `d-a`, `d-c` | The schedd's `D_COMMAND` lines for `a` and `c`: every client command authenticated as `alice@iri-ap.test` |
+| `d-fsfirst` | The trap: alice's token presented with `FS` also offered, by the `htcondor-iri` process on the AP. PASS means FS won (job owned by `htcondor-iri`) |
+| `e` | htcondordb: a held keyed task appears in `jobs` with `IriTask` and `IdempotencyKey`, then in `history` once removed; `a`'s and `c`'s jobs are in `history` with their custom attributes |
+| `f` | golang-htcondor's `webapi/idempotency` `Guard` (FULL) with the schedd for the queue and htcondordb for history: replay refused by the claim, by the queue after a restart, by history after the job left; bob's identical key and a new key are not refused |
