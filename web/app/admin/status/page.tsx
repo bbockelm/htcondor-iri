@@ -86,6 +86,8 @@ export default function AdminStatus() {
     return a.ok;
   };
 
+  const ask: Ask = (text, act) => setConfirm({ text, run: act });
+
   if (loading) return <p>Loading…</p>;
   if (!session)
     return (
@@ -129,9 +131,9 @@ export default function AdminStatus() {
               })
             }
           />
-          <Incidents data={data} run={run} />
+          <Incidents data={data} run={run} ask={ask} />
           <Events data={data} run={run} />
-          <Resources data={data} run={run} />
+          <Resources data={data} run={run} ask={ask} />
         </>
       )}
       {confirm && (
@@ -158,6 +160,8 @@ export default function AdminStatus() {
 }
 
 type Run = (op: AdminOp, params: Record<string, string>, body: unknown, done: string) => Promise<boolean>;
+/** Asks for confirmation, then runs act. */
+type Ask = (text: string, act: () => void) => void;
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -210,7 +214,7 @@ function ModeForm({ service, onSubmit }: { service: ServiceState; onSubmit: (b: 
   );
 }
 
-function Incidents({ data, run }: { data: Data; run: Run }) {
+function Incidents({ data, run, ask }: { data: Data; run: Run; ask: Ask }) {
   const [name, setName] = useState('');
   const [desc, setDesc] = useState('');
   const [type, setType] = useState('unplanned');
@@ -268,7 +272,11 @@ function Incidents({ data, run }: { data: Data; run: Run }) {
                       </button>{' '}
                       <button
                         data-admin-op="incident.resolve"
-                        onClick={() => void run(adminOps.resolveIncident, { incident_id: i.id }, {}, `Incident "${i.name}" resolved.`)}
+                        onClick={() =>
+                          ask(`Resolve "${i.name}" as completed? Its resources' status returns to up.`, () =>
+                            void run(adminOps.resolveIncident, { incident_id: i.id }, {}, `Incident "${i.name}" resolved.`),
+                          )
+                        }
                       >
                         Resolve
                       </button>
@@ -442,7 +450,7 @@ function Events({ data, run }: { data: Data; run: Run }) {
   );
 }
 
-function Resources({ data, run }: { data: Data; run: Run }) {
+function Resources({ data, run, ask }: { data: Data; run: Run; ask: Ask }) {
   const [choice, setChoice] = useState<Record<string, string>>({});
   const [reason, setReason] = useState<Record<string, string>>({});
   const overrides = new Map(data.service.resource_status_overrides.map((o) => [o.resource_id, o]));
@@ -502,7 +510,11 @@ function Resources({ data, run }: { data: Data; run: Run }) {
                     <button
                       className="secondary"
                       data-admin-op="resource-status.clear"
-                      onClick={() => void run(adminOps.clearResourceStatus, { resource_id: r.id }, undefined, `${r.name}: override cleared.`)}
+                      onClick={() =>
+                        ask(`Clear the override of ${r.name}? Its probe and events decide its status again.`, () =>
+                          void run(adminOps.clearResourceStatus, { resource_id: r.id }, undefined, `${r.name}: override cleared.`),
+                        )
+                      }
                     >
                       Clear
                     </button>

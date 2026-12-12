@@ -124,7 +124,7 @@ test.describe('admin actions', () => {
     expect(problems).toEqual([]);
   });
 
-  test('an administrator opens, updates and resolves an incident, records an event, and overrides a resource @fixture', async ({ page }) => {
+  test('an administrator opens, updates and resolves an incident, records an event, and overrides a resource', async ({ page }) => {
     test.skip(!expectActivity, 'the serve run has no resources');
     // The refused change at the end answers 422.
     const problems = watch(page, failedFetch(422));
@@ -158,6 +158,8 @@ test.describe('admin actions', () => {
     await shot(page, '34-admin-incident');
 
     await row.locator('[data-admin-op="incident.resolve"]').click();
+    await expect(page.locator('#confirm-text')).toContainText('Resolve "Pool outage"');
+    await page.locator('#confirm-yes').click();
     await expect(page.locator('#admin-result')).toHaveText('Incident "Pool outage" resolved.');
     await expect(row).toContainText('completed');
 
@@ -171,6 +173,8 @@ test.describe('admin actions', () => {
     await expect(pool.locator('.state')).toHaveText('down');
     await shot(page, '35-admin-override');
     await pool.locator('[data-admin-op="resource-status.clear"]').click();
+    await expect(page.locator('#confirm-text')).toContainText('Clear the override of pool');
+    await page.locator('#confirm-yes').click();
     await expect(page.locator('#admin-result')).toHaveText('pool: override cleared.');
     await expect(pool.locator('[data-admin-op="resource-status.clear"]')).toHaveCount(0);
 
