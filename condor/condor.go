@@ -151,6 +151,9 @@ func (c *Conn) withToken(ctx context.Context, tok string) (context.Context, erro
 		return nil, err
 	}
 	sec.AuthMethods = TokenOnly(sec.AuthMethods)
+	if m, ok := c.creds.(MethodLimiter); ok {
+		sec.AuthMethods = TokenOnly(m.AuthMethods())
+	}
 	if len(sec.AuthMethods) == 0 {
 		return nil, errors.New("condor: no token authentication method left to offer")
 	}
@@ -170,6 +173,16 @@ func TokenOnly(ms []security.AuthMethod) []security.AuthMethod {
 		out = append(out, m)
 	}
 	return out
+}
+
+// MethodLimiter is implemented by Credentials whose tokens only some
+// authentication methods can carry. The client then offers exactly those
+// methods, whatever SEC_CLIENT_AUTHENTICATION_METHODS says: a daemon picks the first method in its own list that the client
+// also offers, and a method the token cannot satisfy (SCITOKENS for an
+// IDTOKEN, or SSL, which maps an anonymous client to unauthenticated) would
+// win on a daemon that lists it first, as an HTCondor-CE's schedd does.
+type MethodLimiter interface {
+	AuthMethods() []security.AuthMethod
 }
 
 // IDTokens mints IDTOKENs signed with the pool's signing key, for the
@@ -198,6 +211,12 @@ type IDTokens struct {
 type cachedToken struct {
 	tok string
 	exp time.Time
+}
+
+// AuthMethods implements MethodLimiter: an IDTOKEN authenticates only
+// through IDTOKENS.
+func (t *IDTokens) AuthMethods() []security.AuthMethod {
+	return []security.AuthMethod{security.AuthToken}
 }
 
 // UserToken implements Credentials.

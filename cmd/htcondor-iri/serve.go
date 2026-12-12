@@ -62,6 +62,15 @@ func runServe(args []string, _, stderr io.Writer) int {
 		Logger:         log,
 	}
 
+	if cfg.Backend == config.BackendCE {
+		comp, err := buildCECompute(cfg, log)
+		if err != nil {
+			log.Error("CE compute backend", "error", err)
+			return 1
+		}
+		deps.Compute = comp
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := serve(ctx, cfg, iri.New(deps), log); err != nil {

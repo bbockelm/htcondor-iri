@@ -88,3 +88,14 @@ func TestIDTokensMintAndCache(t *testing.T) {
 		t.Fatal("service token subject")
 	}
 }
+
+func TestIDTokensOfferOnlyTOKEN(t *testing.T) {
+	var creds Credentials = &IDTokens{}
+	m, ok := creds.(MethodLimiter)
+	if !ok {
+		t.Fatal("IDTokens does not limit the methods it is offered with")
+	}
+	if got := m.AuthMethods(); !slices.Equal(got, []security.AuthMethod{security.AuthToken}) {
+		t.Fatalf("AuthMethods = %v, want [TOKEN]", got)
+	}
+}
