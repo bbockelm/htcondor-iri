@@ -119,6 +119,17 @@ func AllowReport(types ...string) {
 	}
 }
 
+// Validate reports whether the server would record e, as it checks a
+// RecordEvent request.
+func Validate(e Event) error {
+	ad, err := e.ad()
+	if err != nil {
+		return err
+	}
+	_, err = eventFromAd(ad)
+	return err
+}
+
 func (e Event) ad() (*classad.ClassAd, error) {
 	ad := classad.New()
 	ad.InsertAttrString("Type", e.Type)

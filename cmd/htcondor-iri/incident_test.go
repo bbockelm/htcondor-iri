@@ -34,6 +34,13 @@ func reports(t *testing.T) *[]daemoncmd.Event {
 	var got []daemoncmd.Event
 	old := reportEvent
 	reportEvent = func(_ *config.Config, e daemoncmd.Event) error {
+		// What report sends: the outcome filled in.
+		if e.Outcome == "" {
+			e.Outcome = audit.OutcomeSuccess
+		}
+		if err := daemoncmd.Validate(e); err != nil {
+			t.Errorf("the server would refuse %+v: %v", e, err)
+		}
 		got = append(got, e)
 		return nil
 	}

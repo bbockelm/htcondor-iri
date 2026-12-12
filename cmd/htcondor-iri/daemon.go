@@ -506,7 +506,6 @@ func (s *server) commandServer(cfg *config.Config) (net.Listener, *cedarserver.S
 		names[cmd] = name
 		srv.Handle(cmd, fn, perms...)
 	}
-	daemoncmd.AllowReport(iriaudit.Incident, iriaudit.StatusEvent, iriaudit.IssuerKey, iriaudit.Allocation)
 	handle(daemoncmd.RecordEvent, daemoncmd.Names[daemoncmd.RecordEvent], daemoncmd.RecordEventHandler(s.rec.Record), "ADMINISTRATOR")
 	daemoncmd.Install(&daemoncmd.Context{
 		Handle: handle, Server: srv, Record: s.rec.Record, Logger: s.log,
@@ -517,6 +516,8 @@ func (s *server) commandServer(cfg *config.Config) (net.Listener, *cedarserver.S
 }
 
 func init() {
+	// The changes the incident, event, issuer and allocation commands make.
+	daemoncmd.AllowReport(iriaudit.Incident, iriaudit.StatusEvent, iriaudit.IssuerKey, iriaudit.Allocation)
 	// The test-token key installation (IRI_TEST_TOKENS), on the current
 	// configuration and chain.
 	daemoncmd.Register(func(c *daemoncmd.Context) {

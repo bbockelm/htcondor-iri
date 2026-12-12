@@ -286,10 +286,10 @@ func reported(sub string, run func([]string, io.Writer, io.Writer) error) func([
 			e.Details["Project"] = p
 		}
 		if r := flagValue(args, "reason"); r != "" {
-			e.Details["Reason"] = r
+			e.Details["ChangeReason"] = r
 		}
 		if err != nil {
-			e.Outcome, e.Reason, e.Details["Error"] = audit.OutcomeFailure, "failed", err.Error()
+			e.Outcome, e.Reason, e.Details["Failure"] = audit.OutcomeFailure, "failed", err.Error()
 		}
 		report(stderr, cfg, e)
 		return err

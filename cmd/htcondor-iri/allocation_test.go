@@ -217,10 +217,10 @@ func TestAllocationChangesReported(t *testing.T) {
 		t.Fatalf("reported %d events: %+v", len(r), r)
 	}
 	if r[0].Type != iriaudit.Allocation || r[0].Subject != "alloc-1" || r[0].Details["Action"] != "create" ||
-		r[0].Details["Project"] != "physics-lab" || r[0].Details["Reason"] != "FY27 award" || r[0].Outcome != audit.OutcomeSuccess {
+		r[0].Details["Project"] != "physics-lab" || r[0].Details["ChangeReason"] != "FY27 award" || r[0].Outcome != audit.OutcomeSuccess {
 		t.Errorf("create reported as %+v", r[0])
 	}
-	if r[1].Outcome != audit.OutcomeFailure || r[1].Details["Error"] != "no htcondordb" {
+	if r[1].Outcome != audit.OutcomeFailure || r[1].Details["Failure"] != "no htcondordb" {
 		t.Errorf("failed delete reported as %+v", r[1])
 	}
 }
