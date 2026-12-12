@@ -96,20 +96,20 @@ func TestIncomingAttribution(t *testing.T) {
 
 	// Without credentials: charged to the address when it begins.
 	for i := range 2 {
-		r, ref := in.Begin("192.0.2.1", false, false)
+		r, ref := in.Begin("192.0.2.1", false, NoCredential)
 		if ref != nil {
 			t.Fatalf("anonymous request %d refused: %+v", i+1, ref)
 		}
 		r.End(200)
 	}
-	if _, ref := in.Begin("192.0.2.1", false, false); ref == nil || ref.Reason != ReasonClient || ref.Key != "address:192.0.2.1" {
+	if _, ref := in.Begin("192.0.2.1", false, NoCredential); ref == nil || ref.Reason != ReasonClient || ref.Key != "address:192.0.2.1" {
 		t.Fatalf("third anonymous request: %+v, want a client refusal for the address", ref)
 	}
 
 	// With credentials from the same address: charged to the account,
 	// whose bucket is its own.
 	for i := range 2 {
-		r, ref := in.Begin("192.0.2.1", false, true)
+		r, ref := in.Begin("192.0.2.1", false, Bearer)
 		if ref != nil {
 			t.Fatalf("alice's request %d refused at Begin: %+v", i+1, ref)
 		}
@@ -118,7 +118,7 @@ func TestIncomingAttribution(t *testing.T) {
 		}
 		r.End(200)
 	}
-	r, _ := in.Begin("192.0.2.1", false, true)
+	r, _ := in.Begin("192.0.2.1", false, Bearer)
 	if ref := Admit(WithRequest(ctx, r), "alice"); ref == nil || ref.Key != "account:alice" || ref.RetryAfter != time.Second {
 		t.Fatalf("alice's third request: %+v, want a refusal for account:alice, retry in 1s", ref)
 	}
@@ -127,16 +127,16 @@ func TestIncomingAttribution(t *testing.T) {
 	// Refused credentials spend the address's auth-failure bucket; once
 	// it is empty, requests with credentials are refused unread.
 	for range 2 {
-		r, ref := in.Begin("198.51.100.9", false, true)
+		r, ref := in.Begin("198.51.100.9", false, Bearer)
 		if ref != nil {
 			t.Fatalf("refused before the auth-failure bucket was spent: %+v", ref)
 		}
 		r.End(401)
 	}
-	if _, ref := in.Begin("198.51.100.9", false, true); ref == nil || ref.Reason != ReasonAuthFailure {
+	if _, ref := in.Begin("198.51.100.9", false, Bearer); ref == nil || ref.Reason != ReasonAuthFailure {
 		t.Fatalf("got %+v, want an auth-failure refusal", ref)
 	}
-	if _, ref := in.Begin("198.51.100.10", false, true); ref != nil {
+	if _, ref := in.Begin("198.51.100.10", false, Bearer); ref != nil {
 		t.Fatalf("another address refused for the first one's failures: %+v", ref)
 	}
 
@@ -149,14 +149,14 @@ func TestIncomingAttribution(t *testing.T) {
 func TestIncomingInFlightAndGlobal(t *testing.T) {
 	now := t0
 	in := NewIncoming(IncomingConfig{InFlight: 2, Global: Rate{PerSecond: 1, Burst: 3}, Now: clock(&now)})
-	a, _ := in.Begin("a", false, false)
-	b, _ := in.Begin("b", false, false)
-	if _, ref := in.Begin("c", false, false); ref == nil || ref.Reason != ReasonInFlight {
+	a, _ := in.Begin("a", false, NoCredential)
+	b, _ := in.Begin("b", false, NoCredential)
+	if _, ref := in.Begin("c", false, NoCredential); ref == nil || ref.Reason != ReasonInFlight {
 		t.Fatalf("third request in flight: %+v, want refused", ref)
 	}
 	a.End(200)
 	a.End(200) // a second End is harmless
-	c, ref := in.Begin("c", false, false)
+	c, ref := in.Begin("c", false, NoCredential)
 	if ref != nil {
 		t.Fatalf("refused with a slot free: %+v", ref)
 	}
@@ -166,11 +166,11 @@ func TestIncomingInFlightAndGlobal(t *testing.T) {
 		t.Fatalf("in flight %d after every request ended", got)
 	}
 	// Three global tokens are spent (a, b, c); the refusal took none.
-	if _, ref := in.Begin("d", false, false); ref == nil || ref.Reason != ReasonGlobal {
+	if _, ref := in.Begin("d", false, NoCredential); ref == nil || ref.Reason != ReasonGlobal {
 		t.Fatalf("got %+v, want the global limit", ref)
 	}
 	now = now.Add(time.Second)
-	d, ref := in.Begin("d", false, false)
+	d, ref := in.Begin("d", false, NoCredential)
 	if ref != nil {
 		t.Fatalf("refused after the global bucket refilled: %+v", ref)
 	}
@@ -181,7 +181,7 @@ func TestIncomingWriteAndLogin(t *testing.T) {
 	now := t0
 	in := NewIncoming(IncomingConfig{Write: Rate{PerSecond: 1, Burst: 1}, Login: Rate{PerSecond: 1, Burst: 1}, Now: clock(&now)})
 	ctx := context.Background()
-	r, _ := in.Begin("192.0.2.1", false, true)
+	r, _ := in.Begin("192.0.2.1", false, Bearer)
 	rctx := WithRequest(ctx, r)
 	Admit(rctx, "alice")
 	if ref := AdmitWrite(rctx); ref != nil {
@@ -191,12 +191,12 @@ func TestIncomingWriteAndLogin(t *testing.T) {
 		t.Fatalf("second write: %+v", ref)
 	}
 	r.End(200)
-	l, ref := in.Begin("192.0.2.1", true, false)
+	l, ref := in.Begin("192.0.2.1", true, NoCredential)
 	if ref != nil {
 		t.Fatalf("first login refused: %+v", ref)
 	}
 	l.End(200)
-	if _, ref := in.Begin("192.0.2.1", true, false); ref == nil || ref.Reason != ReasonLogin {
+	if _, ref := in.Begin("192.0.2.1", true, NoCredential); ref == nil || ref.Reason != ReasonLogin {
 		t.Fatalf("second login: %+v", ref)
 	}
 	// Without limits in front, the admit calls do nothing.

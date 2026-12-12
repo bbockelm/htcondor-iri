@@ -24,6 +24,11 @@ type ThrottleOptions struct {
 	// LoginPaths are the URL paths limited as login requests: browser
 	// login and the issuer's endpoints.
 	LoginPaths []string
+	// SessionCookie and SessionPrefix name the web interface's session
+	// cookie and the paths that look it up. A request under the prefix
+	// with the cookie is charged to the account its session names (the
+	// web interface calls ratelimit.Admit). Empty: none.
+	SessionCookie, SessionPrefix string
 	// Logger; nil means slog.Default().
 	Logger *slog.Logger
 }
@@ -43,6 +48,7 @@ func Throttle(next http.Handler, in *ratelimit.Incoming, o ThrottleOptions) http
 		in:    in,
 		h:     &handler{deps: Deps{PublicURL: o.PublicURL, TrustedProxies: o.TrustedProxies}, log: o.Logger, sample: newRefusalSampler()},
 		login: map[string]bool{},
+		o:     o,
 	}
 	if t.h.log == nil {
 		t.h.log = slog.Default()
@@ -58,11 +64,12 @@ type throttle struct {
 	in    *ratelimit.Incoming
 	h     *handler // origin, problems and the refusal log
 	login map[string]bool
+	o     ThrottleOptions
 }
 
 func (t *throttle) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	addr := clientAddr(r, t.h.deps.TrustedProxies)
-	req, ref := t.in.Begin(addr, t.login[r.URL.Path], r.Header.Get("Authorization") != "")
+	req, ref := t.in.Begin(addr, t.login[r.URL.Path], t.credential(r))
 	if ref != nil {
 		t.h.refuse(w, r, ref)
 		return
@@ -70,6 +77,23 @@ func (t *throttle) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	sw := &statusWriter{ResponseWriter: w}
 	defer func() { req.End(sw.code()) }()
 	t.next.ServeHTTP(sw, r.WithContext(ratelimit.WithRequest(r.Context(), req)))
+}
+
+// credential is what r carries that the handler behind will attribute to
+// an account: a bearer token on the API's paths, or the session cookie on
+// the web interface's session paths. Elsewhere neither is looked at, so
+// the request is charged to its address.
+func (t *throttle) credential(r *http.Request) ratelimit.Credential {
+	p := r.URL.Path
+	if r.Header.Get("Authorization") != "" && (p == "/openapi.json" || p == "/api" || strings.HasPrefix(p, "/api/")) {
+		return ratelimit.Bearer
+	}
+	if t.o.SessionCookie != "" && t.o.SessionPrefix != "" && strings.HasPrefix(p, t.o.SessionPrefix) {
+		if c, err := r.Cookie(t.o.SessionCookie); err == nil && c.Value != "" {
+			return ratelimit.Session
+		}
+	}
+	return ratelimit.NoCredential
 }
 
 func newRefusalSampler() *ratelimit.Sampler { return ratelimit.NewSampler(10 * time.Second) }

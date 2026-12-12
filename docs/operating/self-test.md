@@ -35,7 +35,7 @@ htcondor-iri self-test -json                   # one JSON document: results, tim
 | `auth` | `<provider>/discovery`, `<provider>/jwks` | The discovery document or key set cannot be fetched, the discovery document names another issuer, or the key set holds no signing key. |
 | `auth` | `<provider>/clock` | This host's clock differs from the issuer's `Date` header by more than 5 seconds (warn) or more than the provider's `LEEWAY` (fail). |
 | `tls` | `listener` | No TLS and `IRI_PUBLIC_URL` is not `https` (off-host this fails: the schedd's host fetches the issuer's keys over HTTPS only). |
-| `tls` | `certificate`, `validity`, `name`, `chain` | The certificate and key do not load or match; it expires within 14 days or has expired; it does not name the host in `IRI_PUBLIC_URL`; its chain does not verify against this host's trust store (a private CA warns). Without `IRI_TLS_CERTIFICATE_FILE`, the certificate served at `IRI_PUBLIC_URL` is checked. |
+| `tls` | `certificate`, `validity`, `name`, `chain` | The certificate and key do not load or match; it expires within 14 days or has expired; it does not name the host in `IRI_PUBLIC_URL`; its chain does not verify against this host's trust store (a private CA warns). The pair is the one the server serves ([HTTPS](colocated.md#https)): from `IRI_TLS_CERTIFICATE_FILE` and `IRI_TLS_KEY_FILE`, or the host's `AUTH_SSL_SERVER_CERTFILE` and `AUTH_SSL_SERVER_KEYFILE` when those are unset; `certificate` fails when pairs are named and none is readable. With the TLS knobs set to nothing, the certificate served at `IRI_PUBLIC_URL` is checked. |
 | `issuer` | `keys`, `jwks` | Off-host: the keystore has no published key for an algorithm in `IRI_ISSUER_ALGORITHM` or `IRI_ISSUER_STANDBY_ALGORITHMS`, or no active signing key; `IRI_ISSUER_URL` does not serve the keystore's keys. |
 | `issuer` | `schedd-trust` | Off-host: the schedd did not accept a token from this issuer. The `schedd` check presents one, so this fails when the schedd cannot fetch the issuer's keys or its `CERTIFICATE_MAPFILE` does not map the issuer; the fix gives the mapfile line. |
 
@@ -77,7 +77,7 @@ end-to-end timeline:
   14:25:56.633  +    8.9s  deleted 3 task(s)
 ```
 
-The server is reached at `-url`, or at `IRI_PUBLIC_URL`, or at `IRI_LISTEN` on this host. Its certificate is checked against this host's trust store, `IRI_TLS_CERTIFICATE_FILE` and `-ca FILE`, for the host in `IRI_PUBLIC_URL`. `-timeout` (default `10m`) bounds the job; a job that does not finish in time is canceled. The token is sent only over `https`, or `http` to a loopback address.
+The server is reached at `-url`, or at `IRI_PUBLIC_URL`, or at `IRI_LISTEN` on this host. Its certificate is checked against this host's trust store, the certificate the server serves and `-ca FILE`, for the host in `IRI_PUBLIC_URL`. `-timeout` (default `10m`) bounds the job; a job that does not finish in time is canceled. The token is sent only over `https`, or `http` to a loopback address.
 
 ## Test tokens
 

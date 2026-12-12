@@ -24,7 +24,7 @@ The server is an HTCondor daemon with the subsystem name `IRI`. These knobs foll
 
 | Knob | Default | Meaning |
 |---|---|---|
-| `IRI_LOG` | | The server's log, such as `$(LOG)/iri/IriLog`. Under `condor_master` it is in a directory the server's account can write, as the log rotates there; the server creates a missing one. Empty: standard error, which `condor_master` sends to `/dev/null`. *Restart.* |
+| `IRI_LOG` | co-located: `$(LOG)/iri/IriLog`; off-host: none | The file the server appends its log to, in a directory the server's account can write, as the log rotates there; the server creates a missing one. Set to nothing: standard error, which `condor_master` sends to `/dev/null` and `htcondor-iri.service` to the journal. *Restart.* |
 | `IRI_DEBUG` | | Log levels, as for other daemons: a level (`D_FULLDEBUG`, `D_ALWAYS`) or per-destination levels. |
 | `IRI_AUDIT_LOG` | `$(LOG)/iri/IriAuditLog` | The audit journal ([Co-located: audit journal](colocated.md#audit-journal)). Defined but empty turns it off. *Restart.* |
 | `IRI_ADDRESS_FILE` | `$(LOG)/.iri_address` | Where the server writes its command address. HTCondor's tools (`condor_restart -daemon IRI`) find the server only when this knob is set; the `incident`, `event` and `issuer` commands read the default too. |
@@ -40,8 +40,8 @@ The server is an HTCondor daemon with the subsystem name `IRI`. These knobs foll
 | `IRI_LISTEN` | `:8443` | The address the server listens on, such as `:443`. A port below 1024 works when the server starts as root (under `condor_master`) and under the package's `htcondor-iri.service`, which grants `CAP_NET_BIND_SERVICE`. *Restart.* |
 | `IRI_PUBLIC_URL` | | The URL clients reach the server at, without `/api/v2`, such as `https://iri.example.org`. It appears in links and in the OpenAPI document. Empty: derived from each request ([Behind a reverse proxy](#behind-a-reverse-proxy)). |
 | `IRI_TRUSTED_PROXIES` | | IP addresses and CIDR networks, such as `127.0.0.1, 10.0.0.0/8`. A request from one of them is rate-limited as the client its `X-Forwarded-For` names and, with `IRI_PUBLIC_URL` empty, takes its URL from the `X-Forwarded-Host`, `X-Forwarded-Proto` and `X-Forwarded-Prefix` headers. Requests from any other address ignore those headers. |
-| `IRI_TLS_CERTIFICATE_FILE` | | PEM certificate chain. With `IRI_TLS_KEY_FILE`, the server serves HTTPS; set both or neither. *Restart.* |
-| `IRI_TLS_KEY_FILE` | | PEM private key. Read before the server gives up root. *Restart.* |
+| `IRI_TLS_CERTIFICATE_FILE` | `AUTH_SSL_SERVER_CERTFILE` | PEM certificate chains, a comma-separated list; the n-th goes with the n-th `IRI_TLS_KEY_FILE`, and the last pair whose files are readable is served. Set both knobs or neither; both set to nothing serve plain HTTP. When pairs are named and none is readable, the server does not start ([HTTPS](colocated.md#https)). *Restart.* |
+| `IRI_TLS_KEY_FILE` | `AUTH_SSL_SERVER_KEYFILE` | PEM private keys, a list like `IRI_TLS_CERTIFICATE_FILE`. Read before the server gives up root. *Restart.* |
 | `IRI_MAX_REQUEST_BYTES` | `1048576` | The largest JSON request body; a larger one answers `422`. An upload is bounded by `IRI_TASK_UPLOAD_SIZE_LIMIT` instead. |
 | `IRI_HTTP_READ_TIMEOUT` | `300` | Time to read a whole request, body included. *Restart.* |
 | `IRI_HTTP_WRITE_TIMEOUT` | `300` | Time from the end of a request's headers to the end of its answer. *Restart.* |
@@ -65,11 +65,13 @@ The [rate limits](#rate-limits) count a request from a trusted proxy as the clie
 
 The issuer's URL (`IRI_ISSUER_URL`), its discovery document and key set, and the tokens it signs never depend on a request.
 
-On the server's host, a proxy that terminates TLS on port 443 forwards to the server on another port:
+On the server's host, a proxy that terminates TLS on port 443 forwards to the server on another port, in plain HTTP:
 
 ```
 IRI_LISTEN = 127.0.0.1:8443
 IRI_TRUSTED_PROXIES = 127.0.0.1
+IRI_TLS_CERTIFICATE_FILE =
+IRI_TLS_KEY_FILE =
 ```
 
 ## Rate limits
@@ -80,7 +82,7 @@ Every request the server answers, the web interface and the issuer's endpoints i
 |---|---|---|
 | `IRI_RATE_LIMIT_GLOBAL_RATE`, `IRI_RATE_LIMIT_GLOBAL_BURST` | `500`, `1000` | Every request the server answers, all clients together. *Restart.* |
 | `IRI_RATE_LIMIT_IN_FLIGHT` | `256` | Requests in progress at once; past it, a request answers `503`. `0`: no cap. *Restart.* |
-| `IRI_RATE_LIMIT_CLIENT_RATE`, `IRI_RATE_LIMIT_CLIENT_BURST` | `20`, `200` | Each client's requests. A request whose token authenticates is counted for its account; any other, for the client's address. *Restart.* |
+| `IRI_RATE_LIMIT_CLIENT_RATE`, `IRI_RATE_LIMIT_CLIENT_BURST` | `20`, `200` | Each client's requests. An API request whose token authenticates, and a web interface request of a logged-in session, is counted for its account; any other, for the client's address. *Restart.* |
 | `IRI_RATE_LIMIT_WRITE_RATE`, `IRI_RATE_LIMIT_WRITE_BURST` | `5`, `50` | Each account's job submits, updates and cancels, filesystem operations (uploads among them) and task deletes, counted once the request is valid. *Restart.* |
 | `IRI_RATE_LIMIT_LOGIN_RATE`, `IRI_RATE_LIMIT_LOGIN_BURST` | `2`, `60` | Each address's requests to the web interface's login and the off-host issuer's discovery document and key set. *Restart.* |
 | `IRI_RATE_LIMIT_AUTH_FAILURE_RATE`, `IRI_RATE_LIMIT_AUTH_FAILURE_BURST` | `1`, `30` | Each address's requests answered `401` despite a token. Once spent, the address's requests with a token answer `429` until it refills. *Restart.* |
@@ -248,16 +250,18 @@ Co-located, the schedd host's `condor_master` starts the server:
 | `IRI` | `/usr/sbin/htcondor-iri` | The program. |
 | `IRI_ARGS` | `serve` | Its arguments. |
 
+The package's `60-htcondor-iri.conf` sets `IRI` and `IRI_ARGS`.
+
 ## HTCondor settings the server relies on
 
 | Knob | Where | Meaning |
 |---|---|---|
-| `SEC_PASSWORD_DIRECTORY` | server's host | Holds the signing key `POOL`. Co-located it signs IDTOKENs; off-host it seals the issuer's keys. |
-| `TRUST_DOMAIN`, `UID_DOMAIN` | co-located | The IDTOKENs' issuer and the domain of each user's identity, `<user>@$(UID_DOMAIN)`. |
+| `SEC_PASSWORD_DIRECTORY` | server's host | Holds the signing key `POOL`. Co-located it signs IDTOKENs: HTCondor's AP installation puts it there, and a CE's collector creates it. Off-host it seals the issuer's keys, and `issuer init` or the server's first start creates it. |
+| `TRUST_DOMAIN`, `UID_DOMAIN` | co-located | The IDTOKENs' issuer and the domain of each user's identity, `<user>@$(UID_DOMAIN)`. HTCondor's defaults (`$(UID_DOMAIN)`, `$(FULL_HOSTNAME)`) serve. |
+| `AUTH_SSL_SERVER_CERTFILE`, `AUTH_SSL_SERVER_KEYFILE` | server's host | The host's certificate, served when `IRI_TLS_CERTIFICATE_FILE` and `IRI_TLS_KEY_FILE` are unset. |
 | `COLLECTOR_HOST` | server's host | Where the schedd and htcondordb are located. |
-| `SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY` | schedd's host | Set to `1` ([htcondordb](htcondordb.md)). |
-| `HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER`, `HTCONDORDB_TABLE_IRI_EVENTS_OWNER` | schedd's host | `htcondor-iri@$(UID_DOMAIN)` ([htcondordb](htcondordb.md)). |
-| `HTCONDORDB_TABLE_IRI_ALLOCATIONS_OWNER`, `HTCONDORDB_TABLE_IRI_ALLOCATION_CHANGES_OWNER`, `HTCONDORDB_TABLE_IRI_USAGE_LEDGER_OWNER`, `HTCONDORDB_TABLE_IRI_USAGE_RUNNING_OWNER` | schedd's host | `htcondor-iri@$(UID_DOMAIN)` ([Allocations](allocations.md#tables)). |
+| `SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY` | schedd's host | Optional: `1` brings job states to htcondordb within a second ([htcondordb](htcondordb.md)). |
+| `HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER`, `HTCONDORDB_TABLE_IRI_EVENTS_OWNER`, `HTCONDORDB_TABLE_IRI_ALLOCATIONS_OWNER`, `HTCONDORDB_TABLE_IRI_ALLOCATION_CHANGES_OWNER`, `HTCONDORDB_TABLE_IRI_USAGE_LEDGER_OWNER`, `HTCONDORDB_TABLE_IRI_USAGE_RUNNING_OWNER` | schedd's host | `htcondor-iri@$(UID_DOMAIN)`, set by the package's `60-htcondor-iri.conf` ([htcondordb](htcondordb.md), [Allocations](allocations.md#tables)). |
 | `START_LOCAL_UNIVERSE` | CE | Admits the task jobs ([HTCondor-CE](ce.md#let-task-jobs-run-in-the-local-universe)), and off-host the route-check jobs ([Off-host](offhost.md#on-the-ce)). |
 | `CERTIFICATE_MAPFILE`, `SCITOKENS_SERVER_AUDIENCE` | AP, off-host | Trust the issuer ([Off-host](offhost.md#on-the-ap)). |
 | `SCITOKENS_SERVER_AUDIENCE`, `HTCONDORDB.SEC_DEFAULT_AUTHENTICATION_METHODS` | CE, off-host | Trust the issuer; the mapfile line goes in `/etc/condor-ce/mapfiles.d/` ([Off-host](offhost.md#on-the-ce)). |

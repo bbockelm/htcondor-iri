@@ -12,6 +12,7 @@ import (
 	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 	"github.com/bbockelm/htcondor-iri/iri"
 	"github.com/bbockelm/htcondor-iri/issuer"
+	"github.com/bbockelm/htcondor-iri/webui"
 )
 
 // webLoginPaths are the web interface's login routes, limited as login
@@ -59,7 +60,8 @@ func (l *limits) attach(conn *conditionalConn) {
 
 // wrap puts the request limits in front of h, everything the server
 // serves. The issuer's endpoints (off-host) and the web interface's login
-// routes take the login limit.
+// routes take the login limit, and its session routes are counted for the
+// session's account.
 func (l *limits) wrap(h http.Handler, cfg *config.Config, iss *issuer.Issuer, log *slog.Logger) http.Handler {
 	login := append([]string(nil), webLoginPaths...)
 	if iss != nil {
@@ -69,6 +71,8 @@ func (l *limits) wrap(h http.Handler, cfg *config.Config, iss *issuer.Issuer, lo
 		PublicURL:      cfg.PublicURL,
 		TrustedProxies: cfg.TrustedProxies,
 		LoginPaths:     login,
+		SessionCookie:  webui.SessionCookie,
+		SessionPrefix:  webui.SessionPrefix,
 		Logger:         log,
 	})
 }

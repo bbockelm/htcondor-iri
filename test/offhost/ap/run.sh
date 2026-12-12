@@ -121,15 +121,21 @@ install -d -o alice -g alice -m 0755 /home/alice/iri-offhost'
 poll 180 "AP ready" docker exec $AP bash -c \
     '[[ -n "$(condor_status -schedd -af Name)" && -n "$(condor_status -af Name)" ]]'
 
-# The remote: its own signing key (the keystore's key-encryption key).
+# The remote: the package's empty SEC_PASSWORD_DIRECTORY. issuer init
+# creates the host's signing key (the keystore's key-encryption key) in it.
 docker exec -u 0 $REMOTE bash -ec '
-install -d -o htcondor-iri -g htcondor-iri -m 0700 /var/lib/condor-remote/passwords.d
-test -s /var/lib/condor-remote/passwords.d/POOL || head -c 48 /dev/urandom > /var/lib/condor-remote/passwords.d/POOL
-chown htcondor-iri: /var/lib/condor-remote/passwords.d/POOL
-chmod 0600 /var/lib/condor-remote/passwords.d/POOL'
+install -d -o htcondor-iri -g htcondor-iri -m 0700 /var/lib/condor-remote/passwords.d'
+had_key=$(docker exec -u 0 $REMOTE bash -c 'test -e /var/lib/condor-remote/passwords.d/POOL && echo yes || echo no')
 
 echo "== htcondor-iri issuer init (remote)"
 docker exec -u htcondor-iri $REMOTE /usr/sbin/htcondor-iri issuer init | tee "$out/schedd-config.txt"
+pool=$(docker exec -u 0 $REMOTE stat -c '%U:%a:%s' /var/lib/condor-remote/passwords.d/POOL 2>&1 || true)
+if [[ "$pool" == "htcondor-iri:600:64" ]] &&
+    { [[ $had_key == yes ]] || grep -q "generated this host's signing key /var/lib/condor-remote/passwords.d/POOL" "$out/schedd-config.txt"; }; then
+    result signing-key PASS "issuer init created the host's signing key: POOL $pool (had one before: $had_key)"
+else
+    result signing-key FAIL "POOL after issuer init: $pool (had one before: $had_key)"
+fi
 line=$(docker exec -u htcondor-iri $REMOTE /usr/sbin/htcondor-iri issuer schedd-config -mapfile-line)
 echo "mapfile line: $line"
 grep -qF -- "$line" "$out/schedd-config.txt"
@@ -303,7 +309,7 @@ result root-start $rootstart "$why"
 docker exec $REMOTE cat /tmp/iri-serve-root.log > "$out/serve-root.log" || true
 
 # Verdict: every expected result present and PASS.
-expected=(no-capability service-start issuer-https locate submit cross-user service-scope complete output-file schedd-log no-fallback sign-es256 drop-p256 p256-unpublished refused refused-nothing-queued root-start)
+expected=(signing-key no-capability service-start issuer-https locate submit cross-user service-scope complete output-file schedd-log no-fallback sign-es256 drop-p256 p256-unpublished refused refused-nothing-queued root-start)
 rc=0
 for t in "${expected[@]}"; do
     s=$(python3 -c 'import json,sys

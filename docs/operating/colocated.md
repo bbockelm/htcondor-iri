@@ -4,40 +4,24 @@ In the co-located topology (`IRI_TOPOLOGY = COLOCATED`, the default) the server 
 
 ## Before you start
 
-- The AP runs htcondordb in ScheddSync mode ([htcondordb](htcondordb.md)).
-- The AP has a signing key, `$(SEC_PASSWORD_DIRECTORY)/POOL`, and sets `TRUST_DOMAIN` and `UID_DOMAIN`:
-
-  ```sh
-  condor_config_val SEC_PASSWORD_DIRECTORY TRUST_DOMAIN UID_DOMAIN
-  sudo ls -l $(condor_config_val SEC_PASSWORD_DIRECTORY)/POOL
-  ```
-
+- The AP is installed as HTCondor's [Administrative Quick Start Guide](https://htcondor.readthedocs.io/en/latest/getting-htcondor/admin-quick-start.html) sets one up. That gives it the signing key the server signs IDTOKENs with, `$(SEC_PASSWORD_DIRECTORY)/POOL`: `get_htcondor` stores the pool password there, and on a single-machine pool the collector creates it. `sudo ls $(condor_config_val SEC_PASSWORD_DIRECTORY)` lists it.
 - The schedd accepts `IDTOKENS` for `READ` and `WRITE`, as it does with `use security:recommended`. Nothing else in the AP's security configuration changes: the server leaves `FS` out of the methods it offers, so the schedd authenticates each request as the mapped user, not as the server.
-- htcondor-iri is [installed](install.md) and the `htcondor-iri` account exists.
-- A TLS certificate and key for `https://iri.example.org`, readable by root.
+- The AP runs htcondordb in ScheddSync mode ([htcondordb](htcondordb.md)).
+- htcondor-iri is [installed](install.md).
+- A TLS certificate for `https://iri.example.org`. The server uses the AP's HTCondor host certificate (`AUTH_SSL_SERVER_CERTFILE`, `AUTH_SSL_SERVER_KEYFILE`) unless `IRI_TLS_CERTIFICATE_FILE` and `IRI_TLS_KEY_FILE` name another; root must be able to read it ([HTTPS](#https)).
 
 ## Configure
 
-Put this in `/etc/condor/config.d/90-htcondor-iri.conf`. The package's `60-htcondor-iri.conf` already sets `IRI`, `IRI_ARGS`, `DC_DAEMON_LIST`, `IRI_ADDRESS_FILE`, `IRI_LOG` and `IRI_AUDIT_LOG` to these values:
+Put this in `/etc/condor/config.d/90-htcondor-iri.conf`. The package's `60-htcondor-iri.conf` sets `IRI`, `IRI_ARGS`, `DC_DAEMON_LIST` and `IRI_ADDRESS_FILE`, and gives htcondordb's incident and event tables to the server ([htcondordb](htcondordb.md)); the server logs to `$(LOG)/iri/IriLog`, with its audit journal beside it.
 
 ```
-# Started by condor_master. Its standard error is /dev/null, so it logs to IRI_LOG.
 DAEMON_LIST = $(DAEMON_LIST) IRI
-DC_DAEMON_LIST = +IRI
-IRI = /usr/sbin/htcondor-iri
-IRI_ARGS = serve
-IRI_ADDRESS_FILE = $(LOG)/.iri_address
-IRI_LOG = $(LOG)/iri/IriLog
-IRI_AUDIT_LOG = $(LOG)/iri/IriAuditLog
 # The server's collector ad is sent as htcondor-iri; the collector takes
 # ads other than the standard daemons' at DAEMON.
 COLLECTOR.ALLOW_DAEMON = $(ALLOW_DAEMON) htcondor-iri@$(UID_DOMAIN)
 
-IRI_BACKEND = AP
 IRI_LISTEN = :443
 IRI_PUBLIC_URL = https://iri.example.org
-IRI_TLS_CERTIFICATE_FILE = /etc/htcondor-iri/tls.crt
-IRI_TLS_KEY_FILE = /etc/htcondor-iri/tls.key
 
 IRI_FACILITY_NAME = Example Facility
 IRI_FACILITY_SHORT_NAME = example
@@ -57,16 +41,6 @@ IRI_AUTH_cilogon_MAPFILE = /etc/htcondor-iri/cilogon.map
 
 IRI_ACCOUNT_SOURCE = htcondor
 IRI_ACCOUNT_PROJECT_MAP = /etc/condor/projects.map
-
-# Job and task states reach htcondordb within about a second.
-SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY = 1
-# Only the server may write its incidents, events and allocations.
-HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = htcondor-iri@$(UID_DOMAIN)
-HTCONDORDB_TABLE_IRI_EVENTS_OWNER = htcondor-iri@$(UID_DOMAIN)
-HTCONDORDB_TABLE_IRI_ALLOCATIONS_OWNER = htcondor-iri@$(UID_DOMAIN)
-HTCONDORDB_TABLE_IRI_ALLOCATION_CHANGES_OWNER = htcondor-iri@$(UID_DOMAIN)
-HTCONDORDB_TABLE_IRI_USAGE_LEDGER_OWNER = htcondor-iri@$(UID_DOMAIN)
-HTCONDORDB_TABLE_IRI_USAGE_RUNNING_OWNER = htcondor-iri@$(UID_DOMAIN)
 ```
 
 `IRI_FACILITY_SHORT_NAME` is part of every resource id: changing it changes them all.
@@ -108,7 +82,7 @@ Then run a client tool as a user would ([Client tools](../using/clients.md)): a 
 
 ## How the server runs
 
-- It starts as root and, in this order, prepares `$(LOG)/iri` for its log and audit journal, reads the signing key and the TLS key pair, binds `IRI_LISTEN`, and then runs as `htcondor-iri` (`IRI_SERVICE_USER`) for good, with no way back to root. `IRI_DROP_PRIVILEGES = false` keeps it root.
+- It starts as root and, in this order, prepares `$(LOG)/iri` for its log (`IRI_LOG`, default `$(LOG)/iri/IriLog`; set to nothing for standard error) and audit journal, reads the signing key and the TLS key pair, binds `IRI_LISTEN`, and then runs as `htcondor-iri` (`IRI_SERVICE_USER`) for good, with no way back to root. `IRI_DROP_PRIVILEGES = false` keeps it root.
 - For each request it signs a short-lived IDTOKEN for `<user>@$(UID_DOMAIN)` and talks to the schedd with it, so the job's `Owner` and every permission check come from the schedd.
 - Filesystem operations run as local-universe jobs owned by the user, executing `/usr/sbin/htcondor-iri fsop <op>` on the AP. The server itself opens no user files.
 
@@ -132,6 +106,8 @@ Every `UPDATE_INTERVAL` the server sends an ad with `MyType = "IRI"` to the coll
 | `IriRequests`, `IriServerErrors`, `IriAuthRefused` | Requests since start, those answered `5xx`, and those refused `401`. |
 | `IriScheddReachable`, `IriScheddError` | Whether the schedd answered the last probe (every minute). |
 | `IriHTCondorDBDiscovered`, `IriHTCondorDBReachable`, `IriHTCondorDBError` | What the server last saw of htcondordb. |
+| `IriRequestsThrottled`, `IriRequestsThrottled_<reason>`, `IriRequestsInFlight`, `IriRateLimitClients`, `IriRateLimitEvictions` | The request limits ([configuration](configuration.md)): requests refused `429` or `503`, in total and by limit, and the clients tracked. |
+| `IriScheddCalls`, `IriScheddCallsWaited`, `IriScheddCallsBusy`, `IriScheddCallsInFlight`, `IriScheddCallWaitSeconds`, and the same for `IriHTCondorDB` | The server's calls to the schedd and to htcondordb under their limits. |
 | `IriRestartNeeded` | Changed settings that wait for a restart. |
 
 `IRI_ADVERTISE = false` sends no ad.
@@ -158,6 +134,29 @@ Read the journal with golang-htcondor's `htcondor-audit`, from the file or from 
 ```sh
 sudo htcondor-audit verify /var/log/condor/iri/IriAuditLog*
 sudo htcondor-audit cat -remote "$(head -1 /var/log/condor/.iri_address)"
+```
+
+## HTTPS
+
+The server serves HTTPS with the first of these that applies:
+
+1. `IRI_TLS_CERTIFICATE_FILE` and `IRI_TLS_KEY_FILE`, when either is set.
+2. The AP's HTCondor host certificate, `AUTH_SSL_SERVER_CERTFILE` and `AUTH_SSL_SERVER_KEYFILE`.
+
+Each is a comma-separated list, as HTCondor's are: the n-th certificate goes with the n-th key, and of the pairs whose files exist and are readable the server takes the last, the one the AP's daemons present. When pairs are named and none is readable, `config check` fails and the server does not start. `config check` prints the pair it takes, and warns when the certificate does not name the host of `IRI_PUBLIC_URL`.
+
+For a certificate other than the AP's:
+
+```
+IRI_TLS_CERTIFICATE_FILE = /etc/htcondor-iri/tls.crt
+IRI_TLS_KEY_FILE = /etc/htcondor-iri/tls.key
+```
+
+Both set to nothing serve plain HTTP, for a TLS proxy in front ([Behind a reverse proxy](configuration.md#behind-a-reverse-proxy)):
+
+```
+IRI_TLS_CERTIFICATE_FILE =
+IRI_TLS_KEY_FILE =
 ```
 
 ## Filesystem resources

@@ -5,7 +5,8 @@ With `IRI_BACKEND = CE` the server fronts an HTCondor-CE. Each job becomes a sou
 ## Before you start
 
 - htcondordb runs on the CE in ScheddSync mode, mirroring the CE's schedd ([htcondordb](htcondordb.md)).
-- The CE has a signing key in `$(SEC_PASSWORD_DIRECTORY)` and sets `TRUST_DOMAIN` and `UID_DOMAIN` (`condor_ce_config_val` reads them).
+- The CE's signing key, `/etc/condor-ce/passwords.d/POOL`, signs the server's IDTOKENs. The CE's collector creates it.
+- The CE's host certificate, `/etc/grid-security/hostcert.pem` and `hostkey.pem`, is valid for `https://iri.example.org`. The server uses it, as it uses an AP's ([HTTPS](colocated.md#https)), unless `IRI_TLS_CERTIFICATE_FILE` and `IRI_TLS_KEY_FILE` name another.
 - The CE's routes send each batch queue's jobs where they belong. The server asks the router before every submit and refuses a job that no route matches.
 - htcondor-iri is [installed](install.md) at `/usr/sbin/htcondor-iri`.
 
@@ -15,18 +16,10 @@ The server reads the CE's configuration, so its knobs go in `/etc/condor-ce/conf
 
 ```
 DAEMON_LIST = $(DAEMON_LIST), IRI
-DC_DAEMON_LIST = +IRI
-IRI = /usr/sbin/htcondor-iri
-IRI_ARGS = serve
-IRI_ADDRESS_FILE = $(LOG)/.iri_address
-IRI_LOG = $(LOG)/iri/IriLog
-IRI_AUDIT_LOG = $(LOG)/iri/IriAuditLog
 
 IRI_BACKEND = CE
 IRI_LISTEN = :443
 IRI_PUBLIC_URL = https://iri.example.org
-IRI_TLS_CERTIFICATE_FILE = /etc/grid-security/hostcert.pem
-IRI_TLS_KEY_FILE = /etc/grid-security/hostkey.pem
 
 IRI_FACILITY_NAME = Example Facility
 IRI_FACILITY_SHORT_NAME = example
@@ -48,11 +41,9 @@ IRI_AUTH_cilogon_AUDIENCE = https://iri.example.org
 IRI_AUTH_cilogon_MAPFILE = /etc/htcondor-iri/cilogon.map
 
 IRI_ACCOUNT_SOURCE = slurm
-
-SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY = 1
-HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = htcondor-iri@$(UID_DOMAIN)
-HTCONDORDB_TABLE_IRI_EVENTS_OWNER = htcondor-iri@$(UID_DOMAIN)
 ```
+
+The package's `60-htcondor-iri.conf` in the same directory sets `IRI`, `IRI_ARGS`, `DC_DAEMON_LIST` and `IRI_ADDRESS_FILE`, and gives htcondordb's incident and event tables to the server ([htcondordb](htcondordb.md)); the server logs to `/var/log/condor-ce/iri/IriLog` (`IRI_LOG`).
 
 ### Accept the server's IDTOKENs
 

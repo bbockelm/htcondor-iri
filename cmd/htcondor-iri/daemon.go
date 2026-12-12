@@ -377,8 +377,9 @@ var restartOnly = []struct {
 	{"IRI_SCHEDD_ADDRESS", func(c *config.Config) any { return c.ScheddAddress }, func(d, s *config.Config) { d.ScheddAddress = s.ScheddAddress }},
 	{"IRI_HTCONDORDB_ADDRESS", func(c *config.Config) any { return c.HTCondorDBAddress }, func(d, s *config.Config) { d.HTCondorDBAddress = s.HTCondorDBAddress }},
 	{"IRI_LISTEN", func(c *config.Config) any { return c.Listen }, func(d, s *config.Config) { d.Listen = s.Listen }},
-	{"IRI_TLS_CERTIFICATE_FILE", func(c *config.Config) any { return c.TLSCertFile }, func(d, s *config.Config) { d.TLSCertFile = s.TLSCertFile }},
-	{"IRI_TLS_KEY_FILE", func(c *config.Config) any { return c.TLSKeyFile }, func(d, s *config.Config) { d.TLSKeyFile = s.TLSKeyFile }},
+	{"IRI_TLS_*", tlsSettings, func(d, s *config.Config) {
+		d.TLSCertFile, d.TLSKeyFile, d.TLSSource, d.TLSProblem = s.TLSCertFile, s.TLSKeyFile, s.TLSSource, s.TLSProblem
+	}},
 	{"IRI_HTTP_READ_TIMEOUT", func(c *config.Config) any { return c.HTTP.ReadTimeout }, func(d, s *config.Config) { d.HTTP.ReadTimeout = s.HTTP.ReadTimeout }},
 	{"IRI_HTTP_WRITE_TIMEOUT", func(c *config.Config) any { return c.HTTP.WriteTimeout }, func(d, s *config.Config) { d.HTTP.WriteTimeout = s.HTTP.WriteTimeout }},
 	{"IRI_HTTP_IDLE_TIMEOUT", func(c *config.Config) any { return c.HTTP.IdleTimeout }, func(d, s *config.Config) { d.HTTP.IdleTimeout = s.HTTP.IdleTimeout }},
@@ -398,6 +399,21 @@ var restartOnly = []struct {
 	{"IRI_ALLOCATION_*", func(c *config.Config) any { return c.Allocations }, func(d, s *config.Config) { d.Allocations = s.Allocations }},
 	{"IRI_RATE_LIMIT_*", func(c *config.Config) any { return c.Limits }, func(d, s *config.Config) { d.Limits = s.Limits }},
 	{"IRI_ISSUER_*", issuerSettings, func(d, s *config.Config) { d.Issuer = s.Issuer }},
+}
+
+// tlsSettings are the knobs the TLS key pair comes from, as configured:
+// which pair they resolve to depends on what the reading account can
+// open, and after the drop the server cannot open the key it serves.
+func tlsSettings(c *config.Config) any {
+	var out [4]string
+	for i, k := range []string{"IRI_TLS_CERTIFICATE_FILE", "IRI_TLS_KEY_FILE", "AUTH_SSL_SERVER_CERTFILE", "AUTH_SSL_SERVER_KEYFILE"} {
+		v, ok := c.Param(k)
+		if ok {
+			v = "=" + v
+		}
+		out[i] = v
+	}
+	return out
 }
 
 // issuerSettings are the issuer's settings, which matter only off-host.

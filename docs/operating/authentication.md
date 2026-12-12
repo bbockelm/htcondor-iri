@@ -56,7 +56,7 @@ IRI_AUTH_cilogon_AUDIENCE = https://iri.example.org
 IRI_AUTH_cilogon_MAPFILE = /etc/htcondor-iri/cilogon.map
 ```
 
-`AUDIENCE` is the audience the issuer puts in tokens for this server; for CILogon, the one set on the CILogon client registered for it.
+`AUDIENCE` is the audience the issuer puts in tokens for this server. For CILogon, register a client at [cilogon.org/oauth2/register](https://cilogon.org/oauth2/register) ([CILogon's client registration documentation](https://www.cilogon.org/oidc#h.p_ID_38)); CILogon approves each registration by hand. The form has no audience field: ask CILogon (help@cilogon.org) for JWT access tokens whose `aud` is `https://iri.example.org`.
 
 The token must carry `sub`. The server looks up `<iss>,<sub>` in the HTCondor mapfile `MAPFILE` under the method `SCITOKENS` (`MAPFILE_METHOD`), the form HTCondor uses for SciTokens:
 

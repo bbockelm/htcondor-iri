@@ -151,18 +151,24 @@ func TestIssuerCLIRefusals(t *testing.T) {
 		t.Errorf("co-located: %d %q", code, errs)
 	}
 
-	// No signing key to seal with: refused, and no keystore is created.
+	// A keystore whose signing key is gone: refused, and no new signing
+	// key is made in its place.
 	conf := remoteConfig(t, "")
+	if code, _, errs := runCmd("issuer", "init", "-config", conf); code != 0 {
+		t.Fatalf("init: %s", errs)
+	}
 	pw := filepath.Join(filepath.Dir(conf), "passwords.d", "POOL")
 	if err := os.Remove(pw); err != nil {
 		t.Fatal(err)
 	}
-	code, _, errs := runCmd("issuer", "init", "-config", conf)
-	if code != 1 || !strings.Contains(errs, "SEC_PASSWORD_DIRECTORY") {
-		t.Errorf("no signing key: %d %q", code, errs)
-	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(conf), "state", "issuer.json")); !os.IsNotExist(err) {
-		t.Errorf("keystore created without a signing key: %v", err)
+	for _, sub := range []string{"init", "list"} {
+		code, _, errs := runCmd("issuer", sub, "-config", conf)
+		if code != 1 || !strings.Contains(errs, "SEC_PASSWORD_DIRECTORY") {
+			t.Errorf("%s with the signing key gone: %d %q", sub, code, errs)
+		}
+		if _, err := os.Stat(pw); !os.IsNotExist(err) {
+			t.Errorf("%s made a signing key in place of the lost one: %v", sub, err)
+		}
 	}
 
 	// A different signing key cannot open the keystore, and nothing is
@@ -177,6 +183,92 @@ func TestIssuerCLIRefusals(t *testing.T) {
 	}
 	if code, _, errs := runCmd("issuer", "list", "-config", conf); code != 1 || !strings.Contains(errs, "cannot be opened") {
 		t.Errorf("wrong signing key: %d %q", code, errs)
+	}
+}
+
+// A fresh off-host host has no signing key: init and serve make one, as
+// HTCondor's collector makes POOL, and seal the new keystore with it. list
+// does not.
+func TestHostSigningKeyAtFirstNeed(t *testing.T) {
+	for _, first := range []string{"init", "serve"} {
+		conf := remoteConfig(t, "")
+		dir := filepath.Dir(conf)
+		pw := filepath.Join(dir, "passwords.d")
+		if err := os.RemoveAll(pw); err != nil {
+			t.Fatal(err)
+		}
+		pool := filepath.Join(pw, "POOL")
+
+		if code, _, errs := runCmd("issuer", "list", "-config", conf); code != 1 || !strings.Contains(errs, "SEC_PASSWORD_DIRECTORY") {
+			t.Errorf("%s: list with no signing key: %d %q", first, code, errs)
+		}
+		if _, err := os.Stat(pool); !os.IsNotExist(err) {
+			t.Fatalf("%s: list made a signing key: %v", first, err)
+		}
+
+		switch first {
+		case "init":
+			code, out, errs := runCmd("issuer", "init", "-config", conf)
+			if code != 0 || !strings.Contains(out, "generated this host's signing key "+pool) || !strings.Contains(out, "generated a RS256 key") {
+				t.Fatalf("init: %d %s %s", code, out, errs)
+			}
+		case "serve":
+			cfg, err := config.LoadFile(conf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var log strings.Builder
+			_, closeIssuer, err := remoteIssuer(context.Background(), cfg, slog.New(slog.NewTextHandler(&log, nil)), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			closeIssuer()
+			if !strings.Contains(log.String(), "generated this host's signing key") || !strings.Contains(log.String(), pool) {
+				t.Errorf("serve's log does not name the new signing key:\n%s", log.String())
+			}
+		}
+
+		for path, mode := range map[string]os.FileMode{pw: 0o700, pool: 0o600} {
+			st, err := os.Stat(path)
+			if err != nil {
+				t.Fatalf("%s: %v", first, err)
+			}
+			if st.Mode().Perm() != mode {
+				t.Errorf("%s: %s has mode %v, want %v", first, path, st.Mode().Perm(), mode)
+			}
+		}
+		key, err := os.ReadFile(pool)
+		if err != nil || len(key) != 64 {
+			t.Fatalf("%s: POOL holds %d bytes (%v), want 64", first, len(key), err)
+		}
+
+		// The keystore is sealed with it: a second run opens it and makes
+		// nothing new, and the key is the one written.
+		code, out, errs := runCmd("issuer", "init", "-config", conf)
+		if code != 0 || strings.Contains(out, "signing key") || !strings.Contains(out, "already holds keys") {
+			t.Errorf("%s: second init: %d %s %s", first, code, out, errs)
+		}
+		if again, _ := os.ReadFile(pool); string(again) != string(key) {
+			t.Errorf("%s: the signing key changed", first)
+		}
+		code, out, _ = runCmd("issuer", "list", "-config", conf)
+		if code != 0 || !strings.Contains(out, "sealed by: POOL") {
+			t.Errorf("%s: list: %d %s", first, code, out)
+		}
+	}
+}
+
+// The key is written as HTCondor writes one: scrambled with 0xDEADBEEF, so
+// HTCondor and golang-htcondor read back the random bytes.
+func TestScrambleSigningKey(t *testing.T) {
+	key := []byte{0x00, 0x01, 0xff, 0x10, 0x20}
+	got := scrambleSigningKey(key)
+	want := []byte{0xDE, 0xAC, 0x41, 0xFF, 0xFE}
+	if string(got) != string(want) {
+		t.Errorf("scrambled = %x, want %x", got, want)
+	}
+	if string(scrambleSigningKey(got)) != string(key) {
+		t.Error("scrambling twice does not give the key back")
 	}
 }
 
@@ -243,7 +335,6 @@ func TestIssuerScheddConfigCE(t *testing.T) {
 		"\n" + wantLine + "\n",
 		"\nSCITOKENS_SERVER_AUDIENCE = $(SCITOKENS_SERVER_AUDIENCE) ap.example.org\n",
 		"\nHTCONDORDB.SEC_DEFAULT_AUTHENTICATION_METHODS = $(SEC_DEFAULT_AUTHENTICATION_METHODS), SCITOKENS\n",
-		"\nHTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = htcondor-iri@$(UID_DOMAIN)\n",
 		"\n" + start + "\n",
 		"condor_ce_reconfig", "/etc/condor-ce/mapfiles.d/",
 	} {
@@ -266,8 +357,40 @@ func TestIssuerScheddConfigCE(t *testing.T) {
 		}
 		cfgLines++
 	}
-	if cfgLines != 6 {
-		t.Errorf("%d configuration lines, want 6:\n%s", cfgLines, out)
+	if cfgLines != 3 {
+		t.Errorf("%d configuration lines, want 3:\n%s", cfgLines, out)
+	}
+	// The package's 60-htcondor-iri.conf gives htcondordb's tables to
+	// htcondor-iri; schedd-config names another service account itself.
+	if strings.Contains(out, "_OWNER") {
+		t.Errorf("schedd-config repeats the packaged table owners:\n%s", out)
+	}
+	pkg60, err := os.ReadFile(filepath.Join("..", "..", "packaging", "condor-ce", "60-htcondor-iri.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkgAP, err := os.ReadFile(filepath.Join("..", "..", "packaging", "condor", "60-htcondor-iri.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := remoteConfig(t, "IRI_BACKEND = CE\nIRI_SERVICE_USER = iri\n")
+	code, otherOut, errs := runCmd("issuer", "schedd-config", "-config", other)
+	if code != 0 {
+		t.Fatalf("schedd-config with IRI_SERVICE_USER = iri: %d %s", code, errs)
+	}
+	if len(ownedTables) != 6 {
+		t.Errorf("%d owned tables, want 6", len(ownedTables))
+	}
+	for _, table := range ownedTables {
+		knob := "HTCONDORDB_TABLE_" + strings.ToUpper(table) + "_OWNER = "
+		for name, pkg := range map[string][]byte{"CE": pkg60, "AP": pkgAP} {
+			if !strings.Contains(string(pkg), "\n"+knob+"htcondor-iri@$(UID_DOMAIN)\n") {
+				t.Errorf("the %s package's 60-htcondor-iri.conf lacks %s", name, knob)
+			}
+		}
+		if !strings.Contains(otherOut, "\n"+knob+"iri@$(UID_DOMAIN)\n") {
+			t.Errorf("schedd-config with IRI_SERVICE_USER = iri lacks %siri@$(UID_DOMAIN):\n%s", knob, otherOut)
+		}
 	}
 
 	pkg, err := os.ReadFile(filepath.Join("..", "..", "packaging", "condor-ce", "62-htcondor-iri-offhost.conf"))

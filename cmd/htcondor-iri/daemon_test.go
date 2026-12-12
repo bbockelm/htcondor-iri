@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -76,7 +77,7 @@ func TestLiveConfig(t *testing.T) {
 	if _, pending := liveConfig(started, started); len(pending) != 0 {
 		t.Errorf("unchanged configuration has pending settings %q", pending)
 	}
-	if len(restartOnly) != 27 {
+	if len(restartOnly) != 26 {
 		t.Errorf("%d restart-only settings", len(restartOnly))
 	}
 }
@@ -101,6 +102,8 @@ func TestServeStandalone(t *testing.T) {
 			"IRI_LOG = $(LOG)/IriLog\n" +
 			"IRI_LISTEN = " + listen + "\n" +
 			"IRI_STATUS_STORE = memory\n" +
+			"IRI_TLS_CERTIFICATE_FILE =\n" +
+			"IRI_TLS_KEY_FILE =\n" +
 			"IRI_STATE_DIR = " + dir + "\n" +
 			"IRI_FACILITY_NAME = " + name + "\n" +
 			"IRI_FACILITY_SHORT_NAME = test\n"
@@ -400,5 +403,38 @@ func TestAugment(t *testing.T) {
 		if !ok || e.String() != want {
 			t.Errorf("%s = %v, want %s", attr, e, want)
 		}
+	}
+}
+
+// TestLiveConfigTLSAfterDrop: after the drop the server cannot open the
+// key it serves, so a reread resolves no pair; with the TLS knobs
+// unchanged that is not a pending change, and the running pair stays.
+func TestLiveConfigTLSAfterDrop(t *testing.T) {
+	knobs := params{"IRI_FACILITY_NAME": "Test", "IRI_FACILITY_SHORT_NAME": "test",
+		"AUTH_SSL_SERVER_CERTFILE": "/etc/condor/host.crt", "AUTH_SSL_SERVER_KEYFILE": "/etc/condor/host.key"}
+	started, err := config.FromParams(knobs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started.TLSCertFile, started.TLSKeyFile, started.TLSProblem = "/etc/condor/host.crt", "/etc/condor/host.key", ""
+	cur, err := config.FromParams(knobs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur.TLSProblem == "" {
+		t.Fatal("the test expects the pair to be unreadable here")
+	}
+	merged, pending := liveConfig(started, cur)
+	if len(pending) != 0 || merged.TLSCertFile != started.TLSCertFile || merged.TLSProblem != "" {
+		t.Errorf("pending %q, merged %q %q", pending, merged.TLSCertFile, merged.TLSProblem)
+	}
+	off := maps.Clone(knobs)
+	off["IRI_TLS_CERTIFICATE_FILE"], off["IRI_TLS_KEY_FILE"] = "", ""
+	cur, err = config.FromParams(off)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, pending := liveConfig(started, cur); !slices.Equal(pending, []string{"IRI_TLS_*"}) {
+		t.Errorf("turning TLS off is not pending: %q", pending)
 	}
 }

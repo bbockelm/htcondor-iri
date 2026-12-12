@@ -56,6 +56,11 @@ cat >"$slot/config.d/tasks.conf" <<'EOF'
 IRI_FACILITY_NAME = IRI test AP
 IRI_FACILITY_SHORT_NAME = iriap
 IRI_LISTEN = 0.0.0.0:8443
+# Plain HTTP: the tests do not use the AP's HTCondor host certificate.
+IRI_TLS_CERTIFICATE_FILE =
+IRI_TLS_KEY_FILE =
+# run.sh sends standard error to the log file itself.
+IRI_LOG =
 IRI_FILESYSTEMS = home
 IRI_FILESYSTEM_home_ROOT = /home
 IRI_FILESYSTEM_home_LOGICAL_NAME = home

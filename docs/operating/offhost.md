@@ -21,26 +21,12 @@ What differs from a [co-located](colocated.md) deployment:
 iri() { sudo -u htcondor-iri env CONDOR_CONFIG=/etc/htcondor-iri/condor_config htcondor-iri "$@"; }
 ```
 
-The host needs a signing key of its own. It encrypts the issuer's private keys at rest and is never sent anywhere:
-
-```sh
-sudo -u htcondor-iri sh -c 'umask 077; head -c 48 /dev/urandom > /etc/htcondor-iri/passwords.d/POOL'
-```
-
-Back it up. Without it the issuer's keys cannot be opened, and the server refuses to start rather than make new ones.
-
-Put this in `/etc/htcondor-iri/config.d/90-htcondor-iri.conf`:
+Put this in `/etc/htcondor-iri/config.d/90-htcondor-iri.conf`; the package's `condor_config` already sets `IRI_TOPOLOGY = REMOTE`:
 
 ```
 # The pool the AP belongs to.
 COLLECTOR_HOST = cm.example.org
-# Trust the AP's host certificate in the SCITOKENS handshake.
-AUTH_SSL_CLIENT_CAFILE = /etc/pki/tls/certs/ca-bundle.crt
-
-IRI_BACKEND = AP
-IRI_TOPOLOGY = REMOTE
 IRI_SCHEDD_NAME = ap.example.org
-IRI_STATE_DIR = /var/lib/htcondor-iri
 
 IRI_LISTEN = :443
 IRI_PUBLIC_URL = https://iri.example.org
@@ -63,7 +49,8 @@ IRI_AUTH_cilogon_MAPFILE = /etc/htcondor-iri/cilogon.map
 `cm.example.org` stands for the pool's central manager. With no collector to ask, set `IRI_SCHEDD_ADDRESS` to the schedd's address and `IRI_HTCONDORDB_ADDRESS` to htcondordb's.
 
 - `IRI_SCHEDD_NAME` names the schedd; its host part, `ap.example.org`, is the `aud` of the issuer's tokens (`IRI_ISSUER_AUDIENCE`).
-- The TLS key pair must be readable by `htcondor-iri`.
+- The TLS key pair must be readable by `htcondor-iri`. Without `IRI_TLS_CERTIFICATE_FILE` and `IRI_TLS_KEY_FILE` the server uses this host's HTCondor certificate (`AUTH_SSL_SERVER_CERTFILE`, `AUTH_SSL_SERVER_KEYFILE`), and refuses to start when `htcondor-iri` cannot read it.
+- The server trusts the AP's host certificate in the `SCITOKENS` handshake through the system trust store; `AUTH_SSL_CLIENT_CAFILE` or `AUTH_SSL_CLIENT_CADIR` add a private CA.
 - The issuer's URL is `IRI_PUBLIC_URL` followed by `/issuer` unless `IRI_ISSUER_URL` says otherwise. It must be `https`, and the AP must trust its certificate: the AP's SciTokens library fetches the issuer's keys over HTTPS only. Serve TLS from the server itself, as above, or from a proxy in front of it ([Behind a reverse proxy](configuration.md#behind-a-reverse-proxy)).
 - The package's systemd unit grants the server `CAP_NET_BIND_SERVICE` and no other capability, so it can listen on port 443 as `htcondor-iri`. The server gives the capability up once its sockets are bound, so the commands it runs do not inherit it.
 - The server keeps its audit journal in `$(LOG)/iri/IriAuditLog` (by default `/var/lib/htcondor-iri/log/iri/`) and records the tokens it issues there ([Co-located: audit journal](colocated.md#audit-journal)). `systemctl reload htcondor-iri` rereads the configuration as `condor_reconfig` does co-located.
@@ -75,7 +62,9 @@ iri config check
 iri issuer init
 ```
 
-`init` creates the keystore, `$(IRI_STATE_DIR)/issuer.json`, with a key for each configured algorithm, sealed with the host's signing key, and prints the AP's configuration. `serve` also creates any key that is missing.
+`init` creates the host's signing key, `/etc/htcondor-iri/passwords.d/POOL`, if the directory holds none; then the keystore, `$(IRI_STATE_DIR)/issuer.json`, with a key for each configured algorithm, sealed with the signing key; and prints the AP's configuration. `serve` creates whichever of them is missing.
+
+The signing key encrypts the issuer's private keys at rest and is never sent anywhere. Back it up. Once the keystore exists, neither command makes a new signing key: without the old one the server refuses to start.
 
 ### Start
 
@@ -112,7 +101,7 @@ It prints what the AP's administrator adds:
 3. The schedd accepts `SCITOKENS` for `READ` and `WRITE` (the default with `use security:recommended`) and has a host certificate (`AUTH_SSL_SERVER_CERTFILE`, `AUTH_SSL_SERVER_KEYFILE`) that the IRI host trusts.
 4. The AP's system trust store trusts the IRI host's HTTPS certificate.
 
-Apply it and run `condor_reconfig` on the AP. Also give htcondordb's incident and event tables to the server's identity and shorten the job queue log's flush delay, as for a co-located AP ([htcondordb](htcondordb.md)).
+Apply it and run `condor_reconfig` on the AP. The package's `60-htcondor-iri.conf` on the AP already gives htcondordb's `iri_*` tables to the server's identity ([htcondordb](htcondordb.md)).
 
 ## Check
 
@@ -141,7 +130,6 @@ UID_DOMAIN = users.htcondor.org
 AUTH_SSL_CLIENT_CADIR = /etc/grid-security/certificates
 
 IRI_BACKEND = CE
-IRI_TOPOLOGY = REMOTE
 IRI_SCHEDD_NAME = ap.example.org
 
 # One compute resource per batch queue, as on a co-located CE.
@@ -169,13 +157,10 @@ With `IRI_BACKEND = CE` it prints what the CE's administrator adds:
    ```
    SCITOKENS_SERVER_AUDIENCE = $(SCITOKENS_SERVER_AUDIENCE) ap.example.org
    HTCONDORDB.SEC_DEFAULT_AUTHENTICATION_METHODS = $(SEC_DEFAULT_AUTHENTICATION_METHODS), SCITOKENS
-   HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = htcondor-iri@$(UID_DOMAIN)
-   HTCONDORDB_TABLE_IRI_EVENTS_OWNER = htcondor-iri@$(UID_DOMAIN)
-   SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY = 1
    START_LOCAL_UNIVERSE = TARGET.Cmd =?= "/usr/sbin/htcondor-iri" && TARGET.TransferExecutable =?= false && TARGET.Arguments =?= undefined && ((TARGET.IriTask =?= true && regexp("^fsop [a-z]+$", TARGET.Args ?: "")) || (TARGET.IriRouteCheck =?= true && regexp("^ce-route (match|route)$", TARGET.Args ?: "")))
    ```
 
-   `START_LOCAL_UNIVERSE` admits the server's filesystem task jobs and route-check jobs, each running the installed binary with fixed arguments, and nothing else. It replaces the co-located expression ([HTCondor-CE](ce.md#let-task-jobs-run-in-the-local-universe)); a later file in `config.d` that sets it again wins.
+   `START_LOCAL_UNIVERSE` admits the server's filesystem task jobs and route-check jobs, each running the installed binary with fixed arguments, and nothing else. It replaces the co-located expression ([HTCondor-CE](ce.md#let-task-jobs-run-in-the-local-universe)); a later file in `config.d` that sets it again wins. The package's `60-htcondor-iri.conf` gives htcondordb's `iri_*` tables to `htcondor-iri`; with another `IRI_SERVICE_USER`, the printed lines also set their `HTCONDORDB_TABLE_IRI_*_OWNER` knobs. A commented `SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY = 1` is optional ([htcondordb](htcondordb.md)).
 2. The mapfile line, for a file of its own in `/etc/condor-ce/mapfiles.d/`, such as `50-htcondor-iri.conf`. The CE reads its mapfile with `CERTIFICATE_MAPFILE_ASSUME_HASH_KEYS = True`, so the regular expression is written between slashes:
 
    ```
