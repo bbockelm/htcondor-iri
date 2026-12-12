@@ -242,7 +242,7 @@ func TestAllocationsAndUsage(t *testing.T) {
 	}
 
 	// An idle job declaring 2 h reserves 2 node-hours.
-	m.tables[TableJobs] = append(m.tables[TableJobs], ad(t, `[GlobalJobId = "ap#9.0#1"; ClusterId = 9; ProcId = 0; Owner = "bob"; ProjectName = "Shared"; JobStatus = 1; AllowedExecuteDuration = 7200; RequestCpus = 1; QDate = 1797000000]`))
+	m.tables[TableJobs] = append(m.tables[TableJobs], ad(t, `[GlobalJobId = "ap#9.0#1"; ClusterId = 9; ProcId = 0; Owner = "bob"; ProjectName = "Shared"; JobStatus = 1; AllowedExecuteDuration = 7200; RequestCpus = 1; QDate = 1797000000; IriJob = true]`))
 	reconcile(t, s, m)
 	if pas, err := s.ProjectAllocations(ctx, alice, "Shared"); err != nil {
 		t.Fatal(err)

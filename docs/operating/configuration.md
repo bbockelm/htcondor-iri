@@ -186,7 +186,7 @@ Read with `IRI_ACCOUNT_SOURCE = htcondor` ([Allocations](allocations.md)).
 |---|---|---|
 | `IRI_ALLOCATION_ENFORCEMENT` | `warn` | A job submitted or updated through the API that asks for more than its project has left, or whose project has no allocation: `warn` (accepted, with a warning), `deny` (`403`) or `none`. |
 | `IRI_ALLOCATION_OVERDRAFT` | `0` | How far a project may go beyond its allocation: node-hours, or a percentage of the allocation (`10%`). |
-| `IRI_ALLOCATION_HOLD_IDLE_JOBS` | `false` | Hold idle jobs, however submitted, that what their project has left does not cover; release them when it does. |
+| `IRI_ALLOCATION_HOLD_IDLE_JOBS` | `false` | Hold idle jobs submitted through the API that what their project has left does not cover; release them when it does. Other jobs are never held. |
 | `IRI_ALLOCATION_RECONCILE_INTERVAL` | `300` | Seconds between reconciler passes. |
 | `IRI_ALLOCATION_RECONCILE_PAGE_SIZE` | `500` | History records one read and one ledger write hold. |
 | `IRI_ALLOCATION_RECONCILE_MAX_PAGES` | `200` | Pages one pass reads at most. |

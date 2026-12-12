@@ -9,7 +9,7 @@
 //     GlobalJobId, so a job is charged once) and per manual adjustment,
 //     plus the reconciler's checkpoint.
 //   - iri_usage_running: one ad per job still in the queue that has used
-//     time (running, or run before) or that reserves time (idle or held
+//     time (running, or run before) or that reserves time (an API job idle or held
 //     with a declared duration), rewritten on every reconciler pass.
 //
 // The Reconciler folds the schedd's history (from the htcondordb mirror)

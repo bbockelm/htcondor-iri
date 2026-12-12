@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/PelicanPlatform/classad/classad"
 )
 
 func TestParseOverdraft(t *testing.T) {
@@ -349,12 +351,39 @@ type recordingHolder struct {
 	mu    sync.Mutex
 	calls []string
 	m     *fakeMirror
+	t     *testing.T
+}
+
+// checkConstraint fails the test if cons would select a job not submitted
+// through the API: each queued job, with IriJob removed, must not match.
+func (h *recordingHolder) checkConstraint(cons string) {
+	if h.t == nil {
+		return
+	}
+	expr, err := classad.ParseExpr(cons)
+	if err != nil {
+		h.t.Errorf("constraint %q: %v", cons, err)
+		return
+	}
+	h.m.mu.Lock()
+	defer h.m.mu.Unlock()
+	for _, ad := range h.m.tables[TableJobs] {
+		plain, err := classad.ParseOld(ad.MarshalOld())
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		plain.Delete("IriJob")
+		if b, err := expr.Eval(plain).BoolValue(); err == nil && b {
+			h.t.Errorf("constraint %q selects a job not submitted through the API: %s", cons, plain.MarshalOld())
+		}
+	}
 }
 
 func (h *recordingHolder) Hold(_ context.Context, owner, cons, reason string) (int, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.calls = append(h.calls, "hold "+owner)
+	h.checkConstraint(cons)
 	ads, err := h.m.match(TableJobs, cons)
 	for _, ad := range ads {
 		ad.InsertAttr("JobStatus", 5)
@@ -367,6 +396,7 @@ func (h *recordingHolder) Release(_ context.Context, owner, cons, _ string) (int
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.calls = append(h.calls, "release "+owner)
+	h.checkConstraint(cons)
 	ads, err := h.m.match(TableJobs, cons)
 	for _, ad := range ads {
 		ad.InsertAttr("JobStatus", 1)
@@ -386,14 +416,16 @@ func TestHoldEnforcer(t *testing.T) {
 	}
 	e.finish(hist(t, 1, "alice", "ProjA", 2*3600, 1, t0.Add(-time.Minute)))
 	idle := func(id int, owner, project string) {
-		e.mirror.add(TableJobs, mustAd(t, fmt.Sprintf(`[GlobalJobId = "ap#%d.0#1"; ClusterId = %d; ProcId = 0; Owner = %q; ProjectName = %q; JobStatus = 1; RemoteWallClockTime = 0]`, id, id, owner, project)))
+		e.mirror.add(TableJobs, mustAd(t, fmt.Sprintf(`[GlobalJobId = "ap#%d.0#1"; ClusterId = %d; ProcId = 0; Owner = %q; ProjectName = %q; JobStatus = 1; RemoteWallClockTime = 0; IriJob = true]`, id, id, owner, project)))
 	}
 	idle(10, "alice", "ProjA")
 	idle(11, "bob", "ProjA")
 	idle(12, "bob", "ProjA")
 	idle(13, "alice", "ProjB")
 	e.mirror.add(TableJobs, running(t, 14, "carol", "ProjA", 0, 1, t0))
-	h := &recordingHolder{m: e.mirror}
+	// dave's condor_submit job of ProjA: never held.
+	e.mirror.add(TableJobs, plainIdleJob(t, 15, "dave", "ProjA", 0, 1, t0))
+	h := &recordingHolder{m: e.mirror, t: t}
 	enf := &HoldEnforcer{Store: e.store, Mirror: e.mirror, Holder: h, Policy: Policy{Mode: ModeDeny}, Now: e.clock.Now}
 	r := e.reconciler(ReconcilerOptions{Enforcer: enf})
 	e.pass(r)
@@ -421,6 +453,9 @@ func TestHoldEnforcer(t *testing.T) {
 	if held, _ := e.mirror.match(TableJobs, "JobStatus == 5"); len(held) != 0 {
 		t.Errorf("%d jobs still held", len(held))
 	}
+	if ads, _ := e.mirror.match(TableJobs, "ClusterId == 15 && JobStatus == 1"); len(ads) != 1 {
+		t.Error("dave's condor_submit job is not idle")
+	}
 }
 
 // With reservations, the enforcer admits idle and held jobs oldest first
@@ -439,9 +474,13 @@ func TestHoldEnforcerReservations(t *testing.T) {
 		idleJob(t, 12, "bob", "ProjA", 4*3600, 1, t0.Add(-2*time.Hour)),   // 4: fits (1 left)
 		idleJob(t, 13, "alice", "ProjA", 0, 1, t0.Add(-time.Hour)),        // no duration, 1 left: fits
 		// Held by bob himself: reserves 1 (taken first), so job 13 no longer fits.
-		mustAd(t, `[GlobalJobId = "ap#14.0#1"; ClusterId = 14; ProcId = 0; Owner = "bob"; ProjectName = "ProjA"; JobStatus = 5; HoldReason = "mine"; AllowedExecuteDuration = 3600; RequestCpus = 1; QDate = 1]`),
+		mustAd(t, `[GlobalJobId = "ap#14.0#1"; ClusterId = 14; ProcId = 0; Owner = "bob"; ProjectName = "ProjA"; JobStatus = 5; HoldReason = "mine"; AllowedExecuteDuration = 3600; RequestCpus = 1; QDate = 1; IriJob = true]`),
+		// condor_submit jobs, idle and held by their user, with durations:
+		// they reserve nothing and are never held.
+		plainIdleJob(t, 15, "carol", "ProjA", 36000, 1, t0.Add(-5*time.Hour)),
+		mustAd(t, `[GlobalJobId = "ap#16.0#1"; ClusterId = 16; ProcId = 0; Owner = "carol"; ProjectName = "ProjA"; JobStatus = 5; HoldReason = "mine"; AllowedExecuteDuration = 36000; RequestCpus = 1; QDate = 1]`),
 	)
-	h := &recordingHolder{m: e.mirror}
+	h := &recordingHolder{m: e.mirror, t: t}
 	enf := &HoldEnforcer{Store: e.store, Mirror: e.mirror, Holder: h, Policy: Policy{Mode: ModeDeny}, Now: e.clock.Now}
 	r := e.reconciler(ReconcilerOptions{Enforcer: enf})
 	e.pass(r)
@@ -473,5 +512,67 @@ func TestHoldEnforcerReservations(t *testing.T) {
 	e.pass(r)
 	if got := held(); got != "12" {
 		t.Errorf("after a credit of 5: held %q; want 12", got)
+	}
+}
+
+// A mirror that answered non-API jobs despite the constraint: the
+// enforcer checks every ad itself and never acts on them.
+func TestHoldEnforcerChecksEveryAd(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	if _, err := e.store.Create(ctx, Allocation{Project: "ProjA", Amount: 1, ValidFrom: t0.Add(-time.Hour)}, "root", ""); err != nil {
+		t.Fatal(err)
+	}
+	e.finish(hist(t, 1, "alice", "ProjA", 2*3600, 1, t0.Add(-time.Minute))) // exhausted
+	e.mirror.add(TableJobs,
+		idleJob(t, 10, "alice", "ProjA", 0, 1, t0),
+		plainIdleJob(t, 11, "dave", "ProjA", 0, 1, t0),
+		mustAd(t, `[GlobalJobId = "ap#12.0#1"; ClusterId = 12; ProcId = 0; Owner = "erin"; ProjectName = "ProjA"; JobStatus = 1; IriJob = true; IriTask = true; QDate = 1]`),
+		// A condor_submit job someone held with a reason like the enforcer's.
+		mustAd(t, `[GlobalJobId = "ap#13.0#1"; ClusterId = 13; ProcId = 0; Owner = "frank"; ProjectName = "ProjB"; JobStatus = 5; HoldReason = "`+HoldReason("ProjB")+`"; QDate = 1]`),
+	)
+	e.mirror.loose = true
+	h := &recordingHolder{m: e.mirror, t: t}
+	enf := &HoldEnforcer{Store: e.store, Mirror: e.mirror, Holder: h, Policy: Policy{Mode: ModeDeny}, Now: e.clock.Now}
+	e.pass(e.reconciler(ReconcilerOptions{Enforcer: enf}))
+	if got := strings.Join(h.calls, ","); got != "hold alice" {
+		t.Errorf("calls %q; want only alice's API job held", got)
+	}
+}
+
+// The query that selects the jobs to hold or release asks htcondordb for
+// API jobs only.
+func TestHoldEnforcerQueryConstraint(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	if _, err := e.store.Create(ctx, Allocation{Project: "ProjA", Amount: 1, ValidFrom: t0.Add(-time.Hour)}, "root", ""); err != nil {
+		t.Fatal(err)
+	}
+	enf := &HoldEnforcer{Store: e.store, Mirror: e.mirror, Holder: &recordingHolder{m: e.mirror, t: t}, Policy: Policy{Mode: ModeDeny}, Now: e.clock.Now}
+	if err := enf.Enforce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.mirror.jobsConstraints) != 1 {
+		t.Fatalf("%d jobs queries; want 1", len(e.mirror.jobsConstraints))
+	}
+	expr, err := classad.ParseExpr(e.mirror.jobsConstraints[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		ad   *classad.ClassAd
+		want bool
+	}{
+		{idleJob(t, 1, "alice", "ProjA", 3600, 1, t0), true},
+		{plainIdleJob(t, 2, "alice", "ProjA", 3600, 1, t0), false},
+		{mustAd(t, `[Owner = "alice"; ProjectName = "ProjA"; JobStatus = 5; IriJob = false]`), false},
+		{mustAd(t, `[Owner = "alice"; ProjectName = "ProjA"; JobStatus = 1; IriJob = true; IriTask = true]`), false},
+		{mustAd(t, `[Owner = "alice"; ProjectName = "ProjA"; JobStatus = 5; IriJob = true]`), true},
+	}
+	for i, c := range cases {
+		got, _ := expr.Eval(c.ad).BoolValue()
+		if got != c.want {
+			t.Errorf("case %d: constraint %q gives %v; want %v", i, e.mirror.jobsConstraints[0], got, c.want)
+		}
 	}
 }

@@ -251,9 +251,10 @@ type Holder interface {
 	Release(ctx context.Context, owner, constraint, reason string) (int, error)
 }
 
-// HoldEnforcer keeps each project's idle jobs to what its allocation
-// covers, however they were submitted. For a project with an allocation
-// in force, it takes the idle jobs and the jobs it held, oldest first,
+// HoldEnforcer keeps each project's idle jobs submitted through the API
+// (IriJob) to what its allocation covers; it never holds, releases or
+// counts any other job. For a project with an allocation in force, it
+// takes those idle jobs and the jobs it held, oldest first,
 // and admits each that fits what is available (the limit, less usage,
 // less what jobs held by their users reserve, less what the jobs admitted
 // before it reserve): a job with a duration fits when its reservation
@@ -298,13 +299,18 @@ func (h *HoldEnforcer) Enforce(ctx context.Context) error {
 		return err
 	}
 	ads, err := h.Mirror.Query(ctx, TableJobs,
-		fmt.Sprintf("(JobStatus == 1 || JobStatus == 5) && %s isnt undefined && IriTask =!= true", attr),
-		[]string{attr, "Owner", "ClusterId", "ProcId", "QDate", "JobStatus", "HoldReason", "AllowedExecuteDuration", "RequestCpus"}, 0)
+		fmt.Sprintf("(JobStatus == 1 || JobStatus == 5) && %s isnt undefined && %s", attr, iriJobConstraint),
+		[]string{attr, "Owner", "ClusterId", "ProcId", "QDate", "JobStatus", "HoldReason", "AllowedExecuteDuration", "RequestCpus", AttrIriJob, "IriTask"}, 0)
 	if err != nil {
 		return err
 	}
 	byProject := map[string][]queued{}
 	for _, ad := range ads {
+		// The constraint asked for API jobs only; never act on anything
+		// else, whatever the mirror answered.
+		if !IsIriJob(ad) {
+			continue
+		}
 		st, _ := ad.EvaluateAttrInt("JobStatus")
 		q := queued{owner: str(ad, "Owner"), project: str(ad, attr), idle: st == 1}
 		q.cluster, _ = ad.EvaluateAttrInt("ClusterId")
@@ -413,7 +419,8 @@ func (h *HoldEnforcer) act(ctx context.Context, jobs []queued, do func(ctx conte
 		if reason == "" {
 			reason = "htcondor-iri: project " + g.project + " has node-hours for this job again"
 		}
-		n, err := do(ctx, g.owner, "Owner == "+quote(g.owner)+" && ("+strings.Join(ids, " || ")+")", reason)
+		// The schedd applies the action to API jobs only.
+		n, err := do(ctx, g.owner, "Owner == "+quote(g.owner)+" && "+iriJobConstraint+" && ("+strings.Join(ids, " || ")+")", reason)
 		total += n
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", g.owner, err))

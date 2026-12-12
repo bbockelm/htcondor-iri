@@ -99,12 +99,16 @@ func number(ad *classad.ClassAd, attr string) float64 {
 	return v
 }
 
-// Reserve is the node-hours a queued job reserves: for an idle job, or
-// one held other than by the HoldEnforcer, that declares a wall-time
-// limit (AllowedExecuteDuration, which attributes.duration sets), that
-// limit at its size. A run may use the whole limit again, so time already
-// used does not reduce it.
+// Reserve is the node-hours a queued job reserves: for a job submitted
+// through the API (IriJob), idle or held other than by the HoldEnforcer,
+// that declares a wall-time limit (AllowedExecuteDuration, which
+// attributes.duration sets), that limit at its size. A run may use the
+// whole limit again, so time already used does not reduce it. Other jobs
+// reserve nothing.
 func (r Rule) Reserve(ad *classad.ClassAd) float64 {
+	if !IsIriJob(ad) {
+		return 0
+	}
 	st, _ := ad.EvaluateAttrInt("JobStatus")
 	if st != 1 && st != 5 {
 		return 0
@@ -117,6 +121,23 @@ func (r Rule) Reserve(ad *classad.ClassAd) float64 {
 		return 0
 	}
 	return r.NodeHours(dur, number(ad, "RequestCpus"))
+}
+
+// AttrIriJob is the job attribute the API sets to true on every compute
+// job it submits (jobspec.AttrIriJob); filesystem task jobs do not carry
+// it. Only such jobs reserve node-hours, and only they are held or
+// released by the HoldEnforcer.
+const AttrIriJob = "IriJob"
+
+// iriJobConstraint selects jobs submitted through the API, task jobs
+// left out.
+const iriJobConstraint = AttrIriJob + " =?= true && IriTask =!= true"
+
+// IsIriJob reports whether ad is a compute job submitted through the API.
+func IsIriJob(ad *classad.ClassAd) bool {
+	is, _ := ad.EvaluateAttrBool(AttrIriJob)
+	task, _ := ad.EvaluateAttrBool("IriTask")
+	return is && !task
 }
 
 // LogRecord is one history record and the log position just after it.
@@ -264,7 +285,7 @@ type PassResult struct {
 var (
 	historyAttrs = []string{"GlobalJobId", "ClusterId", "ProcId", "QDate", "Owner", "RemoteWallClockTime", "RequestCpus", historyOrderAttr}
 	queueAttrs   = []string{"GlobalJobId", "ClusterId", "ProcId", "Owner", "RemoteWallClockTime", "RequestCpus", "JobStatus",
-		"ShadowBday", "JobCurrentStartDate", "QDate", "AllowedExecuteDuration", "HoldReason"}
+		"ShadowBday", "JobCurrentStartDate", "QDate", "AllowedExecuteDuration", "HoldReason", AttrIriJob, "IriTask"}
 )
 
 // jobKey is the ledger key of a job ad: its GlobalJobId, or
@@ -356,7 +377,7 @@ func (r *Reconciler) readQueue(ctx context.Context, now time.Time) (map[string]A
 	attr := r.o.Rule.attr()
 	qads, err := r.o.Mirror.Query(ctx, TableJobs,
 		"("+r.constraint()+") && (JobStatus == 2 || JobStatus == 6 || JobStatus == 7 || RemoteWallClockTime > 0 || "+
-			"((JobStatus == 1 || JobStatus == 5) && AllowedExecuteDuration > 0))",
+			"((JobStatus == 1 || JobStatus == 5) && AllowedExecuteDuration > 0 && "+iriJobConstraint+"))",
 		append([]string{attr}, queueAttrs...), r.o.QueueLimit)
 	if err != nil {
 		return nil, fmt.Errorf("reading the queue: %w", err)
