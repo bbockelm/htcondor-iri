@@ -1,16 +1,17 @@
 #!/bin/bash
-# The co-located server gives up root (IRI_DROP_PRIVILEGES, default true):
-# started by condor_master as root, it listens on a port below 1024
-# (IRI_LISTEN = :443), runs as htcondor-iri, still submits a job owned by
-# alice, and survives condor_master's SIGHUP.
+# The co-located server runs as HTCondor's daemons do (IRI_DROP_PRIVILEGES,
+# default true): started by condor_master as root, it listens on a port
+# below 1024 (IRI_LISTEN = :443), runs with effective ids condor and root
+# saved, still submits a job owned by alice, and survives condor_master's
+# SIGHUP.
 #
 #   privdrop-check.sh AP-CONTAINER BASE-URL ALICE-TOKEN-FILE
 set -euo pipefail
 AP=$1 BASE_URL=$2 TOK=$(cat "$3")
 fail() { echo "privdrop: FAIL: $*" >&2; exit 1; }
 api() { curl -sf -H "Authorization: Bearer $TOK" -H 'Content-Type: application/json' "$@"; }
-want=$(docker exec "$AP" id -u htcondor-iri)
-wantg=$(docker exec "$AP" id -g htcondor-iri)
+want=$(docker exec "$AP" id -u condor)
+wantg=$(docker exec "$AP" id -g condor)
 
 ids() { # pid -> "Uid: r e s fs" and "Gid: ..." lines
 	docker exec "$AP" grep -E '^(Uid|Gid|Groups):' "/proc/$1/status"
@@ -18,10 +19,10 @@ ids() { # pid -> "Uid: r e s fs" and "Gid: ..." lines
 pid=$(docker exec "$AP" pgrep -x htcondor-iri) || fail "htcondor-iri is not running"
 lines=$(ids "$pid")
 echo "$lines" | sed 's/^/privdrop: pid '"$pid"' /'
-[[ $(awk '/^Uid:/{print $2,$3,$4,$5}' <<<"$lines") == "$want $want $want $want" ]] || fail "uids are not all $want (htcondor-iri)"
-[[ $(awk '/^Gid:/{print $2,$3,$4,$5}' <<<"$lines") == "$wantg $wantg $wantg $wantg" ]] || fail "gids are not all $wantg"
+[[ $(awk '/^Uid:/{print $2,$3,$4,$5}' <<<"$lines") == "0 $want 0 $want" ]] || fail "uids (real effective saved fs) are not 0 $want 0 $want (condor, root saved)"
+[[ $(awk '/^Gid:/{print $2,$3,$4,$5}' <<<"$lines") == "0 $wantg 0 $wantg" ]] || fail "gids are not 0 $wantg 0 $wantg"
 [[ $(awk '/^Groups:/{print $2}' <<<"$lines") == "$wantg" ]] || fail "supplementary groups are not just $wantg"
-docker exec "$AP" grep -q 'gave up root' /var/log/condor/iri/IriLog || fail "IriLog does not record the drop"
+docker exec "$AP" grep -q 'running as the service account, with root saved' /var/log/condor/IriLog || fail "IriLog does not record the switch"
 ports=$("$(dirname "$0")/../../lib/listen_ports.sh" "$AP" "$pid" | tr '\n' ' ')
 echo "privdrop: pid $pid listens on: $ports"
 [[ " $ports" == *" 443 "* ]] || fail "the server does not listen on 443 (IRI_LISTEN)"
@@ -41,10 +42,10 @@ echo "privdrop: job $job owner $owner"
 # condor_reconfig sends SIGHUP; the server must survive it.
 docker exec "$AP" condor_reconfig >/dev/null
 deadline=$((SECONDS + 30))
-until docker exec "$AP" grep -q 'received SIGHUP; reloading configuration' /var/log/condor/iri/IriLog; do
+until docker exec "$AP" grep -q 'received SIGHUP; reloading configuration' /var/log/condor/IriLog; do
 	((SECONDS < deadline)) || fail "no SIGHUP reached the server"
 	sleep 1
 done
 [[ $(docker exec "$AP" pgrep -x htcondor-iri) == "$pid" ]] || fail "the server did not survive SIGHUP (pid changed)"
 api -o /dev/null "$BASE_URL/api/v2/compute/resources" || fail "the server stopped answering after SIGHUP"
-echo "privdrop: PASS (port 443 bound as root, then uid $want; job $job owned by alice, survived SIGHUP)"
+echo "privdrop: PASS (port 443 bound as root, then euid $want with root saved; job $job owned by alice, survived SIGHUP)"

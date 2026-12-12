@@ -12,13 +12,10 @@ In the co-located topology (`IRI_TOPOLOGY = COLOCATED`, the default) the server 
 
 ## Configure
 
-Put this in `/etc/condor/config.d/90-htcondor-iri.conf`. The package's `60-htcondor-iri.conf` sets `IRI`, `IRI_ARGS`, `DC_DAEMON_LIST` and `IRI_ADDRESS_FILE`, and gives htcondordb's incident and event tables to the server ([htcondordb](htcondordb.md)); the server logs to `$(LOG)/iri/IriLog`, with its audit journal beside it.
+Put this in `/etc/condor/config.d/90-htcondor-iri.conf`. The package's `60-htcondor-iri.conf` sets `IRI`, `IRI_ARGS`, `DC_DAEMON_LIST` and `IRI_ADDRESS_FILE`, and gives htcondordb's incident and event tables to the server ([htcondordb](htcondordb.md)); the server logs to `$(LOG)/IriLog`, with its audit journal beside it.
 
 ```
 DAEMON_LIST = $(DAEMON_LIST) IRI
-# The server's collector ad is sent as htcondor-iri; the collector takes
-# ads other than the standard daemons' at DAEMON.
-COLLECTOR.ALLOW_DAEMON = $(ALLOW_DAEMON) htcondor-iri@$(UID_DOMAIN)
 
 IRI_LISTEN = :443
 IRI_PUBLIC_URL = https://iri.example.org
@@ -57,7 +54,7 @@ and list each account's projects in `/etc/condor/projects.map`:
 * alice physics-lab,chem-lab
 ```
 
-Both files must be readable by the `htcondor-iri` account; the server rereads them when they change. [Authentication](authentication.md) covers AmSC Keycard tokens and the other provider settings; [Accounts and projects](accounts.md) covers projects, allocations and holding `ProjectName` to a user's projects.
+Both files must be readable by the `condor` account (`IRI_SERVICE_USER`); the server rereads them when they change. [Authentication](authentication.md) covers AmSC Keycard tokens and the other provider settings; [Accounts and projects](accounts.md) covers projects, allocations and holding `ProjectName` to a user's projects.
 
 The [configuration reference](configuration.md) lists every knob. `examples/ap-colocated.conf` in the source tree is a fuller example.
 
@@ -71,7 +68,7 @@ sudo condor_reconfig
 `condor_reconfig` makes the master start `IRI`. Then:
 
 ```sh
-sudo tail /var/log/condor/iri/IriLog  # look for "listening" and "gave up root"
+sudo tail /var/log/condor/IriLog  # look for "listening" and "running as the service account"
 condor_status -any -constraint 'MyType == "IRI"' -af Name IriScheddReachable
 curl -s https://iri.example.org/api/v2/facility
 curl -s https://iri.example.org/api/v2/status/resources
@@ -82,7 +79,8 @@ Then run a client tool as a user would ([Client tools](../using/clients.md)): a 
 
 ## How the server runs
 
-- It starts as root and, in this order, prepares `$(LOG)/iri` for its log (`IRI_LOG`, default `$(LOG)/iri/IriLog`; set to nothing for standard error) and audit journal, reads the signing key and the TLS key pair, binds `IRI_LISTEN`, and then runs as `htcondor-iri` (`IRI_SERVICE_USER`) for good, with no way back to root. `IRI_DROP_PRIVILEGES = false` keeps it root.
+- It runs as HTCondor's daemons do. It starts as root and reads the signing key, the TLS key pair and the web client secret, and binds `IRI_LISTEN`; then its effective user and group are `condor` (`IRI_SERVICE_USER`), with root kept as the saved user id, and a thread raises itself to root only to read a root-only credential. It logs to `IRI_LOG` (default `$(LOG)/IriLog`; set to nothing for standard error). `IRI_DROP_PRIVILEGES = false` keeps it root.
+- The processes it starts (`sacctmgr`, `sshare`, the CE's route check) inherit its ids. It does no file work on paths a request names: filesystem operations run as jobs.
 - For each request it signs a short-lived IDTOKEN for `<user>@$(UID_DOMAIN)` and talks to the schedd with it, so the job's `Owner` and every permission check come from the schedd.
 - Filesystem operations run as local-universe jobs owned by the user, executing `/usr/sbin/htcondor-iri fsop <op>` on the AP. The server itself opens no user files.
 
@@ -97,7 +95,7 @@ The server is a DaemonCore daemon (`DC_DAEMON_LIST = +IRI`):
 
 ### Daemon ad
 
-Every `UPDATE_INTERVAL` the server sends an ad with `MyType = "IRI"` to the collectors in `COLLECTOR_HOST`, as `htcondor-iri@$(UID_DOMAIN)`; the collector takes it with the `COLLECTOR.ALLOW_DAEMON` line above. Besides the usual daemon attributes (`Name`, `Machine`, `MyAddress`, `CondorVersion`) it carries:
+Every `UPDATE_INTERVAL` the server sends an ad with `MyType = "IRI"` to the collectors in `COLLECTOR_HOST`, as `condor`, as the other daemons' are; the collector needs no setting of its own for it. Besides the usual daemon attributes (`Name`, `Machine`, `MyAddress`, `CondorVersion`) it carries:
 
 | Attribute | Meaning |
 |---|---|
@@ -125,14 +123,14 @@ The server keeps an audit journal, `IRI_AUDIT_LOG`: one hash-chained record per 
 | `app.iri.issuer.key` | An issuer key made by the server or by `htcondor-iri issuer init` or `rotate`. |
 | `app.iri.incident`, `app.iri.event`, `app.iri.allocation` | A change made with `htcondor-iri incident`, `event` or `allocation`. |
 | `app.iri.testkey` | A test-token key installed, removed or refused ([Self-test](self-test.md#test-tokens)). |
-| `app.iri.privileges.dropped` | The server gave up root. |
+| `app.iri.privileges.dropped` | The server switched to its service account, root saved. |
 
 A request's records carry the caller's local account (`Actor`), the authentication provider, the token's issuer and subject, the client's address and the request id the server returned in `X-Request-Id`; never a token. The `incident`, `event`, `allocation` and `issuer` commands send their records to the running server, which records them with the identity they authenticated as (`Actor`) and the account they ran as (`OnBehalfOf`); run them as root, or as an account in `ALLOW_ADMINISTRATOR`. When the server is not running they say so and make the change anyway.
 
 Read the journal with golang-htcondor's `htcondor-audit`, from the file or from the running server (`AUDIT_READ`, at `DAEMON` level):
 
 ```sh
-sudo htcondor-audit verify /var/log/condor/iri/IriAuditLog*
+sudo htcondor-audit verify /var/log/condor/IriAuditLog*
 sudo htcondor-audit cat -remote "$(head -1 /var/log/condor/.iri_address)"
 ```
 

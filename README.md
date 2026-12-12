@@ -57,7 +57,7 @@ The server runs on the AP, `ap.example.org`, started by its `condor_master`. You
    IRI_AUTH_cilogon_MAPFILE = /etc/htcondor-iri/cilogon.map
    ```
 
-2. Map each CILogon identity to a local account in `/etc/htcondor-iri/cilogon.map`, readable by `htcondor-iri`:
+2. Map each CILogon identity to a local account in `/etc/htcondor-iri/cilogon.map`, readable by `condor`:
 
    ```
    SCITOKENS "https://cilogon.org,http://cilogon.org/serverA/users/1234" alice
@@ -68,7 +68,7 @@ The server runs on the AP, `ap.example.org`, started by its `condor_master`. You
    ```sh
    sudo htcondor-iri config check
    sudo condor_reconfig
-   sudo tail /var/log/condor/iri/IriLog
+   sudo tail /var/log/condor/IriLog
    ```
 
 4. Verify with curl:

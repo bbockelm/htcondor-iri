@@ -14,10 +14,10 @@ With `IRI_ACCOUNT_SOURCE = htcondor`, each project's compute allocation and the 
 Every ledger ad carries `Project`, `Owner`, `NodeHours`, `CoreHours`, `JobHours` and `ChargedAt`. Only the server's identity may write the tables. The package's `60-htcondor-iri.conf` sets their owner knobs on the schedd's host, with the others ([htcondordb](htcondordb.md#settings-on-the-schedds-host)):
 
 ```
-HTCONDORDB_TABLE_IRI_ALLOCATIONS_OWNER = htcondor-iri@$(UID_DOMAIN)
-HTCONDORDB_TABLE_IRI_ALLOCATION_CHANGES_OWNER = htcondor-iri@$(UID_DOMAIN)
-HTCONDORDB_TABLE_IRI_USAGE_LEDGER_OWNER = htcondor-iri@$(UID_DOMAIN)
-HTCONDORDB_TABLE_IRI_USAGE_RUNNING_OWNER = htcondor-iri@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_ALLOCATIONS_OWNER = condor@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_ALLOCATION_CHANGES_OWNER = condor@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_USAGE_LEDGER_OWNER = condor@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_USAGE_RUNNING_OWNER = condor@$(UID_DOMAIN)
 ```
 
 A project has at most one allocation in force at a time: windows of one project may not overlap. An allocation's usage is the ledger entries charged within its window, plus the queue's jobs while the window is open.
@@ -73,7 +73,7 @@ Jobs submitted to the schedd directly are not checked, held, released or changed
 
 ## Commands
 
-The commands write as the server's own identity (`IRI_SERVICE_USER`), the tables' owner, like the [incident commands](incidents.md): co-located as root; off-host as `htcondor-iri` with `CONDOR_CONFIG=/etc/htcondor-iri/condor_config`. Each records the local account that ran it (and `SUDO_USER`) as the change's actor, and takes `-config FILE`. The commands that change the tables also send the change to the running server, which records it in its audit journal as `app.iri.allocation` ([Co-located: audit journal](colocated.md#audit-journal)).
+The commands write as the server's own identity (`IRI_SERVICE_USER`), the tables' owner, like the [incident commands](incidents.md): co-located as root (so as `condor`); off-host as `htcondor-iri` with `CONDOR_CONFIG=/etc/htcondor-iri/condor_config`. Each records the local account that ran it (and `SUDO_USER`) as the change's actor, and takes `-config FILE`. The commands that change the tables also send the change to the running server, which records it in its audit journal as `app.iri.allocation` ([Co-located: audit journal](colocated.md#audit-journal)).
 
 | Command | Does |
 |---|---|

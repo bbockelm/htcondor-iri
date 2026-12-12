@@ -43,7 +43,7 @@ IRI_AUTH_cilogon_MAPFILE = /etc/htcondor-iri/cilogon.map
 IRI_ACCOUNT_SOURCE = slurm
 ```
 
-The package's `60-htcondor-iri.conf` in the same directory sets `IRI`, `IRI_ARGS`, `DC_DAEMON_LIST` and `IRI_ADDRESS_FILE`, and gives htcondordb's incident and event tables to the server ([htcondordb](htcondordb.md)); the server logs to `/var/log/condor-ce/iri/IriLog` (`IRI_LOG`).
+The package's `60-htcondor-iri.conf` in the same directory sets `IRI`, `IRI_ARGS`, `DC_DAEMON_LIST` and `IRI_ADDRESS_FILE`, and gives htcondordb's incident and event tables to the server ([htcondordb](htcondordb.md)); the server logs to `/var/log/condor-ce/IriLog` (`IRI_LOG`).
 
 ### Accept the server's IDTOKENs
 

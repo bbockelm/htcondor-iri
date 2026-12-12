@@ -408,8 +408,9 @@ func printCEConfig(w io.Writer, cfg *config.Config, mapfileOnly bool) {
 var ownedTables = []string{"iri_incidents", "iri_events", "iri_allocations", "iri_allocation_changes", "iri_usage_ledger", "iri_usage_running"}
 
 // packagedServiceUser is the account the package's 60-htcondor-iri.conf
-// gives htcondordb's iri_* tables to.
-const packagedServiceUser = "htcondor-iri"
+// gives htcondordb's iri_* tables to: the co-located server's. Off-host,
+// the server is htcondor-iri, and schedd-config names it.
+const packagedServiceUser = "condor"
 
 // tableOwners is the configuration that gives htcondordb's iri_* tables to
 // the server's identity when it is not the one the package's

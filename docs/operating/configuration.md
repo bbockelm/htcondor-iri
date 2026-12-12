@@ -13,9 +13,9 @@ Names in the list knobs (`IRI_COMPUTE_RESOURCES`, `IRI_FILESYSTEMS`, `IRI_AUTH_P
 | `IRI_SCHEDD_NAME` | | The schedd's name, located through the collector. Empty: the collector's only, or local, schedd. `REMOTE` needs this or `IRI_SCHEDD_ADDRESS`. *Restart.* |
 | `IRI_SCHEDD_ADDRESS` | | The schedd's address (a sinful string); the collector is not asked. *Restart.* |
 | `IRI_HTCONDORDB_ADDRESS` | | htcondordb's address. Empty: located through the collector. *Restart.* |
-| `IRI_SERVICE_USER` | `htcondor-iri` | The server's own local account: the account it runs as after start, and its identity toward htcondordb, which owns the incident and event tables. *Restart.* |
-| `IRI_DROP_PRIVILEGES` | `true` | Started as root on Linux, the server reads what needs root and then runs as `IRI_SERVICE_USER` for good. `false` keeps root. *Restart.* |
-| `IRI_STATE_DIR` | `/var/lib/htcondor-iri` | Off-host: where the issuer's keystore, `issuer.json`, lives. *Restart.* |
+| `IRI_SERVICE_USER` | co-located: `condor`; off-host: `htcondor-iri` | The server's own local account: started as root, it runs with this account's user and group as its effective ids and root as its saved user id, as HTCondor's daemons do; and its identity toward htcondordb, which owns the iri_* tables. *Restart.* |
+| `IRI_DROP_PRIVILEGES` | `true` | Started as root on Linux, the server reads what needs root and then runs as `IRI_SERVICE_USER` with root saved. `false` keeps root. *Restart.* |
+| `IRI_STATE_DIR` | co-located: `$(SPOOL)/iri`; off-host: `/var/lib/htcondor-iri` | The web interface's sessions and, off-host, the issuer's keystore, `issuer.json`. *Restart.* |
 | `IRI_STATUS_STORE` | `htcondordb` | Where incidents and events are kept: `htcondordb`, or `memory` (lost on restart; for development). *Restart.* |
 
 ## Daemon
@@ -24,9 +24,9 @@ The server is an HTCondor daemon with the subsystem name `IRI`. These knobs foll
 
 | Knob | Default | Meaning |
 |---|---|---|
-| `IRI_LOG` | co-located: `$(LOG)/iri/IriLog`; off-host: none | The file the server appends its log to, in a directory the server's account can write, as the log rotates there; the server creates a missing one. Set to nothing: standard error, which `condor_master` sends to `/dev/null` and `htcondor-iri.service` to the journal. *Restart.* |
+| `IRI_LOG` | co-located: `$(LOG)/IriLog`; off-host: none | The file the server appends its log to and rotates at `MAX_IRI_LOG`, in a directory `IRI_SERVICE_USER` can write. Set to nothing: standard error, which `condor_master` sends to `/dev/null` and `htcondor-iri.service` to the journal. *Restart.* |
 | `IRI_DEBUG` | | Log levels, as for other daemons: a level (`D_FULLDEBUG`, `D_ALWAYS`) or per-destination levels. |
-| `IRI_AUDIT_LOG` | `$(LOG)/iri/IriAuditLog` | The audit journal ([Co-located: audit journal](colocated.md#audit-journal)). Defined but empty turns it off. *Restart.* |
+| `IRI_AUDIT_LOG` | `$(LOG)/IriAuditLog` | The audit journal ([Co-located: audit journal](colocated.md#audit-journal)). Defined but empty turns it off. *Restart.* |
 | `IRI_ADDRESS_FILE` | `$(LOG)/.iri_address` | Where the server writes its command address. HTCondor's tools (`condor_restart -daemon IRI`) find the server only when this knob is set; the `incident`, `event` and `issuer` commands read the default too. |
 | `IRI_COMMAND_LISTEN` | `127.0.0.1:0` | Where the command socket listens when `condor_master` does not hand one over and no shared port server takes it. *Restart.* |
 | `IRI_ADVERTISE` | `true` | Send the server's daemon ad (`MyType` `IRI`) to the collectors in `COLLECTOR_HOST`. *Restart.* |
@@ -41,7 +41,7 @@ The server is an HTCondor daemon with the subsystem name `IRI`. These knobs foll
 | `IRI_PUBLIC_URL` | | The URL clients reach the server at, without `/api/v2`, such as `https://iri.example.org`. It appears in links and in the OpenAPI document. Empty: derived from each request ([Behind a reverse proxy](#behind-a-reverse-proxy)). |
 | `IRI_TRUSTED_PROXIES` | | IP addresses and CIDR networks, such as `127.0.0.1, 10.0.0.0/8`. A request from one of them is rate-limited as the client its `X-Forwarded-For` names and, with `IRI_PUBLIC_URL` empty, takes its URL from the `X-Forwarded-Host`, `X-Forwarded-Proto` and `X-Forwarded-Prefix` headers. Requests from any other address ignore those headers. |
 | `IRI_TLS_CERTIFICATE_FILE` | `AUTH_SSL_SERVER_CERTFILE` | PEM certificate chains, a comma-separated list; the n-th goes with the n-th `IRI_TLS_KEY_FILE`, and the last pair whose files are readable is served. Set both knobs or neither; both set to nothing serve plain HTTP. When pairs are named and none is readable, the server does not start ([HTTPS](colocated.md#https)). *Restart.* |
-| `IRI_TLS_KEY_FILE` | `AUTH_SSL_SERVER_KEYFILE` | PEM private keys, a list like `IRI_TLS_CERTIFICATE_FILE`. Read before the server gives up root. *Restart.* |
+| `IRI_TLS_KEY_FILE` | `AUTH_SSL_SERVER_KEYFILE` | PEM private keys, a list like `IRI_TLS_CERTIFICATE_FILE`. Read as root at start. *Restart.* |
 | `IRI_MAX_REQUEST_BYTES` | `1048576` | The largest JSON request body; a larger one answers `422`. An upload is bounded by `IRI_TASK_UPLOAD_SIZE_LIMIT` instead. |
 | `IRI_HTTP_READ_TIMEOUT` | `300` | Time to read a whole request, body included. *Restart.* |
 | `IRI_HTTP_WRITE_TIMEOUT` | `300` | Time from the end of a request's headers to the end of its answer. *Restart.* |
@@ -236,7 +236,7 @@ Read only with `IRI_WEB_ENABLE = true` ([Web interface](web-interface.md)).
 | `IRI_WEB_ENABLE` | `false` | Serve the web interface beside the API. Needs `IRI_PUBLIC_URL`: `https`, or `http` for `localhost`, with no path. *Restart.* |
 | `IRI_WEB_PROVIDER` | required | The entry of `IRI_AUTH_PROVIDERS`, of type `oidc`, that browsers log in through. Its mapfile maps the identity to an account. It must read a discovery document: not `JWKS_URL` without `DISCOVERY_URL`. |
 | `IRI_WEB_CLIENT_ID` | required | The OAuth2 client registered with that issuer, with redirect URI `IRI_PUBLIC_URL` + `/login/callback`. |
-| `IRI_WEB_CLIENT_SECRET_FILE` | | Absolute path of a file holding the client's secret. Read before the server gives up root. Empty: a public client. *Restart.* |
+| `IRI_WEB_CLIENT_SECRET_FILE` | | Absolute path of a file holding the client's secret. Read as root at start. Empty: a public client. *Restart.* |
 | `IRI_WEB_SCOPES` | `openid` | Scopes requested at login, a list; must include `openid`. |
 | `IRI_WEB_ADMINS` | | Local accounts that see the admin views. |
 | `IRI_WEB_SESSION_LIFETIME` | `28800` | How long a login lasts. |

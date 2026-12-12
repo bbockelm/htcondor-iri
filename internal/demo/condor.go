@@ -190,8 +190,8 @@ HTCONDORDB = {{.Bin.HTCondorDB}}
 HTCONDORDB_ARGS = -listen 127.0.0.1:0
 HTCONDORDB_SYNC_SCHEDD = true
 VALID_SPOOL_FILES = $(VALID_SPOOL_FILES) htcondordb sessions_*
-HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = htcondor-iri@$(UID_DOMAIN)
-HTCONDORDB_TABLE_IRI_EVENTS_OWNER = htcondor-iri@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = condor@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_EVENTS_OWNER = condor@$(UID_DOMAIN)
 
 # --- htcondor-iri, co-located; the demo's front end serves
 # {{.PublicURL}} and passes everything but /idp to it ---

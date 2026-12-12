@@ -34,15 +34,15 @@ htcondordb is a separate package, from [github.com/htcondor/htcondordb](https://
 The package's `60-htcondor-iri.conf` gives the server's tables to its identity: only it may write them, and every other identity, the daemons included, can only read them.
 
 ```
-HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = htcondor-iri@$(UID_DOMAIN)
-HTCONDORDB_TABLE_IRI_EVENTS_OWNER = htcondor-iri@$(UID_DOMAIN)
-HTCONDORDB_TABLE_IRI_ALLOCATIONS_OWNER = htcondor-iri@$(UID_DOMAIN)
-HTCONDORDB_TABLE_IRI_ALLOCATION_CHANGES_OWNER = htcondor-iri@$(UID_DOMAIN)
-HTCONDORDB_TABLE_IRI_USAGE_LEDGER_OWNER = htcondor-iri@$(UID_DOMAIN)
-HTCONDORDB_TABLE_IRI_USAGE_RUNNING_OWNER = htcondor-iri@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = condor@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_EVENTS_OWNER = condor@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_ALLOCATIONS_OWNER = condor@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_ALLOCATION_CHANGES_OWNER = condor@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_USAGE_LEDGER_OWNER = condor@$(UID_DOMAIN)
+HTCONDORDB_TABLE_IRI_USAGE_RUNNING_OWNER = condor@$(UID_DOMAIN)
 ```
 
-The owner knobs only restrict: the `htcondor-iri` identity still needs `WRITE` authorization through `ALLOW_WRITE`. Incidents and events appear on the public status page, and allocations decide which jobs are accepted. `htcondor-iri` here is `IRI_SERVICE_USER`; to change it, set the knobs in a file of your own after the package's.
+The owner knobs only restrict: the server's identity (`IRI_SERVICE_USER`: `condor` co-located, `htcondor-iri` off-host) still needs `WRITE` authorization through `ALLOW_WRITE`. Incidents and events appear on the public status page, and allocations decide which jobs are accepted. `htcondor-iri` here is `IRI_SERVICE_USER`; to change it, set the knobs in a file of your own after the package's.
 
 A job's state reaches the job queue log, which htcondordb follows, within 5 seconds; for those seconds the server reads the old state. This shortens it to 1 second, at the cost of more frequent writes by the schedd:
 

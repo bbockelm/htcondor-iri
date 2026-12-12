@@ -53,7 +53,7 @@ IRI_AUTH_cilogon_MAPFILE = /etc/htcondor-iri/cilogon.map
 - The server trusts the AP's host certificate in the `SCITOKENS` handshake through the system trust store; `AUTH_SSL_CLIENT_CAFILE` or `AUTH_SSL_CLIENT_CADIR` add a private CA.
 - The issuer's URL is `IRI_PUBLIC_URL` followed by `/issuer` unless `IRI_ISSUER_URL` says otherwise. It must be `https`, and the AP must trust its certificate: the AP's SciTokens library fetches the issuer's keys over HTTPS only. Serve TLS from the server itself, as above, or from a proxy in front of it ([Behind a reverse proxy](configuration.md#behind-a-reverse-proxy)).
 - The package's systemd unit grants the server `CAP_NET_BIND_SERVICE` and no other capability, so it can listen on port 443 as `htcondor-iri`. The server gives the capability up once its sockets are bound, so the commands it runs do not inherit it.
-- The server keeps its audit journal in `$(LOG)/iri/IriAuditLog` (by default `/var/lib/htcondor-iri/log/iri/`) and records the tokens it issues there ([Co-located: audit journal](colocated.md#audit-journal)). `systemctl reload htcondor-iri` rereads the configuration as `condor_reconfig` does co-located.
+- The server keeps its audit journal in `$(LOG)/IriAuditLog` (by default in `/var/lib/htcondor-iri/log/`) and records the tokens it issues there ([Co-located: audit journal](colocated.md#audit-journal)). `systemctl reload htcondor-iri` rereads the configuration as `condor_reconfig` does co-located.
 
 ### Create the issuer
 
@@ -185,7 +185,7 @@ As in [Check](#check), with `condor_ce_q` in place of `condor_q`. The CE's `Sche
 
 ## Issuer keys and algorithms
 
-The issuer's keys are in `$(IRI_STATE_DIR)/issuer.json`, sealed with the signing keys in the IRI host's own `SEC_PASSWORD_DIRECTORY`. A writer holds `issuer.json.lock` and renames a complete new file into place. A server started as root gives the keystore to `IRI_SERVICE_USER` before it gives up root.
+The issuer's keys are in `$(IRI_STATE_DIR)/issuer.json`, sealed with the signing keys in the IRI host's own `SEC_PASSWORD_DIRECTORY`. A writer holds `issuer.json.lock` and renames a complete new file into place. A server started as root gives the keystore to `IRI_SERVICE_USER` before it switches to that account.
 
 | Knob | Default | Meaning |
 |---|---|---|

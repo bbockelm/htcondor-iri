@@ -148,7 +148,7 @@ if [[ -d $ref ]]; then
 else
 	echo "differential: SKIPPED (no reference baseline at $ref)"
 fi
-docker exec "$AP" cat /var/log/condor/iri/IriLog >"$out/run_all/IriLog" || true
+docker exec "$AP" cat /var/log/condor/IriLog >"$out/run_all/IriLog" || true
 docker exec "$AP" grep -i iri /var/log/condor/MasterLog >"$out/run_all/MasterLog.iri" || true
 if [[ "${KEEP:-0}" != 1 ]]; then
 	down >/dev/null 2>&1 || true

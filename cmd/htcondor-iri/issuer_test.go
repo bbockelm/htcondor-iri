@@ -357,14 +357,13 @@ func TestIssuerScheddConfigCE(t *testing.T) {
 		}
 		cfgLines++
 	}
-	if cfgLines != 3 {
-		t.Errorf("%d configuration lines, want 3:\n%s", cfgLines, out)
+	// Three, and the six table owners for the off-host account.
+	if cfgLines != 3+len(ownedTables) {
+		t.Errorf("%d configuration lines, want %d:\n%s", cfgLines, 3+len(ownedTables), out)
 	}
 	// The package's 60-htcondor-iri.conf gives htcondordb's tables to
-	// htcondor-iri; schedd-config names another service account itself.
-	if strings.Contains(out, "_OWNER") {
-		t.Errorf("schedd-config repeats the packaged table owners:\n%s", out)
-	}
+	// condor, the co-located server; schedd-config names the off-host
+	// server's account, htcondor-iri, itself.
 	pkg60, err := os.ReadFile(filepath.Join("..", "..", "packaging", "condor-ce", "60-htcondor-iri.conf"))
 	if err != nil {
 		t.Fatal(err)
@@ -384,9 +383,12 @@ func TestIssuerScheddConfigCE(t *testing.T) {
 	for _, table := range ownedTables {
 		knob := "HTCONDORDB_TABLE_" + strings.ToUpper(table) + "_OWNER = "
 		for name, pkg := range map[string][]byte{"CE": pkg60, "AP": pkgAP} {
-			if !strings.Contains(string(pkg), "\n"+knob+"htcondor-iri@$(UID_DOMAIN)\n") {
+			if !strings.Contains(string(pkg), "\n"+knob+"condor@$(UID_DOMAIN)\n") {
 				t.Errorf("the %s package's 60-htcondor-iri.conf lacks %s", name, knob)
 			}
+		}
+		if !strings.Contains(out, "\n"+knob+"htcondor-iri@$(UID_DOMAIN)\n") {
+			t.Errorf("schedd-config lacks %shtcondor-iri@$(UID_DOMAIN):\n%s", knob, out)
 		}
 		if !strings.Contains(otherOut, "\n"+knob+"iri@$(UID_DOMAIN)\n") {
 			t.Errorf("schedd-config with IRI_SERVICE_USER = iri lacks %siri@$(UID_DOMAIN):\n%s", knob, otherOut)

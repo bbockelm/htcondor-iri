@@ -12,7 +12,7 @@
 set -euo pipefail
 AP=$1 BASE_URL=$2 TOK=$(cat "$3")
 AUDIT=/opt/clients/htcondor-audit
-JOURNAL=/var/log/condor/iri/IriAuditLog
+JOURNAL=/var/log/condor/IriAuditLog
 fail() { echo "daemon: FAIL: $*" >&2; exit 1; }
 api() { curl -sf -H "Authorization: Bearer $TOK" -H 'Content-Type: application/json' "$@"; }
 x() { docker exec "$AP" "$@"; }
