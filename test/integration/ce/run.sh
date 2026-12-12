@@ -195,7 +195,9 @@ EOF
 
 	# Non-zero exit.
 	r=$(cat "$CACHE/fail.out")
-	expect_eq fail states "queued active failed" "$(kv STATES "$r")"
+	# A job that fails at once can go from queued to failed between polls;
+	# the exit code and sacct show it ran.
+	expect_match fail states '^queued (active )?failed$' "$(kv STATES "$r")"
 	expect_eq fail exit_code 3 "$(jqv .status.exit_code "$(kv FINAL "$r")")"
 	expect_eq fail sacct_state "FAILED|3:0" "$(kv SACCT "$r" | cut -d'|' -f8-)"
 
@@ -227,13 +229,12 @@ EOF
 	expect_match excl sbatch_exclusive '^--exclusive$' "$(kvall SBATCH "$r")"
 
 	# No route for the queue: 422 naming queue_name, and nothing is queued.
-	local before after
-	before=$(sh_ce ce-slurm <<<'condor_ce_q alice -af ClusterId | wc -l')
 	r=$(in_ce ce-slurm iri_job.sh alice nosuch "$(spec '{executable:"/bin/true", directory:"/home/alice/iri"}')" 10 nowait)
-	after=$(sh_ce ce-slurm <<<'condor_ce_q alice -af ClusterId | wc -l')
+	local queued
+	queued=$(sh_ce ce-slurm <<<'{ condor_ce_q -allusers -const "queue =?= \"nosuch\"" -af ClusterId; condor_ce_history -const "queue =?= \"nosuch\"" -af ClusterId; } | wc -l | tr -d " "')
 	expect_eq route no_route_status 422 "$(kv SUBMIT_STATUS "$r")"
 	expect_match route no_route_detail 'attributes.queue_name: no route on this HTCondor-CE accepts the job \(queue "nosuch"; routes: Slurm_debug, Slurm_short\)' "$(jqv .detail "$(kv SUBMIT_BODY "$r")")"
-	expect_eq route nothing_queued "$before" "$after"
+	expect_eq route nothing_queued 0 "$queued"
 
 	# Refusals before anything reaches the schedd.
 	r=$(in_ce ce-slurm iri_job.sh alice debug "$(spec '{executable:"/bin/true", directory:"/tmp"}')" 10 nowait)
