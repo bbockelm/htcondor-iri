@@ -94,9 +94,10 @@ The admin operations are under `/api/v2/x-htcondor/admin/`, for the accounts in 
 Resources are named by configured name or id; times are RFC 3339. A refused value answers `422` naming the field, an unknown incident `404`, and htcondordb out of reach `503`. A mode change answers `409` when another server or the CLI changed the mode after this one read it; nothing is written, and the change can be sent again. The incident and event operations answer the stored record; the mode and resource operations answer the body of `GET /api/v2/x-htcondor/service`.
 
 ```sh
-curl -s -X PUT https://iri.example.org/api/v2/x-htcondor/admin/mode \
-    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-    -d '{"mode": "read-only", "message": "Moving the spool"}'
+(umask 077; printf 'Authorization: Bearer %s\n' "$(cat ~/.iri-token)" > ~/.iri-auth)
+curl -s -X PUT -H @$HOME/.iri-auth -H 'Content-Type: application/json' \
+    -d '{"mode": "read-only", "message": "Moving the spool"}' \
+    https://iri.example.org/api/v2/x-htcondor/admin/mode
 ```
 
 ## Web interface

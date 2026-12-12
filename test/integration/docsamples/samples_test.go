@@ -379,6 +379,24 @@ var samples = []sample{
 		},
 	},
 	{page: "using/filesystem.md", heading: "List tasks", method: "GET", path: "/task", keep: 1},
+	{
+		page: "using/errors.md", heading: "Read-only and maintenance", method: "GET", path: "/x-htcondor/service", anon: true,
+		before: func(ctx context.Context, t *testing.T, r *run) {
+			// alice is the environment's administrator.
+			until := time.Now().Add(time.Hour).UTC().Truncate(time.Second).Format(time.RFC3339)
+			resp, err := r.alice.Do(ctx, http.MethodPut, "/x-htcondor/admin/mode",
+				map[string]any{"mode": "read-only", "message": "Moving the spool", "until": until}, nil)
+			if err != nil || resp.Status != http.StatusOK {
+				t.Fatalf("read-only: %v %v", err, resp)
+			}
+		},
+		after: func(t *testing.T, r *run, _ any) {
+			resp, err := r.alice.Do(context.Background(), http.MethodPut, "/x-htcondor/admin/mode", map[string]any{"mode": "normal"}, nil)
+			if err != nil || resp.Status != http.StatusOK {
+				t.Errorf("normal again: %v %v", err, resp)
+			}
+		},
+	},
 }
 
 // upload posts content as alice's file at path and returns the task's id.

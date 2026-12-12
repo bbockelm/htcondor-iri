@@ -44,8 +44,8 @@ The facility can put the service in read-only mode, or in maintenance. Either wa
 Listing, reading and downloading files (`ls`, `stat`, `file`, `head`, `view`, `tail`, `checksum`, `download`) work as usual, in maintenance too. When the facility set an end time, the mode ends then by itself and `Retry-After` is the seconds until it; without one, `Retry-After` is 300 and the mode lasts until the facility resumes the service.
 
 ```
-$ curl -si -X POST https://iri.example.org/api/v2/compute/job/<resource_id> \
-    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"executable": "/bin/true"}'
+$ curl -si -X POST -H @$HOME/.iri-auth -H 'Content-Type: application/json' \
+    -d '{"executable": "/bin/true"}' https://iri.example.org/api/v2/compute/job/<resource_id>
 HTTP/1.1 503 Service Unavailable
 Retry-After: 3600
 Content-Type: application/problem+json
