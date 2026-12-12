@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -22,7 +23,9 @@ import (
 
 	"github.com/PelicanPlatform/classad/classad"
 	"github.com/htcondor/golang-htcondor/audit"
+	htcconfig "github.com/htcondor/golang-htcondor/config"
 
+	"github.com/bbockelm/htcondor-iri/auth"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
 	"github.com/bbockelm/htcondor-iri/iri"
@@ -436,5 +439,89 @@ func TestLiveConfigTLSAfterDrop(t *testing.T) {
 	}
 	if _, pending := liveConfig(started, cur); !slices.Equal(pending, []string{"IRI_TLS_*"}) {
 		t.Errorf("turning TLS off is not pending: %q", pending)
+	}
+}
+
+// TestReloadStoresConfigBeforeDroppingTestKeys: when a reconfig turns
+// IRI_TEST_TOKENS off and keeps the chain, the new configuration is in
+// place before the temporary keys are dropped, so a test-token request
+// arriving meanwhile is refused rather than installing a key that stays.
+func TestReloadStoresConfigBeforeDroppingTestKeys(t *testing.T) {
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	s := &server{
+		rp:  &rootParts{conn: &conditionalConn{err: errors.New("no schedd in this test")}},
+		rec: iriaudit.New(), log: quiet, httpLog: quiet,
+	}
+	projects := filepath.Join(t.TempDir(), "projects.json")
+	if err := writeFile(projects, "{}"); err != nil {
+		t.Fatal(err)
+	}
+	knobs := params{
+		"IRI_FACILITY_NAME": "Test", "IRI_FACILITY_SHORT_NAME": "test", "IRI_TEST_TOKENS": "true",
+		"IRI_AUTH_PROVIDERS": "amsc", "IRI_AUTH_amsc_TYPE": "amsc_keycard",
+		"IRI_AUTH_amsc_ISSUER": "https://keycard.example.org", "IRI_AUTH_amsc_AUDIENCE": "https://iri.example.org",
+		"IRI_AUTH_amsc_PROJECT_MAP": projects,
+	}
+	cfg, err := config.FromParams(htcconfigFromParams(t, knobs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.started = cfg
+	h, b, err := s.build(cfg, backends{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.handler.Store(&h)
+	s.backends = b
+	s.cfg.Store(cfg)
+	s.pending.Store(&[]string{})
+
+	calls := 0
+	old := dropTestKeys
+	dropTestKeys = func(c *config.Config, chain *auth.Chain, log *slog.Logger) {
+		calls++
+		if s.cfg.Load().TestTokens || s.chain.Load() != chain {
+			t.Error("test keys dropped before the new configuration and chain were in place")
+		}
+		old(c, chain, log)
+	}
+	t.Cleanup(func() { dropTestKeys = old })
+	knobs["IRI_TEST_TOKENS"] = "false"
+	hc := htcconfigFromParams(t, knobs)
+	s.reload(hc)
+	if calls != 1 {
+		t.Errorf("dropTestKeys called %d times, want 1 (the chain was kept)", calls)
+	}
+}
+
+// htcconfigFromParams is p as an HTCondor configuration.
+func htcconfigFromParams(t *testing.T, p params) *htcconfig.Config {
+	t.Helper()
+	var b strings.Builder
+	for k, v := range p {
+		fmt.Fprintf(&b, "%s = %s\n", k, v)
+	}
+	hc, err := htcconfig.NewFromReader(strings.NewReader(b.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hc
+}
+
+func TestAdError(t *testing.T) {
+	for in, want := range map[string]string{
+		`failed to connect and authenticate to schedd at <172.25.0.2:9618?addrs=172.25.0.2-9618&sock=schedd_1>: refused`: `failed to connect and authenticate to schedd at <address>: refused`,
+		"dial tcp 10.0.0.5:9618: connection refused":           "dial tcp <address>: connection refused",
+		"dial tcp [2001:db8::1]:9618: no route":                "dial tcp <address>: no route",
+		`open /etc/condor/passwords.d/POOL: permission denied`: `open <path>: permission denied`,
+		"reading \"/var/lib/condor/spool/x\"\n\twith  spaces":  `reading "<path>" with spaces`,
+		"the schedd does not answer":                           "the schedd does not answer",
+	} {
+		if got := adError(in); got != want {
+			t.Errorf("adError(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := adError(strings.Repeat("x", 500)); len(got) != adErrorLimit {
+		t.Errorf("long error is %d bytes", len(got))
 	}
 }

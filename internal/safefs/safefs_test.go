@@ -155,6 +155,20 @@ func TestRemoveIf(t *testing.T) {
 	if _, err := os.Stat(target); err != nil {
 		t.Errorf("target gone: %v", err)
 	}
+	// Nor is one to a file in the same directory.
+	inside := filepath.Join(dir, "inside")
+	if err := os.WriteFile(inside, []byte("<mine>\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("inside", path); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveIf(path, mine); err == nil {
+		t.Error("a symbolic link within the directory was followed")
+	}
 	if err := RemoveIf(filepath.Join(dir, "missing"), mine); err != nil {
 		t.Errorf("missing file: %v", err)
 	}

@@ -3,11 +3,13 @@ package main
 import (
 	"io"
 	"log/slog"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/bbockelm/htcondor-iri/internal/config"
+	"github.com/htcondor/cedar/security"
 )
 
 type params map[string]string
@@ -44,5 +46,29 @@ func TestBuildAuthenticators(t *testing.T) {
 	// The provider is really built: its missing project map refuses startup.
 	if _, _, err := buildAuthenticators(cfg, log); err == nil || !strings.Contains(err.Error(), "projects.json") {
 		t.Errorf("missing project map: %v", err)
+	}
+}
+
+// TestScrubInheritedSecrets: after the server imports condor_master's
+// sessions, a process it starts does not receive them.
+func TestScrubInheritedSecrets(t *testing.T) {
+	// The import runs once a process; done already, it removes nothing,
+	// and scrubInheritedSecrets must.
+	_, _ = security.ImportInheritedSessions()
+	for _, name := range inheritedSecrets {
+		t.Setenv(name, "secret-session-key")
+	}
+	scrubInheritedSecrets()
+	out, err := exec.Command("sh", "-c", "env").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range inheritedSecrets {
+		if strings.Contains(string(out), name+"=") {
+			t.Errorf("a child process received %s", name)
+		}
+	}
+	if strings.Contains(string(out), "secret-session-key") {
+		t.Error("a child process received the session key")
 	}
 }

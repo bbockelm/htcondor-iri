@@ -12,14 +12,18 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/PelicanPlatform/classad/classad"
 	"github.com/htcondor/cedar/message"
 	cedarserver "github.com/htcondor/cedar/server"
 	"github.com/htcondor/golang-htcondor/audit"
+
+	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 
 	"github.com/bbockelm/htcondor-iri/auth"
 	"github.com/bbockelm/htcondor-iri/internal/config"
@@ -153,7 +157,18 @@ func eventFromAd(ad *classad.ClassAd) (Event, error) {
 			return Event{}, fmt.Errorf("%d details, at most %d", len(d), maxDetails)
 		}
 		e.Details = map[string]any{}
+		seen := map[string]bool{}
 		for k, v := range d {
+			// ClassAd attribute names ignore case: a detail must not
+			// stand for a field the server sets, nor repeat another.
+			low := strings.ToLower(k)
+			if serverFields[low] {
+				return Event{}, fmt.Errorf("detail %q is set by the server", k)
+			}
+			if seen[low] {
+				return Event{}, fmt.Errorf("detail %q is repeated", k)
+			}
+			seen[low] = true
 			switch v := v.(type) {
 			case string:
 				e.Details[k] = clip(v)
@@ -169,6 +184,16 @@ func eventFromAd(ad *classad.ClassAd) (Event, error) {
 	return e, nil
 }
 
+// serverFields are the event fields and details the server sets itself,
+// lower case.
+var serverFields = map[string]bool{
+	"via": true, "actor": true, "peer": true, "time": true, "type": true,
+	"onbehalfof": true, "outcome": true, "reason": true, "subject": true, "target": true, "error": true,
+}
+
+// peerRate bounds the events one peer host reports.
+var peerRate = ratelimit.Rate{PerSecond: 1, Burst: 20}
+
 func clip(s string) string {
 	if len(s) > maxValueLen {
 		return s[:maxValueLen]
@@ -177,16 +202,31 @@ func clip(s string) string {
 }
 
 // RecordEventHandler serves RecordEvent: it records the reported event
-// with the peer's authenticated identity as Actor, the claimed account as
-// OnBehalfOf, and Details.Via "cli", and answers a ClassAd whose Error is
-// empty on success.
+// with the peer's authenticated identity as Actor, the account the client
+// says it runs as (ClaimedUser, unverified) as OnBehalfOf, and
+// Details.Via "cli", and answers a ClassAd whose Error is empty on
+// success. It answers only on an authenticated session with integrity or
+// encryption, and at most peerRate events per peer host.
 func RecordEventHandler(record func(context.Context, audit.AppEvent)) cedarserver.HandlerFunc {
+	return recordEventHandler(record, ratelimit.NewKeyed(peerRate, 1024), time.Now)
+}
+
+func recordEventHandler(record func(context.Context, audit.AppEvent), peers *ratelimit.Keyed, now func() time.Time) cedarserver.HandlerFunc {
 	return func(ctx context.Context, c *cedarserver.Conn) error {
 		req, err := message.NewMessageFromStream(c.Stream).GetClassAdWithMaxSize(ctx, maxRequestSize)
 		if err != nil {
 			return fmt.Errorf("IRI_RECORD_EVENT: request: %w", err)
 		}
-		e, perr := eventFromAd(req)
+		var e Event
+		perr := sessionError(c)
+		if perr == nil {
+			if ok, _ := peers.Take(peerHost(c.RemoteAddr), now()); !ok {
+				perr = errors.New("too many events from this host; try again shortly")
+			}
+		}
+		if perr == nil {
+			e, perr = eventFromAd(req)
+		}
 		reply := classad.New()
 		if perr != nil {
 			reply.InsertAttrString("Error", perr.Error())
@@ -211,6 +251,26 @@ func RecordEventHandler(record func(context.Context, audit.AppEvent)) cedarserve
 		}
 		return perr
 	}
+}
+
+// sessionError says why c's session may not report events: it must be
+// authenticated and protected by integrity or encryption.
+func sessionError(c *cedarserver.Conn) error {
+	neg := c.Negotiation
+	switch {
+	case neg == nil || !neg.Authentication:
+		return errors.New("the session is not authenticated")
+	case !neg.Encryption && !neg.Integrity:
+		return errors.New("the session has neither encryption nor integrity")
+	}
+	return nil
+}
+
+func peerHost(addr string) string {
+	if h, _, err := net.SplitHostPort(addr); err == nil {
+		return h
+	}
+	return addr
 }
 
 // ErrRefused is a RecordEvent the server answered with an error.

@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/htcondor/cedar/security"
 	"github.com/htcondor/golang-htcondor/audit"
 	htcconfig "github.com/htcondor/golang-htcondor/config"
 	"github.com/htcondor/golang-htcondor/daemon"
@@ -63,6 +64,7 @@ func runServe(args []string, _, stderr io.Writer) int {
 	if err != nil {
 		return 2
 	}
+	scrubInheritedSecrets()
 	level := slog.LevelInfo
 	if f.debug {
 		level = slog.LevelDebug
@@ -162,6 +164,20 @@ func runServe(args []string, _, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// inheritedSecrets are the environment variables condor_master passes
+// session keys in.
+var inheritedSecrets = []string{security.EnvCondorPrivateInherit, "_" + security.EnvCondorPrivateInherit}
+
+// scrubInheritedSecrets imports the sessions condor_master passed and
+// removes them from the environment, so no process the server starts
+// (sacctmgr, the CE's route check) receives them.
+func scrubInheritedSecrets() {
+	_, _ = security.ImportInheritedSessions()
+	for _, name := range inheritedSecrets {
+		_ = os.Unsetenv(name)
+	}
 }
 
 // journalOf is the daemon's audit journal as an AppRecorder, nil when it

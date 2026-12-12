@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"reflect"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +30,7 @@ import (
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/daemoncmd"
 	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
+	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 	"github.com/bbockelm/htcondor-iri/internal/safefs"
 	"github.com/bbockelm/htcondor-iri/iri"
 	"github.com/bbockelm/htcondor-iri/principal"
@@ -90,6 +93,9 @@ func runDaemon(ctx context.Context, d *daemon.Daemon, cfg *config.Config, rp *ro
 	s.chain.Store(b.chain)
 	s.cfg.Store(cfg)
 	s.pending.Store(&[]string{})
+	// The backends' background work (the allocation reconciler), taken
+	// before a reconfig can discard it.
+	bg := takeBackground()
 	d.OnReconfig(s.reload)
 
 	cmdLn, srv, az, err := s.commandServer(cfg)
@@ -101,9 +107,6 @@ func runDaemon(ctx context.Context, d *daemon.Daemon, cfg *config.Config, rp *ro
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	// The backends' background work (the allocation reconciler), started
-	// once and stopped when the server stops.
-	startBackground(ctx)
 	if err := d.Logger().StartMaintenance(ctx); err != nil {
 		log.Warn("log maintenance not started", "error", err)
 	}
@@ -117,6 +120,11 @@ func runDaemon(ctx context.Context, d *daemon.Daemon, cfg *config.Config, rp *ro
 		// the HTTP shutdown all finish before the journal closes.
 		wg.Go(func() { rec.Run(ctx) })
 		wg.Go(func() { s.lim.report(ctx, s.httpLog) })
+		// The background work stops, and is waited for, with the rest.
+		bctx := ratelimit.Background(ctx)
+		for _, f := range bg {
+			wg.Go(func() { f(bctx) })
+		}
 		if cfg.Advertise {
 			wg.Go(func() {
 				// The first ad already says whether the schedd answers.
@@ -327,6 +335,16 @@ func (s *server) reload(hc *htcconfig.Config) {
 	if s.listen != "" {
 		cur.Listen = s.listen
 	}
+	if cur.Facility.ShortName != s.started.Facility.ShortName {
+		// Every resource id, and the allocations' facility, derive from
+		// it: none of the new configuration applies until a restart.
+		s.log.Error("reconfig: IRI_FACILITY_SHORT_NAME changed, which changes every id; the running configuration stays until the server restarts")
+		if pending := *s.pending.Load(); !slices.Contains(pending, "IRI_FACILITY_SHORT_NAME") {
+			pending = append(slices.Clone(pending), "IRI_FACILITY_SHORT_NAME")
+			s.pending.Store(&pending)
+		}
+		return
+	}
 	merged, pending := liveConfig(s.started, cur)
 	for _, w := range merged.Warnings {
 		s.log.Warn("configuration", "warning", w)
@@ -342,26 +360,33 @@ func (s *server) reload(hc *htcconfig.Config) {
 		s.log.Error("reconfig: the running configuration stays", "error", err)
 		return
 	}
-	s.handler.Store(&h)
-	if b.chain == s.backends.chain {
+	// The configuration first: a test-token request arriving from here on
+	// sees IRI_TEST_TOKENS as it is now, so none installs a key after the
+	// keys are dropped below.
+	keptChain := b.chain == s.backends.chain
+	s.cfg.Store(merged)
+	s.chain.Store(b.chain)
+	if keptChain {
 		// A kept chain keeps its temporary keys, unless test tokens are
 		// now off.
-		applyTestTokenSetting(merged, b.chain, s.log)
+		dropTestKeys(merged, b.chain, s.log)
 	}
+	s.handler.Store(&h)
 	if old := s.backends.web; old != nil && old != b.web {
 		// Requests still in flight on the old interface finish; it only
 		// stops purging sessions, which the new one does.
 		old.Close()
 	}
 	s.backends = b
-	s.chain.Store(b.chain)
-	s.cfg.Store(merged)
 	s.pending.Store(&pending)
 	for _, k := range pending {
 		s.log.Warn("reconfig: setting changed; it takes effect when the server restarts", "setting", k)
 	}
 	s.log.Info("reconfig: configuration applied")
 }
+
+// dropTestKeys is applyTestTokenSetting; tests watch it.
+var dropTestKeys = applyTestTokenSetting
 
 // restartOnly are the settings a reconfig does not apply: each one's knob
 // names and the field it sets.
@@ -562,6 +587,30 @@ func (s *server) probeLoop(ctx context.Context, probe func(context.Context)) {
 	}
 }
 
+// adErrorLimit bounds an error in the daemon ad.
+const adErrorLimit = 160
+
+var (
+	adSinful  = regexp.MustCompile(`<[^<>]*>`)
+	adAddress = regexp.MustCompile(`\b(\d{1,3}(\.\d{1,3}){3}|\[[0-9A-Fa-f:.]+\])(:\d+)?\b|\[[0-9A-Fa-f:.]+\](:\d+)?`)
+	adPath    = regexp.MustCompile(`(^|[\s"'(=])(/[^\s"';,):]*)`)
+	adSpace   = regexp.MustCompile(`\s+`)
+)
+
+// adError is an error as the daemon ad carries it: addresses and paths
+// replaced, white space collapsed, at most adErrorLimit bytes. The full
+// error is in the server's log.
+func adError(s string) string {
+	s = adSinful.ReplaceAllString(s, "<address>")
+	s = adAddress.ReplaceAllString(s, "<address>")
+	s = adPath.ReplaceAllString(s, "${1}<path>")
+	s = strings.TrimSpace(adSpace.ReplaceAllString(s, " "))
+	if len(s) > adErrorLimit {
+		s = s[:adErrorLimit-3] + "..."
+	}
+	return s
+}
+
 // augment adds the server's attributes to its daemon ad.
 func (s *server) augment(ad *classad.ClassAd) {
 	cfg := s.cfg.Load()
@@ -586,11 +635,11 @@ func (s *server) augment(ad *classad.ClassAd) {
 	if p := s.scheddProbe.Load(); p != nil {
 		ad.InsertAttrBool("IriScheddReachable", p.Status == api.Up)
 		if p.Reason != "" {
-			ad.InsertAttrString("IriScheddError", p.Reason)
+			ad.InsertAttrString("IriScheddError", adError(p.Reason))
 		}
 	} else if s.rp.conn.err != nil {
 		ad.InsertAttrBool("IriScheddReachable", false)
-		ad.InsertAttrString("IriScheddError", s.rp.conn.err.Error())
+		ad.InsertAttrString("IriScheddError", adError(s.rp.conn.err.Error()))
 	}
 	if s.rp.conn.c != nil && s.rp.conn.c.Mirror() != nil {
 		h := s.rp.conn.c.Mirror().Health()
@@ -599,7 +648,7 @@ func (s *server) augment(ad *classad.ClassAd) {
 			ad.InsertAttrBool("IriHTCondorDBReachable", h.LastDialError == "")
 		}
 		if e := joinNonEmpty("; ", h.LastError, h.LastDialError); e != "" {
-			ad.InsertAttrString("IriHTCondorDBError", e)
+			ad.InsertAttrString("IriHTCondorDBError", adError(e))
 		}
 	}
 	if s.lim != nil {

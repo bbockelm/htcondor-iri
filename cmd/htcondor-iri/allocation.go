@@ -24,7 +24,6 @@ import (
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/daemoncmd"
 	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
-	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 	"github.com/bbockelm/htcondor-iri/store"
 )
 
@@ -35,28 +34,26 @@ var (
 	background   []func(ctx context.Context)
 )
 
-// runInBackground adds work that startBackground runs, each in its own
-// goroutine, until the server's context ends.
+// runInBackground adds work the server runs, each in its own goroutine,
+// until it stops (takeBackground).
 func runInBackground(f func(ctx context.Context)) {
 	backgroundMu.Lock()
 	defer backgroundMu.Unlock()
 	background = append(background, f)
 }
 
-// startBackground starts the work the backends registered. serve calls
-// it once, after the server has given up root.
-func startBackground(ctx context.Context) {
+// takeBackground returns the work the backends registered and forgets
+// it. The server runs it once, on the outgoing limits' background lane
+// (ratelimit.Background), and waits for it to end when it stops.
+func takeBackground() []func(ctx context.Context) {
 	backgroundMu.Lock()
 	defer backgroundMu.Unlock()
-	// Background work takes the outgoing limits' background lane.
-	ctx = ratelimit.Background(ctx)
-	for _, f := range background {
-		go f(ctx)
-	}
+	bg := background
 	background = nil
+	return bg
 }
 
-// discardBackground drops the work registered since startBackground ran,
+// discardBackground drops the work registered since takeBackground,
 // and reports how much: a reconfig rebuilds the backends, and the work
 // started with the server keeps running.
 func discardBackground() int {

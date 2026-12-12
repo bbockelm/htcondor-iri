@@ -100,7 +100,7 @@ A request a limit refuses answers `429` (`503` for `IRI_RATE_LIMIT_IN_FLIGHT` an
 | Knob | Default | Meaning |
 |---|---|---|
 | `IRI_FACILITY_NAME` | required | The facility's name, such as `Example Facility`. |
-| `IRI_FACILITY_SHORT_NAME` | required | Letters, digits and `_`. Every resource id is derived from it and the resource's name, so changing it changes every id. |
+| `IRI_FACILITY_SHORT_NAME` | required | Letters, digits and `_`. Every resource id is derived from it and the resource's name, so changing it changes every id. *Restart:* a reconfig that changes it applies nothing until the server restarts. |
 | `IRI_FACILITY_URL` | | The facility's support URL. |
 | `IRI_SITE_NAME` | `IRI_FACILITY_NAME` | The site's name. |
 | `IRI_SITE_LOCATION` | | `<locality>[, <state or province>[, <country>]]`, such as `Madison, WI, United States`. |
