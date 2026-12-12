@@ -17,6 +17,7 @@ import (
 	"github.com/PelicanPlatform/classad/classad"
 
 	"github.com/bbockelm/htcondor-iri/backend/tasks"
+	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 )
 
 // Files and attributes of a route-check job (the off-host route check).
@@ -227,7 +228,7 @@ func (t *TaskRouteChecker) run(ctx context.Context, op string, ad *classad.Class
 	// remove takes the job away on every path that does not read its
 	// result; it runs on a context of its own, since ctx may be done.
 	remove := func(reason string) {
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		rctx, cancel := context.WithTimeout(ratelimit.Cleanup(context.WithoutCancel(ctx)), 10*time.Second)
 		defer cancel()
 		if err := t.Queue.Remove(rctx, owner, cluster, 0, reason); err != nil && !errors.Is(err, tasks.ErrGone) {
 			log.WarnContext(ctx, "route-check job not removed", "job", id, "error", err)

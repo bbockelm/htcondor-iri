@@ -78,6 +78,8 @@ func runServe(args []string, _, stderr io.Writer) int {
 	}
 
 	conn := newConditionalConn(cfg, remote)
+	lim := buildLimits(cfg, log)
+	lim.attach(conn)
 	if conn.err != nil {
 		log.Warn("no schedd connection", "error", conn.err)
 	}
@@ -127,6 +129,7 @@ func runServe(args []string, _, stderr io.Writer) int {
 	if iss != nil {
 		handler = iss.Mount(handler)
 	}
+	handler = lim.wrap(handler, cfg, iss, log)
 
 	// Everything that needs root has been read: the signing key (into
 	// conn's minter), the web client secret, the TLS key pair and IRI_LOG
@@ -147,6 +150,7 @@ func runServe(args []string, _, stderr io.Writer) int {
 	defer stop()
 	defer survivesHangup(log)()
 	startBackground(ctx)
+	go lim.report(ctx, log)
 	if err := serve(ctx, cfg, ln, tlsCfg, handler, log); err != nil {
 		log.Error("server failed", "error", err)
 		return 1

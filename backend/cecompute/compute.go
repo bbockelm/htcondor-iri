@@ -637,24 +637,32 @@ type ConnSchedd struct {
 	Conn *condor.Conn
 }
 
-func (s ConnSchedd) asUser(ctx context.Context, localUser string) (context.Context, *htcondor.Schedd, error) {
+// asUser waits for room for one schedd operation (EnterSchedd) and
+// returns the user's context, the schedd and the function that ends the
+// operation.
+func (s ConnSchedd) asUser(ctx context.Context, localUser string) (context.Context, *htcondor.Schedd, func(), error) {
+	done, err := s.Conn.EnterSchedd(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	uctx, err := s.Conn.AsUser(ctx, localUser)
-	if err != nil {
-		return nil, nil, err
+	if err == nil {
+		var sd *htcondor.Schedd
+		if sd, err = s.Conn.Schedd(ctx); err == nil {
+			return uctx, sd, done, nil
+		}
 	}
-	sd, err := s.Conn.Schedd(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	return uctx, sd, nil
+	done()
+	return nil, nil, nil, err
 }
 
 // Submit implements Schedd.
 func (s ConnSchedd) Submit(ctx context.Context, owner string, ad *classad.ClassAd) (cluster int, err error) {
-	uctx, sd, err := s.asUser(ctx, owner)
+	uctx, sd, done, err := s.asUser(ctx, owner)
 	if err != nil {
 		return 0, err
 	}
+	defer done()
 	q, err := htcondor.NewQmgmtConnection(uctx, sd.Address())
 	if err != nil {
 		return 0, err
@@ -696,20 +704,22 @@ func (s ConnSchedd) Submit(ctx context.Context, owner string, ad *classad.ClassA
 
 // Query implements Schedd.
 func (s ConnSchedd) Query(ctx context.Context, localUser, constraint string, attrs []string, limit int) ([]*classad.ClassAd, error) {
-	uctx, sd, err := s.asUser(ctx, localUser)
+	uctx, sd, done, err := s.asUser(ctx, localUser)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 	ads, _, err := sd.QueryWithOptions(uctx, constraint, &htcondor.QueryOptions{Limit: limit, Projection: attrs, FetchOpts: htcondor.FetchIncludeClusterAd})
 	return ads, err
 }
 
 // Remove implements Schedd.
 func (s ConnSchedd) Remove(ctx context.Context, localUser string, ids []string, reason string) error {
-	uctx, sd, err := s.asUser(ctx, localUser)
+	uctx, sd, done, err := s.asUser(ctx, localUser)
 	if err != nil {
 		return err
 	}
+	defer done()
 	_, err = sd.RemoveJobsByID(uctx, ids, reason)
 	return err
 }
@@ -735,6 +745,11 @@ func (m ConnMirror) Query(ctx context.Context, table, constraint string, attrs [
 	if loc == nil {
 		return nil, errors.New("no htcondordb mirror is configured")
 	}
+	done, err := m.Conn.MirrorGate().Enter(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	dbc, release, _, err := loc.Client(ctx)
 	if err != nil {
 		return nil, err

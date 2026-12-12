@@ -13,18 +13,27 @@ import (
 	"github.com/PelicanPlatform/classad/classad"
 	"github.com/PelicanPlatform/classad/dbrpc"
 	"github.com/htcondor/golang-htcondor/webapi/dbmirror"
+
+	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 )
 
 // Mirror is a DB over htcondordb, reached through a dbmirror Locator whose
 // token source presents the identity that owns the tables.
 type Mirror struct {
 	Locator *dbmirror.Locator
+	// Gate bounds the calls to htcondordb; nil: no bound.
+	Gate *ratelimit.Gate
 }
 
 var _ DB = Mirror{}
 
 // Query implements DB.
 func (m Mirror) Query(ctx context.Context, table, constraint string, limit int) ([]string, error) {
+	done, err := m.Gate.Enter(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	dbc, release, _, err := m.Locator.Client(ctx)
 	if err != nil {
 		return nil, err
@@ -53,6 +62,11 @@ func (m Mirror) Put(ctx context.Context, table string, ads map[string]string) er
 // exist. A put replaces the stored ad; deleting an absent key does
 // nothing.
 func (m Mirror) Write(ctx context.Context, table string, puts map[string]string, deletes []string) error {
+	done, err := m.Gate.Enter(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
 	dbc, release, _, err := m.Locator.Client(ctx)
 	if err != nil {
 		return err
@@ -105,6 +119,11 @@ func (m Mirror) Write(ctx context.Context, table string, puts map[string]string,
 // not a number in an ad adds nothing. A table that does not exist yet sums
 // to zero.
 func (m Mirror) Sum(ctx context.Context, table, constraint string, attrs []string) ([]float64, int, error) {
+	done, err := m.Gate.Enter(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer done()
 	dbc, release, _, err := m.Locator.Client(ctx)
 	if err != nil {
 		return nil, 0, err

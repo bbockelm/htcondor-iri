@@ -25,7 +25,7 @@ Names in the list knobs (`IRI_COMPUTE_RESOURCES`, `IRI_FILESYSTEMS`, `IRI_AUTH_P
 |---|---|---|
 | `IRI_LISTEN` | `:8443` | The address the server listens on, such as `:443`. A port below 1024 works when the server starts as root (under `condor_master`) and under the package's `htcondor-iri.service`, which grants `CAP_NET_BIND_SERVICE`. |
 | `IRI_PUBLIC_URL` | | The URL clients reach the server at, without `/api/v2`, such as `https://iri.example.org`. It appears in links and in the OpenAPI document. Empty: derived from each request ([Behind a reverse proxy](#behind-a-reverse-proxy)). |
-| `IRI_TRUSTED_PROXIES` | | IP addresses and CIDR networks, such as `127.0.0.1, 10.0.0.0/8`. With `IRI_PUBLIC_URL` empty, a request from one of them takes its URL from the `X-Forwarded-Host`, `X-Forwarded-Proto` and `X-Forwarded-Prefix` headers. Requests from any other address ignore those headers. |
+| `IRI_TRUSTED_PROXIES` | | IP addresses and CIDR networks, such as `127.0.0.1, 10.0.0.0/8`. A request from one of them is rate-limited as the client its `X-Forwarded-For` names and, with `IRI_PUBLIC_URL` empty, takes its URL from the `X-Forwarded-Host`, `X-Forwarded-Proto` and `X-Forwarded-Prefix` headers. Requests from any other address ignore those headers. |
 | `IRI_TLS_CERTIFICATE_FILE` | `AUTH_SSL_SERVER_CERTFILE` | PEM certificate chains, a comma-separated list; the n-th goes with the n-th `IRI_TLS_KEY_FILE`, and the last pair whose files are readable is served. Set both knobs or neither; both set to nothing serve plain HTTP. When pairs are named and none is readable, the server does not start ([HTTPS](colocated.md#https)). |
 | `IRI_TLS_KEY_FILE` | `AUTH_SSL_SERVER_KEYFILE` | PEM private keys, a list like `IRI_TLS_CERTIFICATE_FILE`. Read before the server gives up root. |
 | `IRI_MAX_REQUEST_BYTES` | `1048576` | The largest JSON request body; a larger one answers `422`. An upload is bounded by `IRI_TASK_UPLOAD_SIZE_LIMIT` instead. |
@@ -47,6 +47,8 @@ With `IRI_PUBLIC_URL` empty, the URL is `https://` or `http://` (as the connecti
 
 The server reads the last value of each header, the one the nearest proxy set. A proxy in the list must set or remove each of the three itself: a header it passes through unchanged is the client's. Answers to a trusted proxy carry `Vary` with the three header names.
 
+The [rate limits](#rate-limits) count a request from a trusted proxy as the client's: the address in `X-Forwarded-For` found by reading back from its last entry past every trusted proxy. This holds with `IRI_PUBLIC_URL` set too.
+
 The issuer's URL (`IRI_ISSUER_URL`), its discovery document and key set, and the tokens it signs never depend on a request.
 
 On the server's host, a proxy that terminates TLS on port 443 forwards to the server on another port, in plain HTTP:
@@ -57,6 +59,27 @@ IRI_TRUSTED_PROXIES = 127.0.0.1
 IRI_TLS_CERTIFICATE_FILE =
 IRI_TLS_KEY_FILE =
 ```
+
+## Rate limits
+
+Every request the server answers, the web interface and the issuer's endpoints included, passes through the request limits, and every call the server makes to the schedd or htcondordb through the outgoing ones. Each `_RATE` is requests (or calls) per second on average, and its `_BURST` the number allowed at once; a `_RATE` of `0` turns that limit off.
+
+| Knob | Default | Meaning |
+|---|---|---|
+| `IRI_RATE_LIMIT_GLOBAL_RATE`, `IRI_RATE_LIMIT_GLOBAL_BURST` | `500`, `1000` | Every request the server answers, all clients together. |
+| `IRI_RATE_LIMIT_IN_FLIGHT` | `256` | Requests in progress at once; past it, a request answers `503`. `0`: no cap. |
+| `IRI_RATE_LIMIT_CLIENT_RATE`, `IRI_RATE_LIMIT_CLIENT_BURST` | `20`, `200` | Each client's requests. A request whose token authenticates is counted for its account; any other, for the client's address. |
+| `IRI_RATE_LIMIT_WRITE_RATE`, `IRI_RATE_LIMIT_WRITE_BURST` | `5`, `50` | Each account's job submits, updates and cancels, filesystem operations (uploads among them) and task deletes, counted once the request is valid. |
+| `IRI_RATE_LIMIT_LOGIN_RATE`, `IRI_RATE_LIMIT_LOGIN_BURST` | `2`, `60` | Each address's requests to the web interface's login and the off-host issuer's discovery document and key set. |
+| `IRI_RATE_LIMIT_AUTH_FAILURE_RATE`, `IRI_RATE_LIMIT_AUTH_FAILURE_BURST` | `1`, `30` | Each address's requests answered `401` despite a token. Once spent, the address's requests with a token answer `429` until it refills. |
+| `IRI_RATE_LIMIT_CLIENTS` | `10000` | Clients each limit tracks. Past it, the client seen least recently is forgotten and starts again with a full burst. |
+| `IRI_RATE_LIMIT_SCHEDD_CONCURRENCY` | `8` | Schedd operations (a submit, query, job action or file transfer) in progress at once. `0`: no cap. |
+| `IRI_RATE_LIMIT_SCHEDD_RATE`, `IRI_RATE_LIMIT_SCHEDD_BURST` | `20`, `40` | How often schedd operations start. |
+| `IRI_RATE_LIMIT_HTCONDORDB_CONCURRENCY` | `64` | htcondordb reads and writes in progress at once. `0`: no cap. |
+| `IRI_RATE_LIMIT_HTCONDORDB_RATE`, `IRI_RATE_LIMIT_HTCONDORDB_BURST` | `500`, `1000` | How often htcondordb calls start. |
+| `IRI_RATE_LIMIT_QUEUE_TIMEOUT` | `10` | Seconds an operation waits for room under the schedd or htcondordb limits. Past it, the request answers `503`. |
+
+A request a limit refuses answers `429` (`503` for `IRI_RATE_LIMIT_IN_FLIGHT` and the outgoing limits) with `Retry-After` and a problem body. The server log gets one warning per limit every ten seconds, with the number of refusals left out of the log since the last one, and every five minutes in which a limit refused or delayed something, an `INFO` line `rate limits` with the counts since start.
 
 ## Facility and site
 

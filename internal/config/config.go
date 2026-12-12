@@ -150,7 +150,8 @@ type Config struct {
 	PublicURL string
 	// TrustedProxies (IRI_TRUSTED_PROXIES) are the addresses and networks
 	// whose X-Forwarded-Host, -Proto and -Prefix headers name the URL a
-	// request reached when PublicURL is empty. Empty: none.
+	// request reached when PublicURL is empty, and whose X-Forwarded-For
+	// names the client the rate limits count. Empty: none.
 	TrustedProxies []netip.Prefix
 	// TLSCertFile and TLSKeyFile are the key pair the listener serves
 	// HTTPS with: the first readable pair of IRI_TLS_CERTIFICATE_FILE and
@@ -167,6 +168,8 @@ type Config struct {
 	// HTTP bounds the requests the listener accepts (IRI_MAX_REQUEST_BYTES,
 	// IRI_HTTP_*_TIMEOUT).
 	HTTP HTTP
+	// Limits are the rate limits (IRI_RATE_LIMIT_*).
+	Limits Limits
 
 	Facility    Facility
 	Site        Site
@@ -319,11 +322,9 @@ func FromParams(p Params) (*Config, error) {
 		r.httpURL("IRI_PUBLIC_URL", c.PublicURL)
 	}
 	c.TrustedProxies = r.prefixes("IRI_TRUSTED_PROXIES")
-	if c.PublicURL != "" && len(c.TrustedProxies) > 0 {
-		c.Warnings = append(c.Warnings, "IRI_TRUSTED_PROXIES has no effect while IRI_PUBLIC_URL is set")
-	}
 	r.readTLS(c)
 	c.HTTP = r.http()
+	c.Limits = r.limits()
 
 	// Facility and site.
 	c.Facility.Name = r.str("IRI_FACILITY_NAME", "")

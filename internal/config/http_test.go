@@ -70,7 +70,12 @@ func TestTrustedProxies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.ContainsFunc(c.Warnings, func(w string) bool { return strings.Contains(w, "IRI_TRUSTED_PROXIES has no effect") }) {
-		t.Errorf("warnings %q lack the no-effect warning", c.Warnings)
+	// With IRI_PUBLIC_URL set, the proxies still name the client the rate
+	// limits count, so the knob is not idle and earns no warning.
+	if slices.ContainsFunc(c.Warnings, func(w string) bool { return strings.Contains(w, "IRI_TRUSTED_PROXIES") }) {
+		t.Errorf("warnings %q mention IRI_TRUSTED_PROXIES", c.Warnings)
+	}
+	if len(c.TrustedProxies) != 1 {
+		t.Errorf("parsed %v, want one network", c.TrustedProxies)
 	}
 }

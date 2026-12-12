@@ -38,6 +38,7 @@ import (
 	"github.com/bbockelm/htcondor-iri/account/allocation"
 	"github.com/bbockelm/htcondor-iri/api"
 	"github.com/bbockelm/htcondor-iri/backend/jobspec"
+	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 	"github.com/bbockelm/htcondor-iri/iri"
 	"github.com/bbockelm/htcondor-iri/principal"
 )
@@ -277,7 +278,7 @@ func (b *Backend) submit(uctx context.Context, sub *jobspec.Submission) (int, er
 		}
 	}
 	if err != nil {
-		if _, rerr := b.o.Schedd.Act(uctx, ActRemove, id, reasonAbandon); rerr != nil {
+		if _, rerr := b.o.Schedd.Act(ratelimit.Cleanup(uctx), ActRemove, id, reasonAbandon); rerr != nil {
 			b.log.Error("could not remove a job whose submission failed", "job", id, "error", rerr)
 		}
 		return 0, unavailable("The access point did not take the job.", err)

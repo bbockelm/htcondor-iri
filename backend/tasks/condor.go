@@ -18,6 +18,7 @@ import (
 
 	"github.com/bbockelm/htcondor-iri/condor"
 	"github.com/bbockelm/htcondor-iri/fsop"
+	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
 )
 
 // Tables of htcondordb in ScheddSync mode.
@@ -56,26 +57,34 @@ func NewCondorQueue(conn *condor.Conn, log *slog.Logger) *CondorQueue {
 
 var _ Queue = (*CondorQueue)(nil)
 
-func (c *CondorQueue) schedd(ctx context.Context, user string) (context.Context, *htcondor.Schedd, error) {
+// schedd waits for room for one schedd operation (EnterSchedd) and
+// returns the user's context, the schedd and the function that ends the
+// operation.
+func (c *CondorQueue) schedd(ctx context.Context, user string) (context.Context, *htcondor.Schedd, func(), error) {
+	done, err := c.conn.EnterSchedd(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	uctx, err := c.conn.AsUser(ctx, user)
-	if err != nil {
-		return nil, nil, err
+	if err == nil {
+		var s *htcondor.Schedd
+		if s, err = c.conn.Schedd(ctx); err == nil {
+			return uctx, s, done, nil
+		}
 	}
-	s, err := c.conn.Schedd(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	return uctx, s, nil
+	done()
+	return nil, nil, nil, err
 }
 
 // Submit implements Queue with SubmitRemote, spooling the files, then a
 // reschedule so the local-universe job starts without waiting for the
 // schedd's next cycle.
 func (c *CondorQueue) Submit(ctx context.Context, user, submitFile string, files map[string][]byte) (int, error) {
-	uctx, s, err := c.schedd(ctx, user)
+	uctx, s, done, err := c.schedd(ctx, user)
 	if err != nil {
 		return 0, err
 	}
+	defer done()
 	cluster, procAds, err := s.SubmitRemote(uctx, submitFile)
 	if err != nil {
 		return 0, fmt.Errorf("submit: %w", err)
@@ -107,7 +116,7 @@ func (c *CondorQueue) Find(ctx context.Context, user string, cluster, proc int, 
 	var unsettled *Job
 	if m := c.conn.Mirror(); m != nil {
 		for _, table := range []string{tableJobs, tableHistory} {
-			ads, err := mirrorQuery(ctx, m, table, cons, jobAttrs, 1)
+			ads, err := mirrorQuery(ctx, m, c.conn.MirrorGate(), table, cons, jobAttrs, 1)
 			if err != nil {
 				mirrorErr = err
 				break
@@ -122,10 +131,11 @@ func (c *CondorQueue) Find(ctx context.Context, user string, cluster, proc int, 
 			}
 		}
 	}
-	uctx, s, err := c.schedd(ctx, user)
+	uctx, s, done, err := c.schedd(ctx, user)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 	ads, _, err := s.QueryWithOptions(uctx, cons, &htcondor.QueryOptions{Projection: jobAttrs, Limit: 1})
 	if err != nil {
 		return nil, fmt.Errorf("schedd query: %w", errors.Join(err, mirrorErr))
@@ -161,17 +171,18 @@ func (c *CondorQueue) List(ctx context.Context, user string, since time.Time, li
 	var queue, hist []*classad.ClassAd
 	if m := c.conn.Mirror(); m != nil {
 		var err error
-		if queue, err = mirrorQuery(ctx, m, tableJobs, cons, jobAttrs, limit); err != nil {
+		if queue, err = mirrorQuery(ctx, m, c.conn.MirrorGate(), tableJobs, cons, jobAttrs, limit); err != nil {
 			return nil, fmt.Errorf("htcondordb: %w", err)
 		}
-		if hist, err = mirrorQuery(ctx, m, tableHistory, hcons, jobAttrs, limit); err != nil {
+		if hist, err = mirrorQuery(ctx, m, c.conn.MirrorGate(), tableHistory, hcons, jobAttrs, limit); err != nil {
 			return nil, fmt.Errorf("htcondordb: %w", err)
 		}
 	} else {
-		uctx, s, err := c.schedd(ctx, user)
+		uctx, s, done, err := c.schedd(ctx, user)
 		if err != nil {
 			return nil, err
 		}
+		defer done()
 		if queue, _, err = s.QueryWithOptions(uctx, cons, &htcondor.QueryOptions{Projection: jobAttrs, Limit: limit}); err != nil {
 			return nil, fmt.Errorf("schedd query: %w", err)
 		}
@@ -199,10 +210,11 @@ func (c *CondorQueue) List(ctx context.Context, user string, since time.Time, li
 
 // Fetch implements Queue: the job's spool over cedar (TRANSFER_DATA).
 func (c *CondorQueue) Fetch(ctx context.Context, user string, cluster, proc int, name string) ([]byte, error) {
-	uctx, s, err := c.schedd(ctx, user)
+	uctx, s, done, err := c.schedd(ctx, user)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 	var buf bytes.Buffer
 	jobs := -1
 	cons := fmt.Sprintf(`ClusterId == %d && ProcId == %d && Owner == %q`, cluster, proc, user)
@@ -247,10 +259,11 @@ func (c *CondorQueue) Fetch(ctx context.Context, user string, cluster, proc int,
 
 // Edit implements Queue.
 func (c *CondorQueue) Edit(ctx context.Context, user string, cluster, proc int, attrs map[string]string) error {
-	uctx, s, err := c.schedd(ctx, user)
+	uctx, s, done, err := c.schedd(ctx, user)
 	if err != nil {
 		return err
 	}
+	defer done()
 	if err := s.EditJob(uctx, cluster, proc, attrs, nil); err != nil {
 		if c.gone(uctx, s, cluster, proc) {
 			return ErrGone
@@ -263,10 +276,11 @@ func (c *CondorQueue) Edit(ctx context.Context, user string, cluster, proc int, 
 // Remove implements Queue. A job already removed or completed is not an
 // error.
 func (c *CondorQueue) Remove(ctx context.Context, user string, cluster, proc int, reason string) error {
-	uctx, s, err := c.schedd(ctx, user)
+	uctx, s, done, err := c.schedd(ctx, user)
 	if err != nil {
 		return err
 	}
+	defer done()
 	res, err := s.RemoveJobsByID(uctx, []string{fmt.Sprintf("%d.%d", cluster, proc)}, reason)
 	if err != nil {
 		return err
@@ -296,7 +310,13 @@ func (c *CondorQueue) gone(ctx context.Context, s *htcondor.Schedd, cluster, pro
 
 // mirrorQuery reads rows of one htcondordb table. Both tables answer
 // QueryRawProject with rows in old ClassAd syntax.
-func mirrorQuery(ctx context.Context, loc *dbmirror.Locator, table, constraint string, attrs []string, limit int) ([]*classad.ClassAd, error) {
+// gate bounds the call (nil: no bound).
+func mirrorQuery(ctx context.Context, loc *dbmirror.Locator, gate *ratelimit.Gate, table, constraint string, attrs []string, limit int) ([]*classad.ClassAd, error) {
+	done, err := gate.Enter(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	dbc, release, _, err := loc.Client(ctx)
 	if err != nil {
 		return nil, err
