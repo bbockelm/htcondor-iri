@@ -79,7 +79,15 @@ func newFixture(t *testing.T, db *store.Memory) *fixture {
 	if db == nil {
 		db = store.NewMemory()
 	}
-	f := &fixture{db: db, st: store.New(db), clk: &clock{t: t0}, j: &journal{}}
+	f := newFixtureOn(t, db)
+	f.db = db
+	return f
+}
+
+// newFixtureOn is newFixture over any DB.
+func newFixtureOn(t *testing.T, db store.DB) *fixture {
+	t.Helper()
+	f := &fixture{st: store.New(db), clk: &clock{t: t0}, j: &journal{}}
 	svc, err := New(Options{
 		Store:     f.st,
 		Resources: []Resource{{ID: poolID, Name: "pool", Kind: "compute"}, {ID: homeID, Name: "home", Kind: "filesystem"}},
@@ -376,10 +384,12 @@ func TestReadOnlyGate(t *testing.T) {
 	if e := f.svc.WriteGate(ctx); e == nil || e.Header.Get("Retry-After") != "3600" || !strings.Contains(e.Detail, "2026-12-01T13:30:00Z") {
 		t.Errorf("gate with until: %+v", e)
 	}
-	// Past the until-time the mode stays; Retry-After falls back.
-	f.clk.add(2 * time.Hour)
+	// Without an until-time, Retry-After is the default.
+	if _, err := f.svc.SetMode(ctx, api1, ModeInput{Mode: "read-only"}); err != nil {
+		t.Fatal(err)
+	}
 	if e := f.svc.WriteGate(ctx); e == nil || e.Header.Get("Retry-After") != "300" {
-		t.Errorf("gate past until: %+v", e)
+		t.Errorf("gate without until: %+v", e)
 	}
 	if _, err := f.svc.SetMode(ctx, cli, ModeInput{Mode: "normal"}); err != nil {
 		t.Fatal(err)
@@ -526,5 +536,210 @@ func TestRegistry(t *testing.T) {
 	}
 	if len(Operations) != 7 {
 		t.Errorf("%d operations", len(Operations))
+	}
+}
+
+// settle waits for f's background read to end.
+func settle(t *testing.T, f *fixture) {
+	t.Helper()
+	eventually(t, "the background read ends", func() bool {
+		f.svc.mu.Lock()
+		defer f.svc.mu.Unlock()
+		return !f.svc.refreshing
+	})
+}
+
+// expiries are the audit events of modes reaching their until-time.
+func (j *journal) expiries() []audit.AppEvent {
+	var out []audit.AppEvent
+	for _, e := range j.all() {
+		if e.Type == AuditMode && e.Details["Action"] == "expire" {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// TestExpiry: a mode ends at its until-time. Until then Retry-After counts
+// down to it; from then the mode is normal in every reader at once, and
+// the first read that finds it stored stores normal, resolves the
+// maintenance incident at the until-time and records one event.
+func TestExpiry(t *testing.T) {
+	f := newFixture(t, nil)
+	until := t0.Add(time.Hour)
+	m, err := f.svc.SetMode(ctx, api1, ModeInput{Mode: "maintenance", Message: "upgrade", Until: &until})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := f.svc.WriteGate(ctx); e == nil || e.Header.Get("Retry-After") != "3600" {
+		t.Fatalf("gate: %+v", e)
+	}
+	f.clk.add(time.Hour - time.Second)
+	if e := f.svc.WriteGate(ctx); e == nil || e.Header.Get("Retry-After") != "1" {
+		t.Fatalf("gate a second before: %+v", e)
+	}
+	f.clk.add(time.Second)
+	// The copy this process holds applies the until-time itself.
+	if e := f.svc.WriteGate(ctx); e != nil {
+		t.Errorf("gate at the until-time: %+v", e)
+	}
+	if v := f.svc.View(f.svc.State()); v.Mode != "normal" || v.Since == nil || !v.Since.Equal(until) {
+		t.Errorf("view at the until-time: %+v", v)
+	}
+	// Stored by the next read (the gate above started one in the
+	// background).
+	if err := f.svc.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	settle(t, f)
+	st, _ := f.st.ServiceState(ctx)
+	if st.Mode.Mode != store.ModeNormal || st.Mode.SetBy != ExpiredBy || !st.Mode.Since.Equal(until) {
+		t.Errorf("stored %+v", st.Mode)
+	}
+	inc, _ := f.st.Incident(ctx, m.IncidentID)
+	if inc.Resolution != "completed" || inc.Status != "up" || inc.End == nil || !inc.End.Equal(until) {
+		t.Errorf("maintenance incident %+v", inc)
+	}
+	exp := f.j.expiries()
+	if len(exp) != 1 || exp[0].Details["Via"] != SurfaceSystem || exp[0].Details["Previous"] != "maintenance" ||
+		exp[0].Details["Incident"] != m.IncidentID || exp[0].Outcome != audit.OutcomeSuccess || exp[0].Subject != "normal" {
+		t.Errorf("expiry events %+v", exp)
+	}
+	// Reading again changes nothing more.
+	if err := f.svc.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.j.expiries()); n != 1 {
+		t.Errorf("%d expiry events after a second read", n)
+	}
+}
+
+// TestExpiryTwoProcesses: two services over one store both apply the
+// until-time, and exactly one stores it, resolves the incident and
+// records the event.
+func TestExpiryTwoProcesses(t *testing.T) {
+	for round := range 20 {
+		db := store.NewMemory()
+		a, b := newFixture(t, db), newFixture(t, db)
+		until := t0.Add(10 * time.Minute)
+		m, err := a.svc.SetMode(ctx, api1, ModeInput{Mode: "maintenance", Until: &until})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.svc.Load(ctx); err != nil || b.svc.WriteGate(ctx) == nil {
+			t.Fatalf("b does not refuse: %v", err)
+		}
+		a.clk.add(10 * time.Minute)
+		b.clk.add(10 * time.Minute)
+		if a.svc.WriteGate(ctx) != nil || b.svc.WriteGate(ctx) != nil {
+			t.Fatal("a process refuses past the until-time")
+		}
+		var wg sync.WaitGroup
+		for _, f := range []*fixture{a, b} {
+			wg.Go(func() {
+				if err := f.svc.Load(ctx); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		// The reads past the until-time also started background ones.
+		settle(t, a)
+		settle(t, b)
+		if n := len(a.j.expiries()) + len(b.j.expiries()); n != 1 {
+			t.Fatalf("round %d: %d expiry events, want 1", round, n)
+		}
+		evs, _ := a.st.Events(ctx)
+		resolved := 0
+		for _, ev := range evs {
+			if ev.IncidentID == m.IncidentID && strings.HasPrefix(ev.Description, "Incident resolved") {
+				resolved++
+			}
+		}
+		if resolved != 2 {
+			t.Fatalf("round %d: %d resolution events, want one per resource (2)", round, resolved)
+		}
+	}
+}
+
+// TestSetModeAfterExpiry: a change made after the until-time and before
+// any read stored it replaces normal, not the expired mode.
+func TestSetModeAfterExpiry(t *testing.T) {
+	f := newFixture(t, nil)
+	until := t0.Add(time.Minute)
+	m, _ := f.svc.SetMode(ctx, api1, ModeInput{Mode: "maintenance", Until: &until})
+	f.clk.add(time.Hour)
+	m2, err := f.svc.SetMode(ctx, cli, ModeInput{Mode: "maintenance", Message: "again"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m2.IncidentID == "" || m2.IncidentID == m.IncidentID {
+		t.Errorf("the new maintenance reused incident %q", m2.IncidentID)
+	}
+	old, _ := f.st.Incident(ctx, m.IncidentID)
+	if old.Resolution != "completed" || !old.End.Equal(until) {
+		t.Errorf("expired incident %+v", old)
+	}
+	last := f.j.last(t)
+	if len(f.j.expiries()) != 1 || last.Details["Action"] != "set" || last.Details["Previous"] != "normal" {
+		t.Errorf("events: %d expiries, last %+v", len(f.j.expiries()), last)
+	}
+}
+
+// slowRead is a store whose next read of the service table, once armed,
+// answers what the table held when it was asked, but only after release
+// is closed.
+type slowRead struct {
+	*store.Memory
+	mu      sync.Mutex
+	armed   bool
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (d *slowRead) arm() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.armed, d.entered, d.release = true, make(chan struct{}), make(chan struct{})
+}
+
+func (d *slowRead) Query(c context.Context, table, constraint string, limit int) ([]string, error) {
+	rows, err := d.Memory.Query(c, table, constraint, limit)
+	d.mu.Lock()
+	hold := d.armed && table == store.ServiceTable
+	if hold {
+		d.armed = false
+	}
+	entered, release := d.entered, d.release
+	d.mu.Unlock()
+	if hold {
+		close(entered)
+		<-release
+	}
+	return rows, err
+}
+
+// TestRefreshDoesNotUndoALocalChange: a background read that began
+// before this process changed the mode does not put the older mode back.
+func TestRefreshDoesNotUndoALocalChange(t *testing.T) {
+	db := &slowRead{Memory: store.NewMemory()}
+	f := newFixtureOn(t, db)
+	if err := f.svc.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.clk.add(DefaultModeTTL)
+	db.arm()
+	_ = f.svc.State() // starts a background read, held after it has read "normal"
+	<-db.entered
+	if _, err := f.svc.SetMode(ctx, api1, ModeInput{Mode: "read-only"}); err != nil {
+		t.Fatal(err)
+	}
+	close(db.release)
+	settle(t, f)
+	if m := f.svc.Mode(); m.Mode != store.ModeReadOnly {
+		t.Errorf("the older read replaced the change: mode %q", m.Mode)
+	}
+	if f.svc.WriteGate(ctx) == nil {
+		t.Error("the gate lets changes through")
 	}
 }

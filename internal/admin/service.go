@@ -25,6 +25,9 @@ const (
 	SurfaceAPI = "api"
 	SurfaceWeb = "web"
 	SurfaceCLI = "cli"
+	// SurfaceSystem is a change the server makes by itself: a mode
+	// reaching its until-time.
+	SurfaceSystem = "system"
 )
 
 // Caller is who asked for an operation, and through which surface.
@@ -85,6 +88,9 @@ type Service struct {
 	state      store.ServiceState
 	readAt     time.Time // zero: never read
 	refreshing bool
+	// gen counts the changes this process made to state (update); a read
+	// begun before one is discarded.
+	gen uint64
 }
 
 // New returns a Service. It does not read the store; Load does.
@@ -324,7 +330,7 @@ func (s *Service) OpenIncident(ctx context.Context, c Caller, in IncidentInput) 
 func (s *Service) openIncident(in IncidentInput) (store.Incident, error) {
 	now := s.now()
 	var p problems
-	inc := store.Incident{ID: uuid.NewString(), Name: strings.TrimSpace(in.Name), Description: in.Description, LastModified: now, Start: now}
+	inc := store.Incident{ID: uuid.NewString(), Name: strings.TrimSpace(store.CleanText(in.Name)), Description: store.CleanText(in.Description), LastModified: now, Start: now}
 	if inc.Name == "" {
 		p.add("name", "is required")
 	}
@@ -390,13 +396,13 @@ func (s *Service) updateIncident(inc *store.Incident, ch IncidentChange) ([]stor
 	now := s.now()
 	var p problems
 	if ch.Name != nil {
-		if inc.Name = strings.TrimSpace(*ch.Name); inc.Name == "" {
+		if inc.Name = strings.TrimSpace(store.CleanText(*ch.Name)); inc.Name == "" {
 			p.add("name", "may not be empty")
 		}
 		checkLen(&p, "name", inc.Name, maxName)
 	}
 	if ch.Description != nil {
-		inc.Description = *ch.Description
+		inc.Description = store.CleanText(*ch.Description)
 		checkLen(&p, "description", inc.Description, maxDescription)
 	}
 	if ch.Type != nil {
@@ -582,7 +588,7 @@ func (s *Service) AddEvent(ctx context.Context, c Caller, in EventInput) (store.
 func (s *Service) newEvent(ctx context.Context, in EventInput) (store.Event, error) {
 	now := s.now()
 	var p problems
-	ev := store.Event{ID: uuid.NewString(), Name: strings.TrimSpace(in.Name), Description: in.Description, LastModified: now, OccurredAt: now, IncidentID: in.Incident}
+	ev := store.Event{ID: uuid.NewString(), Name: strings.TrimSpace(store.CleanText(in.Name)), Description: store.CleanText(in.Description), LastModified: now, OccurredAt: now, IncidentID: in.Incident}
 	checkLen(&p, "name", ev.Name, maxName)
 	checkLen(&p, "description", ev.Description, maxDescription)
 	if in.Resource == "" {
@@ -619,7 +625,7 @@ func (s *Service) newEvent(ctx context.Context, in EventInput) (store.Event, err
 // cleared.
 func (s *Service) SetResourceStatus(ctx context.Context, c Caller, resource, status, reason string) (store.Override, error) {
 	var p problems
-	o := store.Override{Reason: reason, Since: s.now(), SetBy: c.User}
+	o := store.Override{Reason: store.CleanText(reason), Since: s.now(), SetBy: c.User}
 	o.ResourceID = s.resourceID(&p, "resource", resource)
 	if status == "" {
 		p.add("status", "is required")

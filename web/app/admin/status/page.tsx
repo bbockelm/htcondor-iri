@@ -183,6 +183,7 @@ function ModeForm({ service, onSubmit }: { service: ServiceState; onSubmit: (b: 
       </h2>
       {service.message && <p className="muted">{service.message}</p>}
       {service.since && <p className="muted">Since {new Date(service.since).toLocaleString()}</p>}
+      {service.until && <p className="muted">Ends at {new Date(service.until).toLocaleString()}</p>}
       <form onSubmit={submit}>
         <Field label="New mode">
           <select id="mode-select" value={mode} onChange={(e) => setMode(e.target.value)}>
@@ -196,7 +197,7 @@ function ModeForm({ service, onSubmit }: { service: ServiceState; onSubmit: (b: 
             <Field label="Message">
               <input id="mode-message" size={60} value={message} onChange={(e) => setMessage(e.target.value)} />
             </Field>
-            <Field label="Expected back">
+            <Field label="Ends at">
               <input id="mode-until" type="datetime-local" value={until} onChange={(e) => setUntil(e.target.value)} />
             </Field>
           </>

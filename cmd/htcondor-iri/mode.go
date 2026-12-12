@@ -20,8 +20,9 @@ const modeUsage = `usage: htcondor-iri mode show [-json] [-config FILE]
 Show or set the service mode. In read-only and maintenance, every API
 operation that changes state answers 503; reads are served. Maintenance
 also opens an incident on every resource, resolved when the mode is set
-back. -until (+duration or RFC 3339) is when the service is expected back:
-clients are told it in Retry-After, and the mode does not end by itself.
+back. -until (+duration or RFC 3339) ends the mode by itself at that time
+(normal again, the maintenance incident resolved); clients are told it in
+Retry-After.
 Every server sharing htcondordb applies a change within seconds.
 `
 
@@ -61,7 +62,7 @@ func modeSet(mode string, args []string, stdout, stderr io.Writer) error {
 	fs.Usage = func() { fmt.Fprint(stderr, modeUsage); fs.PrintDefaults() }
 	file := fs.String("config", "", "root HTCondor configuration file (default: $CONDOR_CONFIG)")
 	message := fs.String("message", "", "why, shown to users and in refusals (read-only and maintenance)")
-	until := fs.String("until", "", "when the service is expected back: +duration or RFC 3339 (read-only and maintenance)")
+	until := fs.String("until", "", "when the mode ends by itself: +duration or RFC 3339 (read-only and maintenance)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -105,6 +106,8 @@ func modeShow(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// As it applies now: a mode past its until-time is normal.
+	st = admin.Effective(st, time.Now())
 	if *asJSON {
 		return printJSON(stdout, struct {
 			Mode      store.Mode       `json:"mode"`

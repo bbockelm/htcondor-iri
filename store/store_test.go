@@ -258,3 +258,43 @@ func TestServiceStateRoundTrip(t *testing.T) {
 		t.Errorf("an unknown stored mode reads as %q", st.Mode.Mode)
 	}
 }
+
+// TestTextRoundTrip: line breaks and other control characters in stored
+// text become spaces; nothing else about the ad changes.
+func TestTextRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	s := New(NewMemory())
+	text := "line one\nline two\r\n\ttabbed \"quoted\" \\ Mode = \"normal\""
+	want := "line one line two   tabbed \"quoted\" \\ Mode = \"normal\""
+	in := incident("i1", t0)
+	in.Name, in.Description = text, text
+	if err := s.PutIncident(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutEvents(ctx, Event{ID: "e1", Name: text, Description: text, Status: api.Up, OccurredAt: t0, ResourceID: "r1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutMode(ctx, Mode{Mode: ModeReadOnly, Message: text, Since: t0, SetBy: "ops"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutOverride(ctx, Override{ResourceID: "r1", Status: api.Down, Reason: text, Since: t0}); err != nil {
+		t.Fatal(err)
+	}
+	gi, _ := s.Incident(ctx, "i1")
+	ge, _ := s.Event(ctx, "e1")
+	st, err := s.ServiceState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, got := range map[string]string{
+		"incident name": gi.Name, "incident description": gi.Description, "event name": ge.Name, "event description": ge.Description,
+		"mode message": st.Mode.Message, "override reason": st.Overrides[0].Reason,
+	} {
+		if got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+	if st.Mode.Mode != ModeReadOnly || gi.Status != api.Down {
+		t.Errorf("text changed other attributes: mode %q, status %q", st.Mode.Mode, gi.Status)
+	}
+}

@@ -83,6 +83,47 @@ type Writer interface {
 	Write(ctx context.Context, table string, puts map[string]string, deletes []string) error
 }
 
+// Swapper is a DB that replaces one ad only if it is still what the
+// caller read.
+type Swapper interface {
+	DB
+	// ReplaceIf stores text under key in table, in one transaction, if
+	// match accepts the ad stored there now ("" and false when there is
+	// none). It reports whether it wrote: false when match refused, or
+	// when another writer changed the ad first.
+	ReplaceIf(ctx context.Context, table, key string, match func(old string, exists bool) bool, text string) (bool, error)
+}
+
+// ReplaceMode stores m in place of the stored mode if the stored mode is
+// still expect (same mode, since, until and incident). It reports whether
+// it wrote; of several processes replacing the same mode, one does.
+func (s *Store) ReplaceMode(ctx context.Context, expect, m Mode) (bool, error) {
+	if !slices.Contains(Modes, m.Mode) {
+		return false, fmt.Errorf("invalid mode %q (one of %v)", m.Mode, Modes)
+	}
+	sw, ok := s.db.(Swapper)
+	if !ok {
+		return false, errors.New("this store cannot replace an ad conditionally")
+	}
+	return sw.ReplaceIf(ctx, ServiceTable, modeKey, func(old string, exists bool) bool {
+		if !exists {
+			return false
+		}
+		ad, err := parseAd(old)
+		if err != nil || str(ad, attrMyType) != modeAdType {
+			return false
+		}
+		return SameMode(decodeMode(ad), expect)
+	}, encodeMode(m))
+}
+
+// SameMode reports whether a and b are the same setting of the mode:
+// mode, since, until and incident.
+func SameMode(a, b Mode) bool {
+	sameUntil := (a.Until == nil) == (b.Until == nil) && (a.Until == nil || a.Until.Unix() == b.Until.Unix())
+	return a.Mode == b.Mode && a.Since.Unix() == b.Since.Unix() && sameUntil && a.IncidentID == b.IncidentID
+}
+
 // ServiceState reads the mode and the overrides.
 func (s *Store) ServiceState(ctx context.Context) (ServiceState, error) {
 	rows, err := s.db.Query(ctx, ServiceTable, "true", maxRows)
@@ -139,12 +180,12 @@ func encodeMode(m Mode) string {
 	ad := classad.New()
 	ad.InsertAttrString(attrMyType, modeAdType)
 	ad.InsertAttrString(attrMode, m.Mode)
-	ad.InsertAttrString(attrMessage, m.Message)
+	ad.InsertAttrString(attrMessage, CleanText(m.Message))
 	if m.Until != nil {
 		ad.InsertAttr(attrUntil, m.Until.Unix())
 	}
 	ad.InsertAttr(attrSince, m.Since.Unix())
-	ad.InsertAttrString(attrSetBy, m.SetBy)
+	ad.InsertAttrString(attrSetBy, CleanText(m.SetBy))
 	if m.IncidentID != "" {
 		ad.InsertAttrString(attrIncidentID, m.IncidentID)
 	}
@@ -176,9 +217,9 @@ func encodeOverride(o Override) string {
 	ad.InsertAttrString(attrMyType, overrideAdType)
 	ad.InsertAttrString(attrResourceID, o.ResourceID)
 	ad.InsertAttrString(attrStatus, string(o.Status))
-	ad.InsertAttrString(attrReason, o.Reason)
+	ad.InsertAttrString(attrReason, CleanText(o.Reason))
 	ad.InsertAttr(attrSince, o.Since.Unix())
-	ad.InsertAttrString(attrSetBy, o.SetBy)
+	ad.InsertAttrString(attrSetBy, CleanText(o.SetBy))
 	return ad.MarshalOld()
 }
 

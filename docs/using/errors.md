@@ -41,7 +41,7 @@ The facility can put the service in read-only mode, or in maintenance. Either wa
 - deleting tasks;
 - the filesystem operations that change files: `chmod`, `chown`, `mkdir`, `symlink`, `rm`, `compress`, `extract`, `mv`, `cp` and `upload`.
 
-Listing, reading and downloading files (`ls`, `stat`, `file`, `head`, `view`, `tail`, `checksum`, `download`) work as usual. `Retry-After` is the seconds until the time the facility expects to be back, or 300 when it gave none. The mode ends when the facility resumes the service, not at that time.
+Listing, reading and downloading files (`ls`, `stat`, `file`, `head`, `view`, `tail`, `checksum`, `download`) work as usual, in maintenance too. When the facility set an end time, the mode ends then by itself and `Retry-After` is the seconds until it; without one, `Retry-After` is 300 and the mode lasts until the facility resumes the service.
 
 ```
 $ curl -si -X POST https://iri.example.org/api/v2/compute/job/<resource_id> \
@@ -51,10 +51,10 @@ Retry-After: 3600
 Content-Type: application/problem+json
 
 {"status": 503, "title": "Service Unavailable",
- "detail": "The service is read-only: Moving the spool. Reads are served; changes are refused until an administrator resumes the service. Expected back by 2026-12-01T13:00:00Z.", ...}
+ "detail": "The service is read-only: Moving the spool. Reads are served; changes are refused until the service resumes. It ends at 2026-12-01T13:00:00Z.", ...}
 ```
 
-`GET /api/v2/x-htcondor/service` tells anyone, without a token, the mode, the message and the expected time:
+`GET /api/v2/x-htcondor/service` tells anyone, without a token, the mode, the message and the end time:
 
 ```sh
 curl -s https://iri.example.org/api/v2/x-htcondor/service

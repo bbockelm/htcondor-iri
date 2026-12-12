@@ -41,7 +41,7 @@ var (
 		"properties": map[string]any{
 			"mode":        enum("The service mode.", "normal", "read-only", "maintenance"),
 			"message":     str("Why, from the administrator."),
-			"until":       nullableDateTime("When the service is expected back."),
+			"until":       nullableDateTime("When the mode ends by itself."),
 			"since":       nullableDateTime("When the mode was set."),
 			"incident_id": str("The incident maintenance opened."),
 			"resource_status_overrides": map[string]any{"type": "array", "items": obj(nil, map[string]any{
@@ -85,7 +85,7 @@ var (
 		OpSetMode: obj([]string{"mode"}, map[string]any{
 			"mode":    enum("", "normal", "read-only", "maintenance"),
 			"message": str("Why; read-only and maintenance only. Shown to users and in refusals."),
-			"until":   dateTime("When the service is expected back; read-only and maintenance only. Sent as Retry-After; the mode does not end by itself."),
+			"until":   dateTime("When the mode ends by itself (normal again, a maintenance incident resolved); read-only and maintenance only. Sent as Retry-After."),
 		}),
 		OpOpenIncident: obj([]string{"name", "resources"}, map[string]any{
 			"name":        str(""),

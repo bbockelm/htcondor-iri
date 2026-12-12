@@ -20,7 +20,7 @@ The CLI needs no entry in `IRI_ADMINS`: it writes as the server's own identity, 
 |---|---|---|
 | `normal` | served | served |
 | `read-only` | served | `503` with `Retry-After` |
-| `maintenance` | served | `503` with `Retry-After`; an incident named "Maintenance" covers every resource while it lasts |
+| `maintenance` | served | `503` with `Retry-After`; an incident named "Maintenance" covers every resource while it lasts ([below](#maintenance)) |
 
 The changes refused are job submits, updates and cancels (test jobs included), task deletes, and the filesystem operations that change files: `chmod`, `chown`, `mkdir`, `symlink`, `rm`, `compress`, `extract`, `mv`, `cp` and `upload`. Users see what the refusal looks like in [Read-only and maintenance](../using/errors.md#read-only-and-maintenance). The admin operations are never refused.
 
@@ -32,9 +32,21 @@ sudo htcondor-iri mode show            # -json for JSON
 ```
 
 - `-message` is shown to users in the web interface's banner and in every refusal.
-- `-until` (`+duration` or RFC 3339) is when the service is expected back: refusals carry the seconds until then in `Retry-After` (300 without one, or once it has passed). The mode does not end by itself at that time.
-- Entering maintenance opens a `planned` incident on every configured resource, status `degraded`, with the message as its description and the until-time as its end. A new message or until-time in maintenance updates it. Leaving maintenance resolves it (`completed`, status `up`).
+- `-until` (`+duration` or RFC 3339) ends the mode by itself at that time: the service is normal again and, from maintenance, its incident is resolved with that time as its end. Refusals carry the seconds until then in `Retry-After`. Without `-until`, `Retry-After` is 300 and the mode lasts until an administrator changes it.
+- Every server computes the mode from the stored until-time, so they all resume at that time, without waiting for each other. The first server to read the table after it stores the end, resolves the incident and records one audit event (`app.iri.mode`, action `expire`, `Via` `system`); the others find it done. A server reads the table at least every 30 seconds, so the end is stored within about 30 seconds of the until-time even with no request. `mode show` shows the mode as it applies now.
 - The mode is kept in htcondordb's `iri_service` table, so it survives restarts. Every server sharing that htcondordb applies a change within a few seconds.
+
+### Maintenance
+
+- Entering maintenance opens a `planned` incident named "Maintenance" on every configured resource, status `degraded`, with the message as its description and the until-time as its end. While it lasts, those resources' `current_status` is `degraded`.
+- A new message or until-time in maintenance updates that incident. Leaving maintenance, by hand or at the until-time, resolves it (`completed`, status `up`).
+- Maintenance refuses the same changes as read-only. Filesystem reads (`ls`, `stat`, `view`, `download` and the others) are still served: each runs as a task job, so they need the schedd to answer.
+
+### When htcondordb cannot be read
+
+- A server that cannot read the mode at start serves as `normal`, logs a warning, and reads again with the next requests; the stored mode applies once a read succeeds.
+- A server that read the mode before keeps the last one read while htcondordb is out of reach.
+- A stored mode this version does not know (written by a newer one) is treated as `read-only`.
 - `GET /api/v2/x-htcondor/service` answers the mode, its message and until-time, and the resource status overrides, to anyone.
 
 ## Incidents and events
@@ -83,9 +95,9 @@ Each action, done, refused or failed, is one event in the server's audit journal
 
 | Type | Actions |
 |---|---|
-| `app.iri.mode` | `set`; Subject is the new mode |
+| `app.iri.mode` | `set`, and `expire` when the until-time ends a mode (`Via` `system`); Subject is the new mode |
 | `app.iri.incident` | `open`, `update`, `resolve`; Subject is the incident |
 | `app.iri.event` | `add`; Subject is the event |
 | `app.iri.resource.status` | `set`, `clear`; Subject is the resource |
 
-`Details.Via` names the surface: `api`, `web` or `cli`. Through the API and the web interface, Actor is the caller's local account. The CLI sends its event to the running server, which records the identity it authenticated as Actor and the account the command ran as as OnBehalfOf; when the server is not running, the change is made and the command says the event was not recorded. A caller outside `IRI_ADMINS` is recorded as `denied`, reason `not_admin`.
+`Details.Via` names the surface: `api`, `web` or `cli`, or `system` for a change the server makes by itself. A CLI command run after an until-time and before any server stored its end stores it itself; the server records that event with `Via` `cli`. Through the API and the web interface, Actor is the caller's local account. The CLI sends its event to the running server, which records the identity it authenticated as Actor and the account the command ran as as OnBehalfOf; when the server is not running, the change is made and the command says the event was not recorded. A caller outside `IRI_ADMINS` is recorded as `denied`, reason `not_admin`.

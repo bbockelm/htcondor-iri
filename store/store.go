@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/PelicanPlatform/classad/classad"
 
@@ -273,12 +274,25 @@ func (ev Event) validate() error {
 
 // ---- ClassAd encoding ----
 
+// CleanText is s as the tables store it: each control character (a line
+// break, a tab) becomes a space. htcondordb takes ads in the old ClassAd
+// syntax, one attribute per line, whose strings cannot carry a line
+// break.
+func CleanText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
 func encodeIncident(in Incident) string {
 	ad := classad.New()
 	ad.InsertAttrString(attrMyType, incidentAdType)
 	ad.InsertAttrString(attrID, in.ID)
-	ad.InsertAttrString(attrName, in.Name)
-	ad.InsertAttrString(attrDescription, in.Description)
+	ad.InsertAttrString(attrName, CleanText(in.Name))
+	ad.InsertAttrString(attrDescription, CleanText(in.Description))
 	ad.InsertAttrString(attrStatus, string(in.Status))
 	ad.InsertAttrString(attrType, string(in.Type))
 	ad.InsertAttrString(attrResolution, string(in.Resolution))
@@ -295,8 +309,8 @@ func encodeEvent(ev Event) string {
 	ad := classad.New()
 	ad.InsertAttrString(attrMyType, eventAdType)
 	ad.InsertAttrString(attrID, ev.ID)
-	ad.InsertAttrString(attrName, ev.Name)
-	ad.InsertAttrString(attrDescription, ev.Description)
+	ad.InsertAttrString(attrName, CleanText(ev.Name))
+	ad.InsertAttrString(attrDescription, CleanText(ev.Description))
 	ad.InsertAttrString(attrStatus, string(ev.Status))
 	ad.InsertAttr(attrOccurredAt, ev.OccurredAt.Unix())
 	ad.InsertAttr(attrLastModified, ev.LastModified.Unix())

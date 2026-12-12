@@ -17,7 +17,7 @@ import (
 )
 
 // DefaultRetryAfter is the Retry-After of a refused change when the mode
-// has no until-time, or it has passed.
+// has no until-time.
 const DefaultRetryAfter = 300 * time.Second
 
 // refreshTimeout bounds one read of the mode in the background.
@@ -26,42 +26,134 @@ const refreshTimeout = 10 * time.Second
 // MaintenanceIncidentName is the name of the incident maintenance opens.
 const MaintenanceIncidentName = "Maintenance"
 
-// Load reads the mode and the overrides now. A server calls it once at
-// start, so a stored mode applies from its first request; on failure the
-// mode stays normal and requests read again.
+// ExpiredBy is the SetBy of the normal mode an until-time put in place.
+const ExpiredBy = "htcondor-iri (until-time reached)"
+
+// Expired reports whether m, as stored, has reached its until-time at now.
+func Expired(m store.Mode, now time.Time) bool {
+	return m.Mode != store.ModeNormal && m.Mode != "" && m.Until != nil && !now.Before(*m.Until)
+}
+
+// Effective is st as it applies at now: a read-only or maintenance mode
+// whose until-time has come is normal from that time, whether or not a
+// process has stored the change yet. Every process computes the same.
+func Effective(st store.ServiceState, now time.Time) store.ServiceState {
+	if Expired(st.Mode, now) {
+		st.Mode = store.Mode{Mode: store.ModeNormal, Since: st.Mode.Until.UTC(), SetBy: ExpiredBy}
+	}
+	return st
+}
+
+// Load reads the mode and the overrides now, storing the end of a mode
+// whose until-time has come. A server calls it once at start, so a stored
+// mode applies from its first request; on failure the mode stays normal
+// and requests read again.
 func (s *Service) Load(ctx context.Context) error {
-	st, err := s.o.Store.ServiceState(ctx)
+	gen := s.generation()
+	st, err := s.read(ctx)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
-	s.state, s.readAt = st, s.o.Now()
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	s.readAt = s.o.Now()
+	if s.gen == gen {
+		s.state = st
+	}
 	return nil
 }
 
-// State returns the mode and the overrides as this process knows them.
-// When that copy is older than ModeTTL, one background read refreshes it
-// for later calls; this one is answered from the copy. A failed read keeps
-// the copy, and the next read waits another ModeTTL.
+// generation is the count of changes this process made to its copy.
+func (s *Service) generation() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.gen
+}
+
+// read reads the table and, when the stored mode has reached its
+// until-time, stores its end (expire) and reads again.
+func (s *Service) read(ctx context.Context) (store.ServiceState, error) {
+	st, err := s.o.Store.ServiceState(ctx)
+	if err != nil || !Expired(st.Mode, s.o.Now()) {
+		return st, err
+	}
+	if _, err := s.expire(ctx, st.Mode); err != nil {
+		s.o.Logger.Warn("the service mode reached its until-time but its end cannot be stored", "error", err, "mode", st.Mode.Mode)
+	}
+	return s.o.Store.ServiceState(ctx)
+}
+
+// expire stores the end of raw, a mode whose until-time has come: normal
+// from that time, and for maintenance its incident resolved at that time.
+// Of several processes doing so, one writes (a conditional replace of the
+// mode ad) and records the audit event; it reports whether this one did.
+func (s *Service) expire(ctx context.Context, raw store.Mode) (bool, error) {
+	m := store.Mode{Mode: store.ModeNormal, Since: raw.Until.UTC(), SetBy: ExpiredBy}
+	ok, err := s.o.Store.ReplaceMode(ctx, raw, m)
+	if err != nil || !ok {
+		return false, err
+	}
+	var incErr error
+	if raw.Mode == store.ModeMaintenance && raw.IncidentID != "" {
+		incErr = s.resolveMaintenance(ctx, raw.IncidentID, *raw.Until)
+	}
+	s.update(func(st *store.ServiceState) { st.Mode = m })
+	s.changed()
+	e := s.event(Caller{Surface: SurfaceSystem}, OpSetMode, "expire", m.Mode)
+	e.Details["Mode"], e.Details["Previous"], e.Details["Incident"] = m.Mode, raw.Mode, raw.IncidentID
+	e.Details["Until"] = raw.Until.UTC().Format(time.RFC3339)
+	s.record(ctx, e, incErr)
+	s.o.Logger.Info("service mode reached its until-time", "previous", raw.Mode, "until", raw.Until.UTC())
+	return true, nil
+}
+
+// resolveMaintenance resolves the maintenance incident id at end.
+func (s *Service) resolveMaintenance(ctx context.Context, id string, end time.Time) error {
+	inc, err := s.o.Store.Incident(ctx, id)
+	if err != nil {
+		s.o.Logger.Warn("the maintenance incident cannot be read to resolve it", "incident", id, "error", err)
+		return nil
+	}
+	evs, err := s.resolveIncident(&inc, Resolution{End: &end})
+	if err != nil {
+		return err
+	}
+	if err := s.writeIncident(ctx, inc, evs); err != nil {
+		return fmt.Errorf("resolving the maintenance incident: %w", err)
+	}
+	return nil
+}
+
+// State returns the mode and the overrides as this process knows them,
+// as they apply now (Effective). When the copy is older than ModeTTL, one
+// background read refreshes it for later calls; this one is answered
+// from the copy. A failed read keeps the copy, and the next read waits
+// another ModeTTL.
 func (s *Service) State() store.ServiceState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.refreshing && (s.readAt.IsZero() || s.o.Now().Sub(s.readAt) >= s.o.ModeTTL) {
+	now := s.o.Now()
+	if !s.refreshing && (s.readAt.IsZero() || now.Sub(s.readAt) >= s.o.ModeTTL) {
 		s.refreshing = true
 		go s.refresh()
 	}
-	return s.state
+	return Effective(s.state, now)
 }
 
 func (s *Service) refresh() {
 	ctx, cancel := context.WithTimeout(context.Background(), refreshTimeout)
 	defer cancel()
-	st, err := s.o.Store.ServiceState(ctx)
+	gen := s.generation()
+	st, err := s.read(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.refreshing = false
 	s.readAt = s.o.Now()
+	if s.gen != gen {
+		// This process changed its copy while the read was out: the read
+		// may predate that change, and the copy is newer.
+		return
+	}
 	if err != nil {
 		s.o.Logger.Warn("the service mode cannot be read; keeping the last one read", "error", err, "mode", s.state.Mode.Mode)
 		return
@@ -92,6 +184,7 @@ func (s *Service) update(f func(*store.ServiceState)) {
 		return 0
 	})
 	s.state = st
+	s.gen++
 }
 
 // WriteGate is iri.Deps.WriteGate: nil in normal mode; otherwise a 503
@@ -113,11 +206,12 @@ func refusal(m store.Mode, now time.Time) *iri.Error {
 	if m.Message != "" {
 		what += ": " + m.Message
 	}
-	detail := what + ". Reads are served; changes are refused until an administrator resumes the service."
+	detail := what + ". Reads are served; changes are refused until the service resumes."
 	wait := DefaultRetryAfter
 	if m.Until != nil && m.Until.After(now) {
+		// The mode ends then (Effective), so the client may retry then.
 		wait = m.Until.Sub(now)
-		detail += " Expected back by " + m.Until.UTC().Format(time.RFC3339) + "."
+		detail += " It ends at " + m.Until.UTC().Format(time.RFC3339) + "."
 	}
 	e := iri.NewError(http.StatusServiceUnavailable, "%s", detail)
 	e.Header = http.Header{"Retry-After": {strconv.Itoa(max(1, int(math.Ceil(wait.Seconds()))))}}
@@ -130,9 +224,9 @@ type ModeInput struct {
 	Mode string
 	// Message tells users why; read-only and maintenance only.
 	Message string
-	// Until is when the service is expected back; read-only and
-	// maintenance only, in the future. Clients are told it in
-	// Retry-After; the mode does not end by itself.
+	// Until is when the mode ends by itself (normal again, and a
+	// maintenance incident resolved); read-only and maintenance only, in
+	// the future. Clients are told it in Retry-After.
 	Until *time.Time
 }
 
@@ -174,7 +268,7 @@ func (s *Service) SetMode(ctx context.Context, c Caller, in ModeInput) (store.Mo
 func (s *Service) newMode(ctx context.Context, c Caller, in ModeInput) (store.Mode, store.Mode, error) {
 	now := s.now()
 	var p problems
-	m := store.Mode{Mode: in.Mode, Message: in.Message, Until: truncate(in.Until), Since: now, SetBy: c.User}
+	m := store.Mode{Mode: in.Mode, Message: store.CleanText(in.Message), Until: truncate(in.Until), Since: now, SetBy: c.User}
 	switch {
 	case in.Mode == "":
 		p.add("mode", "is required (one of %v)", store.Modes)
@@ -195,7 +289,9 @@ func (s *Service) newMode(ctx context.Context, c Caller, in ModeInput) (store.Mo
 	if err := p.err(); err != nil {
 		return m, store.Mode{Mode: s.Mode().Mode}, err
 	}
-	st, err := s.o.Store.ServiceState(ctx)
+	// A stored mode past its until-time ends first, so it is not the one
+	// this change replaces.
+	st, err := s.read(ctx)
 	if err != nil {
 		return m, store.Mode{Mode: s.Mode().Mode}, storeError(err)
 	}
@@ -235,17 +331,8 @@ func (s *Service) maintenanceIncident(ctx context.Context, prev, m store.Mode) (
 		}
 		return inc.ID, nil
 	case in && prev.IncidentID != "":
-		inc, err := s.o.Store.Incident(ctx, prev.IncidentID)
-		if err != nil {
-			s.o.Logger.Warn("the maintenance incident cannot be read to resolve it", "incident", prev.IncidentID, "error", err)
-			return "", nil
-		}
-		evs, err := s.resolveIncident(&inc, Resolution{})
-		if err != nil {
+		if err := s.resolveMaintenance(ctx, prev.IncidentID, m.Since); err != nil {
 			return "", err
-		}
-		if err := s.writeIncident(ctx, inc, evs); err != nil {
-			return "", fmt.Errorf("resolving the maintenance incident: %w", err)
 		}
 	}
 	return "", nil
