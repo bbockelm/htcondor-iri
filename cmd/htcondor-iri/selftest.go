@@ -66,6 +66,7 @@ func runSelfTest(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	quietLibraries()
 	ctx := context.Background()
 	env := selftest.Env{Version: version}
 	cfg, err := loadConfig(*file)
@@ -73,6 +74,7 @@ func runSelfTest(args []string, stdout, stderr io.Writer) int {
 	if cfg != nil {
 		if hc, ok := cfg.Params().(*htcconfig.Config); ok {
 			env.Keys = hc.Keys()
+			env.RawValue = hc.RawValue
 		}
 		setupSelfTestEnv(ctx, cfg, &env)
 	}

@@ -221,6 +221,7 @@ func runTestToken(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "htcondor-iri test-token: -lifetime must be between 1s and %s\n", testtoken.MaxLifetime)
 		return 2
 	}
+	quietLibraries()
 	cfg, err := loadConfig(*file)
 	if err != nil {
 		fmt.Fprintf(stderr, "htcondor-iri test-token: %v\n", err)

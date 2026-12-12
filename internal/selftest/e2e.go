@@ -115,7 +115,7 @@ func (x *e2eRun) run(ctx context.Context) {
 		ID string `json:"id"`
 	}
 	code, body, err = x.call(ctx, http.MethodPost, "/compute/job/"+o.Compute.ID, spec, &job)
-	if err != nil || code != http.StatusOK || job.ID == "" {
+	if err != nil || !success(code) || job.ID == "" {
 		x.r.Fail(e2eGroup, "submit", "the response names the cause; the server's log has the detail", "POST /compute/job/%s: %s", o.Compute.ID, describe(code, body, err))
 		return
 	}
@@ -173,7 +173,7 @@ func (x *e2eRun) follow(ctx context.Context, id string) (state, msg string, ok b
 				if st.Status.Message != "" {
 					detail = ": " + st.Status.Message
 				}
-				if st.Status.ExitCode != nil {
+				if st.Status.ExitCode != nil && st.Status.Message == "" {
 					detail += fmt.Sprintf(" (exit code %d)", *st.Status.ExitCode)
 				}
 				x.step("job %s %s%s", id, s, detail)
@@ -206,7 +206,7 @@ func (x *e2eRun) task(ctx context.Context, op string, body any) (any, bool) {
 		TaskID string `json:"task_id"`
 	}
 	code, raw, err := x.call(ctx, http.MethodPost, "/filesystem/"+op+"/"+x.o.Filesystem.ID, body, &sub)
-	if err != nil || code != http.StatusOK || sub.TaskID == "" {
+	if err != nil || !success(code) || sub.TaskID == "" {
 		x.r.Fail(e2eGroup, op, "the response names the cause", "POST /filesystem/%s: %s", op, describe(code, raw, err))
 		return nil, false
 	}
@@ -265,7 +265,7 @@ func (x *e2eRun) cleanupTasks(ctx context.Context) {
 	}
 }
 
-// call makes an API request and decodes a 200 response into out.
+// call makes an API request and decodes a 2xx response into out.
 func (x *e2eRun) call(ctx context.Context, method, p string, body, out any) (int, []byte, error) {
 	var rd io.Reader
 	if body != nil {
@@ -293,13 +293,16 @@ func (x *e2eRun) call(ctx context.Context, method, p string, body, out any) (int
 	if err != nil {
 		return resp.StatusCode, b, err
 	}
-	if out != nil && resp.StatusCode == http.StatusOK {
+	if out != nil && success(resp.StatusCode) {
 		if err := json.Unmarshal(b, out); err != nil {
 			return resp.StatusCode, b, fmt.Errorf("decoding the response: %w", err)
 		}
 	}
 	return resp.StatusCode, b, nil
 }
+
+// success reports a 2xx status: submissions answer 201.
+func success(code int) bool { return code >= 200 && code < 300 }
 
 // describe summarizes a failed request.
 func describe(code int, body []byte, err error) string {

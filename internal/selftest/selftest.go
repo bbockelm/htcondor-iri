@@ -46,6 +46,9 @@ type Env struct {
 	// Keys are the names of every knob in the configuration; nil skips
 	// the unknown-knob check.
 	Keys []string
+	// RawValue returns a knob's unexpanded value; a knob another knob
+	// uses as $(NAME) is not flagged as unknown. Nil skips that.
+	RawValue func(string) (string, bool)
 
 	// Schedd and Mirror reach HTCondor as the server's account; nil with
 	// ConnErr when there is no connection.

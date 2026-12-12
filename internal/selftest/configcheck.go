@@ -3,6 +3,7 @@ package selftest
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -69,10 +70,11 @@ func checkKnobNames(r *Report, e *Env) {
 		}
 	}
 	sort.Strings(set)
+	used := macrosUsed(e)
 	bad := 0
 	for _, k := range set {
 		up := strings.ToUpper(k)
-		if known[up] {
+		if known[up] || used[up] {
 			continue
 		}
 		if repl, ok := lookupFold(config.DeprecatedKnobs, up); ok {
@@ -90,6 +92,26 @@ func checkKnobNames(r *Report, e *Env) {
 	if bad == 0 {
 		r.Pass(g, "unknown-knobs", "all %d IRI_* knobs set are read by the server", len(set))
 	}
+}
+
+var macroRE = regexp.MustCompile(`\$\(([A-Za-z0-9_.]+)`)
+
+// macrosUsed returns, upper-cased, the names other knobs use as $(NAME).
+func macrosUsed(e *Env) map[string]bool {
+	out := map[string]bool{}
+	if e.RawValue == nil {
+		return out
+	}
+	for _, k := range e.Keys {
+		v, ok := e.RawValue(k)
+		if !ok {
+			continue
+		}
+		for _, m := range macroRE.FindAllStringSubmatch(v, -1) {
+			out[strings.ToUpper(m[1])] = true
+		}
+	}
+	return out
 }
 
 // unknownKnob explains why name is not read and suggests a fix.

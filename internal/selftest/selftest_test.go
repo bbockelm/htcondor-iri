@@ -205,6 +205,17 @@ func TestUnknownAndDeprecatedKnobs(t *testing.T) {
 	want(t, r, "config", "deprecated-knob", Warn, "IRI_OLD_KNOB is deprecated")
 	want(t, r, "config", "load", Pass, "backend AP")
 
+	// A knob another knob uses as a macro is read through it.
+	p = knobs("IRI_SITE_EXTRA", "x", "IRI_SITE_NAME", "$(IRI_SITE_EXTRA) site")
+	r = &Report{}
+	e = Env{Config: load(t, p), Keys: p.keys(), RawValue: p.Get}
+	checkConfig(r, &e)
+	want(t, r, "config", "unknown-knobs", Pass, "all 4 IRI_* knobs")
+	r = &Report{}
+	e.RawValue = nil
+	checkConfig(r, &e)
+	want(t, r, "config", "unknown-knob", Warn, "IRI_SITE_EXTRA")
+
 	// A clean configuration passes.
 	p = knobs("IRI_LISTEN", ":8443", "IRI_DEBUG", "D_ALWAYS")
 	r = &Report{}

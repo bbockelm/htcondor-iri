@@ -54,6 +54,7 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			out = base64.StdEncoding.EncodeToString([]byte(f.stdout(f.marker)))
 		}
 		f.taskOut[id] = out
+		w.WriteHeader(http.StatusCreated)
 		reply(map[string]string{"task_id": id})
 	case seg[0] == "task" && r.Method == http.MethodGet:
 		f.taskReads[seg[1]]++
@@ -70,6 +71,7 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&spec)
 		f.marker = strings.Trim(strings.TrimPrefix(spec.Arguments[1], "echo "), "'")
+		w.WriteHeader(http.StatusCreated)
 		reply(map[string]string{"id": "42"})
 	case p == "/compute/status/cid/42":
 		f.statuses++

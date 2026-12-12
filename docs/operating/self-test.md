@@ -5,7 +5,8 @@
 Run it where the server runs, as the server is started: co-located and on a CE as root on the schedd's host, off-host as `htcondor-iri` with the server's configuration.
 
 ```sh
-sudo htcondor-iri self-test                    # co-located AP or CE
+sudo htcondor-iri self-test                    # co-located on an AP
+sudo env CONDOR_CONFIG=/etc/condor-ce/condor_config htcondor-iri self-test   # on a CE
 sudo -u htcondor-iri CONDOR_CONFIG=/etc/htcondor-iri/condor_config htcondor-iri self-test   # off-host
 htcondor-iri self-test -json                   # one JSON document: results, timeline, summary
 ```
@@ -17,7 +18,7 @@ htcondor-iri self-test -json                   # one JSON document: results, tim
 | Group | Check | Fails or warns when |
 |---|---|---|
 | `config` | `load`, `knob` | The configuration does not load; each wrong knob is one line. |
-| `config` | `unknown-knob` | An `IRI_*` knob is set that the server does not read: misspelled (the closest knob is suggested), or for a resource or provider its list knob does not name. |
+| `config` | `unknown-knob` | An `IRI_*` knob is set that the server does not read, directly or as a `$(NAME)` in another knob: misspelled (the closest knob is suggested), or for a resource or provider its list knob does not name. |
 | `config` | `deprecated-knob` | A deprecated knob is set; the fix names its replacement. |
 | `config` | `warning`, `project-map` | The configuration's own warnings; `IRI_ACCOUNT_PROJECT_MAP` does not parse. |
 | `schedd` | `reachable`, `identity` | The schedd does not answer the server's credential at `READ`, or maps it to an account other than `IRI_SERVICE_USER`. |
@@ -60,14 +61,20 @@ The report ends with the timeline:
 
 ```
 end-to-end timeline:
-  14:02:11.204  +    0.0s  token accepted for local user alice
-  14:02:11.215  +    0.0s  mkdir task 7f3c... submitted
-  14:02:12.231  +    1.0s  mkdir task 7f3c... completed
-  14:02:12.262  +    1.1s  job 1234.0 submitted to pool
-  14:02:12.270  +    1.1s  job 1234.0 queued
-  14:02:19.301  +    8.1s  job 1234.0 active
-  14:02:21.322  +   10.1s  job 1234.0 completed (exit code 0)
-  14:02:23.351  +   12.1s  stdout downloaded and matches
+  14:25:47.766  +    0.0s  token accepted for local user alice
+  14:25:47.786  +    0.0s  mkdir task 2.0-a31a19e53e2bdf7a9d30a05a8dfd74de submitted
+  14:25:47.799  +    0.1s  mkdir task 2.0-a31a19e53e2bdf7a9d30a05a8dfd74de pending
+  14:25:48.801  +    1.1s  mkdir task 2.0-a31a19e53e2bdf7a9d30a05a8dfd74de active
+  14:25:49.053  +    1.3s  mkdir task 2.0-a31a19e53e2bdf7a9d30a05a8dfd74de completed
+  14:25:49.060  +    1.3s  job 3.0 submitted to pool
+  14:25:49.062  +    1.3s  job 3.0 queued: Waiting in the queue
+  14:25:52.063  +    4.3s  job 3.0 active: Running
+  14:25:54.065  +    6.3s  job 3.0 completed: Exited with code 0
+  14:25:54.078  +    6.3s  download task 4.0-fa6b24c743f6c75dd6b670f35a216495 submitted
+  ...
+  14:25:55.350  +    7.6s  stdout downloaded and matches
+  ...
+  14:25:56.633  +    8.9s  deleted 3 task(s)
 ```
 
 The server is reached at `-url`, or at `IRI_PUBLIC_URL`, or at `IRI_LISTEN` on this host. Its certificate is checked against this host's trust store, `IRI_TLS_CERTIFICATE_FILE` and `-ca FILE`, for the host in `IRI_PUBLIC_URL`. `-timeout` (default `10m`) bounds the job; a job that does not finish in time is canceled.
