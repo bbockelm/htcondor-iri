@@ -111,5 +111,10 @@ The other pages show each operation with curl and [jq](https://jqlang.org/). The
 
 ```sh
 API=https://iri.example.org/api/v2
-AUTH="Authorization: Bearer $(cat ~/.iri-token)"
+(umask 077; printf 'Authorization: Bearer %s\n' "$(cat ~/.iri-token)" > ~/.iri-auth)
+AUTH=@$HOME/.iri-auth
 ```
+
+`curl -H "$AUTH"` reads the header from `~/.iri-auth` (curl 7.55 or later), and `printf` is a shell builtin, so the token is in no command line that `ps` shows to other users.
+
+Each request is followed by a sample of its response body. In the samples, `_links` shows only `self`, and long lists show only their first entries.

@@ -44,9 +44,11 @@ htcondor-iri demo is ready.
 
 Log in to the web interface as any user above with the password.
 
-A token for command-line clients, valid 12 hours:
+A token for command-line clients, valid 12 hours, and a header file for
+curl that keeps the token out of the process list:
 
   export IRI_TOKEN=$({{.Self}} demo token -dir {{.Dir}} -user {{.FirstUser}})
+  (umask 077; printf 'Authorization: Bearer %s\n' "$IRI_TOKEN" > ~/.iri-demo-auth)
 
 or from the issuer's password grant:
 
@@ -55,7 +57,7 @@ or from the issuer's password grant:
 
 Then:
 
-  curl -s -H "Authorization: Bearer $IRI_TOKEN" {{.URL}}/api/v2/account/whoami
+  curl -s -H @$HOME/.iri-demo-auth {{.URL}}/api/v2/account/whoami
 
   python3 -c '
   import os, amsc_iri_v2 as iri
