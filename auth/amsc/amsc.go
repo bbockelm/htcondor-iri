@@ -19,8 +19,7 @@
 //     among the claims it is sent. A project in the file whose
 //     allowed_sub does not list the sub is refused without asking.
 //
-// The revocation lookup is made only after the signature verifies, so a
-// forged token cannot drive DNS queries.
+// The revocation lookup is made only after the signature verifies.
 package amsc
 
 import (

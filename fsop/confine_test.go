@@ -72,7 +72,7 @@ func opCases() []opCase {
 }
 
 // populate fills the root with the files the default arguments name, and
-// the links the attacks use.
+// symlinks pointing outside the root.
 func populate(t *testing.T, f *fixture) {
 	f.write("a.txt", "inside\n")
 	f.write("d/a.txt", "inside d\n")
@@ -146,7 +146,7 @@ func TestConfinement(t *testing.T) {
 						before := f.snapshot()
 						res, err := f.runLimits(oc.build(f, field, p), Limits{}, []byte("UPLOADED"))
 						f.assertOutsideUnchanged(before)
-						if err == nil && leaks(t, res) {
+						if err == nil && carriesOutside(t, res) {
 							t.Errorf("result carries data from outside the root: %s", mustJSON(t, res))
 						}
 						if set.through && err == nil && (oc.name != "symlink" || field != "path") {

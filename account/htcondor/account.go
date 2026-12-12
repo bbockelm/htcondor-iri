@@ -26,9 +26,9 @@
 //     declared duration at their size) and what remains after it. A project allocation's usage is every user's; a user
 //     allocation's is the caller's alone. Each entry's attributes carry
 //     the core-hours, job-hours and job counts behind it. A project's usage
-//     counts any user's job that names it, so unless the access point
-//     holds the attribute to the submitter's projects (a submit transform
-//     or requirement using the same map), another user can add to it.
+//     counts every job that names it, whoever submitted it; a submit
+//     transform or requirement on the access point using the same map
+//     holds the attribute to the submitter's projects.
 //   - User allocations: only the caller's own, never another user's.
 package htcondor
 

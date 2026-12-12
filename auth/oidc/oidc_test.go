@@ -114,7 +114,7 @@ func TestRefused(t *testing.T) {
 		{"no sub", "", nil, oidc.ErrMissingSubject},
 		{"expired", "literal-sub", func(t *tokenissuer.Token) { t.Bad = tokenissuer.Expired }, jwtauth.ErrExpired},
 		{"not yet valid", "literal-sub", func(t *tokenissuer.Token) { t.Bad = tokenissuer.NotYetValid }, jwtauth.ErrNotYetValid},
-		{"wrong iss", "literal-sub", func(t *tokenissuer.Token) { t.Issuer = "https://evil.example.org" }, jwtauth.ErrIssuer},
+		{"wrong iss", "literal-sub", func(t *tokenissuer.Token) { t.Issuer = "https://elsewhere.example.org" }, jwtauth.ErrIssuer},
 		{"aud superset", "literal-sub", func(t *tokenissuer.Token) { t.Audience = []string{aud, "x"} }, jwtauth.ErrAudience},
 		{"alg none", "literal-sub", func(t *tokenissuer.Token) { t.Bad = tokenissuer.AlgNone }, jwtauth.ErrAlgorithm},
 		{"HS256 with the public key", "literal-sub", func(t *tokenissuer.Token) { t.Bad = tokenissuer.HS256PublicKey }, jwtauth.ErrAlgorithm},

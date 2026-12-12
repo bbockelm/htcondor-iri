@@ -133,8 +133,8 @@ func TestThrottleByAddressBehindTrustedProxy(t *testing.T) {
 		if r := e.do("GET", facility, proxy, "", "", "X-Forwarded-For", "198.51.100.8"); r.code != http.StatusOK {
 			t.Fatalf("second client behind the proxy throttled by the first: %d", r.code)
 		}
-		// A client cannot pick its key by forging the header: from an
-		// untrusted peer it is ignored.
+		// X-Forwarded-For from a peer that is not a trusted proxy is
+		// ignored: the request is keyed by its own address.
 		const direct = "203.0.113.5:4000"
 		for i := range 2 {
 			if r := e.do("GET", facility, direct, "", "", "X-Forwarded-For", fmt.Sprint("192.0.2.", i)); r.code != http.StatusOK {
@@ -142,9 +142,9 @@ func TestThrottleByAddressBehindTrustedProxy(t *testing.T) {
 			}
 		}
 		checkTooMany(t, e.do("GET", facility, direct, "", "", "X-Forwarded-For", "192.0.2.99"), 1, "Too many requests")
-		// Nor by putting an address before the proxy's own entry.
+		// An address before the proxy's own entry is not the key either.
 		if r := e.do("GET", facility, proxy, "", "", "X-Forwarded-For", "192.0.2.50, 198.51.100.7"); r.code != http.StatusTooManyRequests {
-			t.Fatalf("forged leading entry escaped the limit: %d", r.code)
+			t.Fatalf("an extra leading entry was not throttled: %d", r.code)
 		}
 	})
 }
