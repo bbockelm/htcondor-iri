@@ -1,0 +1,69 @@
+# IRI reference implementation + demo adapter, with a local Keycard issuer.
+# Start with test/reference/up.sh, which fetches the pinned sources and sets
+# IRI_REF_SRC / IRI_DEMO_SRC. Everything listens on loopback only.
+name: iri-harness-ref
+
+x-image: &image
+  image: iri-harness-reference:${IRI_REF_IMAGE_TAG:?}
+  build:
+    context: .
+    additional_contexts:
+      iri: ${IRI_REF_SRC:?}
+      demo: ${IRI_DEMO_SRC:?}
+
+services:
+  issuer:
+    <<: *image
+    container_name: iri-harness-issuer
+    command: ["python", "-I", "/issuer/issuer.py"]
+    environment:
+      ISSUER_URL: https://issuer.iri-harness.test
+      ISSUER_AUDIENCE: https://reference.iri-harness.test/
+      ISSUER_LISTEN: 0.0.0.0:8080
+    ports:
+      - "127.0.0.1:${IRI_ISSUER_PORT:-18081}:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz')"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  reference:
+    <<: *image
+    container_name: iri-harness-reference
+    depends_on:
+      issuer:
+        condition: service_healthy
+    environment:
+      # All seven groups on the demo adapter, as its Dockerfile wires them.
+      IRI_API_ADAPTER_facility: demo_adapter.facility.adapter.FacilityDemoAdapter
+      IRI_API_ADAPTER_status: demo_adapter.status.adapter.StatusDemoAdapter
+      IRI_API_ADAPTER_account: demo_adapter.account.adapter.AccountDemoAdapter
+      IRI_API_ADAPTER_compute: demo_adapter.compute.adapter.ComputeDemoAdapter
+      IRI_API_ADAPTER_filesystem: demo_adapter.filesystem.adapter.FilesystemDemoAdapter
+      IRI_API_ADAPTER_storage: demo_adapter.storage.adapter.StorageDemoAdapter
+      IRI_API_ADAPTER_task: demo_adapter.task.adapter.TaskDemoAdapter
+      IRI_IDEMPOTENCY_STORE: demo_adapter.compute.idempotency.InMemoryIdempotencyStore
+      DEMO_QUEUE_UPDATE_SECS: "2"
+      API_URL_ROOT: http://localhost:${IRI_REF_PORT:-18080}
+      LOG_LEVEL: INFO
+      OPENTELEMETRY_ENABLED: "false"
+      # AmSC Keycard validation against the local issuer. The demo's static
+      # key "12345" remains the fallback, as in the reference.
+      AMSC_TOKEN_ENABLED: "true"
+      AMSC_TOKEN_ISSUER: https://issuer.iri-harness.test
+      AMSC_TOKEN_AUDIENCE: https://reference.iri-harness.test/
+      AMSC_JWKS_URL: http://issuer:8080/jwks.json
+      AMSC_TOKEN_ALGORITHMS: RS256
+      AMSC_REVOCATION_CHECK_ENABLED: "true"
+      AMSC_REVOCATION_DNSBL_ZONE: revoked.iri-harness.invalid
+      AMSC_PROJECT_MAPPING_FILE: /config/amsc_project_mapping.json
+    volumes:
+      - ./amsc_project_mapping.json:/config/amsc_project_mapping.json:ro
+    ports:
+      - "127.0.0.1:${IRI_REF_PORT:-18080}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v2/facility')"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
