@@ -5,14 +5,14 @@
 # COMPUTE_DIR and IRI_SLOT_DIR.
 services:
   ap:
-    container_name: iri-compute-ap-ap
+    container_name: ${IRI_COMPUTE_CONTAINER:-iri-compute-ap-ap}
     volumes:
       - ${COMPUTE_DIR:?}:/opt/compute:ro
     ports:
       - "127.0.0.1::8443"
   ap-remote:
-    container_name: iri-compute-ap-remote
+    container_name: ${IRI_COMPUTE_REMOTE_CONTAINER:-iri-compute-ap-remote}
 
 networks:
   iri-ap:
-    name: iri-compute-ap
+    name: ${IRI_COMPUTE_NETWORK:-iri-compute-ap}

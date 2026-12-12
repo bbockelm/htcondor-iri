@@ -70,7 +70,7 @@ firsttests)
 	if ((rc == 0)); then
 		"$root/test/firsttests/ap/run.sh" || rc=$?
 	fi
-	ap_logs iri-ap-ap
+	ap_logs "${IRI_AP_CONTAINER:-iri-ap-ap}"
 	"$apenv" down >/dev/null 2>&1 || true
 	gather "$root/.cache/firsttests/ap"
 	;;
@@ -80,7 +80,7 @@ status-account)
 		"$root/test/env/ap/status-account-test.sh" 2>&1 | tee "$out/status-account.txt"
 		rc=${PIPESTATUS[0]}
 	fi
-	ap_logs iri-ap-ap
+	ap_logs "${IRI_AP_CONTAINER:-iri-ap-ap}"
 	"$apenv" down >/dev/null 2>&1 || true
 	;;
 allocation)
@@ -89,7 +89,7 @@ allocation)
 		"$root/test/env/ap/allocation-test.sh" 2>&1 | tee "$out/allocation.txt"
 		rc=${PIPESTATUS[0]}
 	fi
-	ap_logs iri-ap-ap
+	ap_logs "${IRI_AP_CONTAINER:-iri-ap-ap}"
 	"$apenv" down >/dev/null 2>&1 || true
 	;;
 compute)

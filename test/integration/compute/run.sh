@@ -7,7 +7,8 @@
 #
 # Runs its own copy of test/env/ap (compose project iri-compute-ap,
 # containers iri-compute-ap-ap and iri-compute-ap-remote, network
-# iri-compute-ap). In the AP container, as root (it mints IDTOKENs with
+# iri-compute-ap; COMPOSE_PROJECT_NAME, IRI_COMPUTE_CONTAINER,
+# IRI_COMPUTE_REMOTE_CONTAINER and IRI_COMPUTE_NETWORK name others). In the AP container, as root (it mints IDTOKENs with
 # the pool signing key), `htcondor-iri serve` listens on :8443 and accepts
 # bearer tokens from iri-test-issuer on 127.0.0.1:8900, mapped to alice and
 # bob; identities the mapfile does not map go to the mapping service of
@@ -25,12 +26,13 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 envdir="$root/test/env/ap"
 out="$root/.cache/integration/compute"
-export COMPOSE_PROJECT_NAME=iri-compute-ap
+export COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME:-iri-compute-ap}
 export COMPUTE_DIR="$out/build"
 export IRI_SLOT_DIR="$out/slot"
 export FIRSTTESTS_BIN_DIR="$out/firsttests"
 export IRI_ENABLE=false
-AP=iri-compute-ap-ap
+export IRI_COMPUTE_CONTAINER=${IRI_COMPUTE_CONTAINER:-iri-compute-ap-ap}
+AP=$IRI_COMPUTE_CONTAINER
 AUD=https://iri.test
 ISS=http://127.0.0.1:8900
 KISS=http://127.0.0.1:8901  # the Keycard issuer
@@ -77,7 +79,7 @@ grep -q "^USERS = {(\"$ISS\"," "$COMPUTE_DIR/mapping-service.py" &&
     grep -q "^USERS\[(\"$KISS\"," "$COMPUTE_DIR/mapping-service.py" ||
     { echo "mapping service example not found in the docs" >&2; exit 1; }
 
-if ! docker image inspect iri-ap:dev >/dev/null 2>&1; then
+if ! docker image inspect "${IRI_AP_IMAGE:-iri-ap:dev}" >/dev/null 2>&1; then
     "$envdir/env.sh" build
 fi
 

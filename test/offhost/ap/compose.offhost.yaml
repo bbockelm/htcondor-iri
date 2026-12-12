@@ -7,11 +7,11 @@
 # ip_unprivileged_port_start is 0.
 services:
   ap:
-    container_name: iri-offhost-ap
+    container_name: ${IRI_OFFHOST_CONTAINER:-iri-offhost-ap}
     volumes:
       - ${OFFHOST_DIR:?}:/opt/offhost:ro
   ap-remote:
-    container_name: iri-offhost-remote
+    container_name: ${IRI_OFFHOST_REMOTE_CONTAINER:-iri-offhost-remote}
     environment:
       CONDOR_CONFIG: /opt/offhost/remote.conf
     sysctls:
@@ -22,4 +22,4 @@ services:
 
 networks:
   iri-ap:
-    name: iri-offhost
+    name: ${IRI_OFFHOST_NETWORK:-iri-offhost}
