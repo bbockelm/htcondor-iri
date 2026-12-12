@@ -1,0 +1,19 @@
+# Overlay on test/env/ap/compose.yaml for the web interface's browser
+# tests on the AP (test/webui/ap-env.sh): its own container and network
+# names, and the web server's and issuer's ports published on loopback at
+# the same numbers they listen on inside, so one URL serves the browser on
+# the host and the server in the container.
+services:
+  ap:
+    container_name: ${WEBUI_AP_CONTAINER:-iri-webui-ap}
+    environment:
+      IRI_ENABLE: "false"
+    ports:
+      - "127.0.0.1:${WEBUI_WEB_PORT:?}:${WEBUI_WEB_PORT:?}"
+      - "127.0.0.1:${WEBUI_ISSUER_PORT:?}:${WEBUI_ISSUER_PORT:?}"
+  ap-remote:
+    container_name: ${WEBUI_AP_CONTAINER:-iri-webui-ap}-remote
+
+networks:
+  iri-ap:
+    name: ${WEBUI_NETWORK:-iri-webui}

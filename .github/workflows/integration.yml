@@ -36,10 +36,11 @@ on:
 permissions:
   contents: read
 
-# A label run has its own group, so labelling a pull request does not cancel
-# the AP suites its push started.
+# A label run and a manual run each have their own group, so labelling a pull
+# request does not cancel the AP suites its push started, and a push to main
+# does not cancel a manual full run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}-${{ github.event.action == 'labeled' && 'label' || 'run' }}
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}-${{ github.event_name }}-${{ github.event.action == 'labeled' && 'label' || 'run' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -61,7 +62,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [ firsttests, status-account, compute, tasks, offhost ]
+        suite: [ firsttests, status-account, allocation, compute, tasks, offhost ]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -35,6 +35,7 @@ import (
 	"github.com/htcondor/golang-htcondor/webapi/idempotency"
 	"github.com/htcondor/golang-htcondor/webapi/ownerscope"
 
+	"github.com/bbockelm/htcondor-iri/account/allocation"
 	"github.com/bbockelm/htcondor-iri/api"
 	"github.com/bbockelm/htcondor-iri/backend/jobspec"
 	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
@@ -61,6 +62,13 @@ type Options struct {
 	// be one of them. It is called only for a spec that names an account.
 	// nil: the one project p's token names, if any.
 	Projects func(ctx context.Context, p principal.Principal) ([]string, error)
+	// Allocation decides a new job charged to a project against what the
+	// project has left (allocation.Checker.Check). nil: no check. With
+	// AllocationMode deny, a refused job answers 403 and a check that
+	// cannot be made 503; otherwise a refused job is accepted with a
+	// warning in its status meta_data.
+	Allocation     func(ctx context.Context, req allocation.Request) (allocation.Decision, error)
+	AllocationMode string
 	// IdempotencyHistoryWindow bounds the idempotency guard's history
 	// lookup (IRI_IDEMPOTENCY_HISTORY_WINDOW).
 	IdempotencyHistoryWindow time.Duration
@@ -139,11 +147,15 @@ func (b *Backend) Submit(ctx context.Context, p principal.Principal, resourceID 
 	}
 
 	if key == "" {
+		d, err := b.checkAllocation(ctx, p, sub)
+		if err != nil {
+			return iri.JobResult{}, err
+		}
 		cluster, err := b.submit(uctx, sub)
 		if err != nil {
 			return iri.JobResult{}, err
 		}
-		return iri.JobResult{Job: b.submitted(cluster, sub)}, nil
+		return iri.JobResult{Job: b.submitted(cluster, sub, d)}, nil
 	}
 
 	claim, file, err := b.guard.Begin(idempotency.WithKey(uctx, key), p.LocalUser, sub.File)
@@ -151,13 +163,47 @@ func (b *Backend) Submit(ctx context.Context, p principal.Principal, resourceID 
 		return b.replay(ctx, uctx, p, err, sub.Hash)
 	}
 	defer claim.Abandon()
+	// A replay above answers with the job already made; only a new job
+	// is checked against the allocation.
+	d, err := b.checkAllocation(ctx, p, sub)
+	if err != nil {
+		return iri.JobResult{}, err
+	}
 	sub.File = file
 	cluster, err := b.submit(uctx, sub)
 	if err != nil {
 		return iri.JobResult{}, err
 	}
 	claim.Commit(cluster)
-	return iri.JobResult{Job: b.submitted(cluster, sub), IdempotencyReply: "miss"}, nil
+	return iri.JobResult{Job: b.submitted(cluster, sub, d), IdempotencyReply: "miss"}, nil
+}
+
+// checkAllocation applies the allocation policy to a new job. It returns
+// the decision when the job is accepted with a warning, nil when it is
+// accepted without one, and an error when it is refused.
+func (b *Backend) checkAllocation(ctx context.Context, p principal.Principal, sub *jobspec.Submission) (*allocation.Decision, error) {
+	if b.o.Allocation == nil || sub.Account == "" {
+		return nil, nil
+	}
+	d, err := b.o.Allocation(ctx, allocation.Request{Project: sub.Account, Seconds: sub.Duration, Cpus: sub.Cpus})
+	if err != nil {
+		if b.o.AllocationMode == allocation.ModeDeny {
+			e := iri.Unavailable("Your project's allocation cannot be checked right now; retry later.")
+			e.Err = err
+			return nil, e
+		}
+		b.log.Warn("allocation check failed; accepting the job", "user", p.LocalUser, "project", sub.Account, "error", err)
+		return nil, nil
+	}
+	switch {
+	case !d.Allow:
+		b.log.Info("job refused: allocation", "user", p.LocalUser, "project", sub.Account, "remaining", d.Remaining, "cost", d.Cost)
+		return nil, iri.NewError(http.StatusForbidden, "Allocation: %s.", d.Message)
+	case d.Warn:
+		b.log.Info("job accepted over its allocation", "user", p.LocalUser, "project", sub.Account, "remaining", d.Remaining, "cost", d.Cost)
+		return &d, nil
+	}
+	return nil, nil
 }
 
 // replay answers a submission the idempotency guard refused.
@@ -240,8 +286,9 @@ func (b *Backend) submit(uctx context.Context, sub *jobspec.Submission) (int, er
 	return cluster, nil
 }
 
-// submitted is the job a fresh submission is answered with.
-func (b *Backend) submitted(cluster int, sub *jobspec.Submission) api.Job {
+// submitted is the job a fresh submission is answered with. warn, when
+// set, is an allocation warning reported in meta_data.
+func (b *Backend) submitted(cluster int, sub *jobspec.Submission, warn *allocation.Decision) api.Job {
 	now := float64(b.o.Now().Unix())
 	msg := "Submitted"
 	meta := map[string]any{"cluster_id": int64(cluster), "proc_id": int64(0)}
@@ -250,6 +297,16 @@ func (b *Backend) submitted(cluster int, sub *jobspec.Submission) api.Job {
 	}
 	if len(sub.Notes) > 0 {
 		meta["notes"] = sub.Notes
+	}
+	if warn != nil {
+		meta["allocation_warning"] = warn.Message
+		meta["allocation"] = map[string]any{
+			"allocation_id": warn.AllocationID,
+			"limit":         warn.Limit,
+			"used":          warn.Used,
+			"remaining":     warn.Remaining,
+			"cost":          warn.Cost,
+		}
 	}
 	return api.Job{
 		Id:     fmt.Sprintf("%d.0", cluster),

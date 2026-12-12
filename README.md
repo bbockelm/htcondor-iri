@@ -64,6 +64,10 @@ The server runs on the AP, `ap.example.org`, started by its `condor_master`. You
    SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY = 1
    HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = htcondor-iri@$(UID_DOMAIN)
    HTCONDORDB_TABLE_IRI_EVENTS_OWNER = htcondor-iri@$(UID_DOMAIN)
+   HTCONDORDB_TABLE_IRI_ALLOCATIONS_OWNER = htcondor-iri@$(UID_DOMAIN)
+   HTCONDORDB_TABLE_IRI_ALLOCATION_CHANGES_OWNER = htcondor-iri@$(UID_DOMAIN)
+   HTCONDORDB_TABLE_IRI_USAGE_LEDGER_OWNER = htcondor-iri@$(UID_DOMAIN)
+   HTCONDORDB_TABLE_IRI_USAGE_RUNNING_OWNER = htcondor-iri@$(UID_DOMAIN)
    ```
 
 2. Map each CILogon identity to a local account in `/etc/htcondor-iri/cilogon.map`, readable by `htcondor-iri`:

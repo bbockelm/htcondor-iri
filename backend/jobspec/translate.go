@@ -93,6 +93,13 @@ type Submission struct {
 	Hash string
 	// Request is what the job will run, for tests and logs.
 	Request Request
+	// Account is the project the job is charged to ("" for none), in
+	// the spelling of the caller's project list; Duration its wall-time
+	// limit in seconds (attributes.duration, 0 for none); Cpus the cores
+	// it requests (0 when the spec names none: one).
+	Account  string
+	Duration int64
+	Cpus     int64
 }
 
 // Request is the resolved command of a submission.
@@ -153,7 +160,8 @@ func Translate(spec api.JobSpec, o Options) (*Submission, error) {
 	if err := t.run(spec); err != nil {
 		return nil, err
 	}
-	sub := &Submission{Exact: t.exact, Notes: t.notes, Hash: RequestHash(o.ResourceID, spec), Request: t.req}
+	sub := &Submission{Exact: t.exact, Notes: t.notes, Hash: RequestHash(o.ResourceID, spec), Request: t.req,
+		Account: t.account, Duration: t.duration, Cpus: t.cpus}
 	t.attr(AttrIriJob, "true")
 	t.strAttr(AttrIriResource, o.ResourceID)
 	t.strAttr(AttrIriJobSpec, EncodeSpec(spec))
@@ -183,6 +191,10 @@ type translator struct {
 	exact map[string]string
 	notes []string
 	req   Request
+	// What allocation policy needs: see Submission.
+	account  string
+	duration int64
+	cpus     int64
 }
 
 func (t *translator) line(cmd, value string) {
@@ -216,6 +228,7 @@ func (t *translator) run(spec api.JobSpec) error {
 	// Resources first: a multi-node request is refused whatever else the
 	// spec says.
 	res, err := t.resources(spec.Resources)
+	t.cpus = res.cpus
 	if err != nil {
 		return err
 	}
@@ -577,6 +590,7 @@ func (t *translator) attributes(a *api.JobAttributes) error {
 			return iri.Unprocessable("attributes.duration", "must be a positive number of seconds")
 		}
 		t.line("allowed_execute_duration", strconv.Itoa(*a.Duration))
+		t.duration = int64(*a.Duration)
 	}
 	if q := deref(a.QueueName); q != "" {
 		if !slices.Contains(t.o.QueueNames, q) && !slices.Contains(t.o.QueueNames, "*") {
@@ -602,6 +616,7 @@ func (t *translator) attributes(a *api.JobAttributes) error {
 		if !accountRE.MatchString(acct) {
 			return iri.Unprocessable("attributes.account", fmt.Sprintf("your project %q cannot be written as an account name", acct))
 		}
+		t.account = acct
 		attr := t.o.AccountAttribute
 		if attr == "" {
 			attr = "ProjectName"

@@ -230,6 +230,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if slot.p != nil {
 			attrs = append(attrs, "provider", slot.p.Provider)
+			if slot.p.TestKey != "" {
+				attrs = append(attrs, "test_key", slot.p.TestKey)
+			}
 		}
 		h.log.InfoContext(r.Context(), "access", attrs...)
 	}()

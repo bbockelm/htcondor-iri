@@ -27,6 +27,7 @@
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../../.." && pwd)
+ENV_DIAG=$REPO/test/lib/env_diag.sh
 # shellcheck source=../../firsttests/ce/lib.sh
 . "$REPO/test/firsttests/ce/lib.sh"
 
@@ -97,14 +98,14 @@ env_up() {
 	(cd "$ENV_DIR/$env" && ROUTER_DEFAULTS=$rd docker compose -p "$(project "$env")" up -d --quiet-pull) >&2 || return 1
 	local c
 	c=$(dc "$env" ps -q ce)
-	docker cp "$BUILD/htcondor-iri" "$c:/usr/local/bin/htcondor-iri" &&
+	docker cp "$BUILD/htcondor-iri" "$c:/usr/sbin/htcondor-iri" &&
 		docker cp "$BUILD/iri-test-issuer" "$c:/usr/local/bin/iri-test-issuer" &&
 		{ (cd "$HERE/rootfs" && COPYFILE_DISABLE=1 tar -cf - .) | docker exec -i "$c" tar -xf - --no-same-owner --no-overwrite-dir -C /; } || return 1
 	sh_ce "$env" "$resources" <<'EOF'
 echo "IRI_TEST_COMPUTE_RESOURCES = $1" > /etc/condor-ce/config.d/96-iri-test-resources.conf
 [ "$IRI_ROLE" = ce-slurm ] && echo "IRI_ACCOUNT_SOURCE = slurm" >> /etc/condor-ce/config.d/96-iri-test-resources.conf
 cp /etc/iri/dropins/50-iri-idtokens.conf /etc/condor-ce/config.d/
-chown root:root /usr/local/bin/htcondor-iri /usr/local/bin/iri-test-issuer && chmod 755 /usr/local/bin/htcondor-iri /usr/local/bin/iri-test-issuer /usr/local/sbin/iri-serve.sh
+chown root:root /usr/sbin/htcondor-iri /usr/local/bin/iri-test-issuer && chmod 755 /usr/sbin/htcondor-iri /usr/local/bin/iri-test-issuer /usr/local/sbin/iri-serve.sh
 install -o condor -g condor -m 644 /dev/null /var/log/condor-ce/IriLog
 wait_for 240 sh -c 'condor_ce_status -schedd -af Name 2>/dev/null | grep -q . && test -s /var/log/condor-ce/.htcondordb_address' || { echo "CE not ready" >&2; exit 1; }
 if [ "$IRI_ROLE" = ce-slurm ]; then
@@ -129,7 +130,7 @@ spec() { jq -cn "$@"; }
 # ---------------------------------------------------------------------------
 
 phase_slurm() {
-	env_up ce-slurm "debug short nosuch" "$CE_ROUTER_DEFAULTS" || { emit setup ce-slurm FAIL "environment did not come up"; return; }
+	env_up ce-slurm "debug short nosuch" "$CE_ROUTER_DEFAULTS" || { "$ENV_DIAG" iri-ce-slurm || true; emit setup ce-slurm FAIL "environment did not come up"; return; }
 	sh_ce ce-slurm <<<'su alice -c "mkdir -p ~/iri/one ~/iri/two ~/iri/fail ~/iri/cancel ~/iri/held ~/iri/excl"' >/dev/null
 
 	# Submit the jobs that run concurrently.
@@ -320,7 +321,7 @@ EOF
 }
 
 phase_packaged() {
-	env_up ce-slurm "debug short nosuch" "" || { emit setup ce-slurm-packaged FAIL "environment did not come up"; return; }
+	env_up ce-slurm "debug short nosuch" "" || { "$ENV_DIAG" iri-ce-slurm || true; emit setup ce-slurm-packaged FAIL "environment did not come up"; return; }
 	sh_ce ce-slurm <<<'su alice -c "mkdir -p ~/iri/p1 ~/iri/p2"' >/dev/null
 	local r
 	# Whole nodes need -N, which the packaged routes fix at 1.
@@ -342,7 +343,7 @@ phase_packaged() {
 }
 
 phase_condor() {
-	env_up ce-condor "pool" || { emit setup ce-condor FAIL "environment did not come up"; return; }
+	env_up ce-condor "pool" || { "$ENV_DIAG" iri-ce-condor || true; emit setup ce-condor FAIL "environment did not come up"; return; }
 	sh_ce ce-condor <<<'su alice -c "mkdir -p ~/iri/c1"' >/dev/null
 	local r files
 	r=$(in_ce ce-condor iri_job.sh alice pool "$(spec '{executable:"/bin/sh", arguments:["-c","echo hello from $(hostname -s) as $(id -un); pwd"], directory:"/home/alice/iri/c1", stdout_path:"out.txt", resources:{exclusive_node_use:false}}')" 300)

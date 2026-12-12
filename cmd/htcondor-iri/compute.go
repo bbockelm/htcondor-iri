@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os/user"
 
+	"github.com/bbockelm/htcondor-iri/account/allocation"
 	"github.com/bbockelm/htcondor-iri/backend/apcompute"
 	"github.com/bbockelm/htcondor-iri/backend/jobspec"
 	"github.com/bbockelm/htcondor-iri/condor"
@@ -29,7 +30,17 @@ func buildCompute(cfg *config.Config, conn *conditionalConn, account iri.Account
 	if conn.err != nil {
 		return nil, conn.err
 	}
-	return newAPCompute(cfg, conn.c, accountProjects(account), log)
+	return newAPCompute(cfg, conn.c, accountProjects(account), allocationCheck(account), log)
+}
+
+// allocationCheck is the account source's submit-time allocation check,
+// or nil when it has none.
+func allocationCheck(a iri.Account) func(context.Context, allocation.Request) (allocation.Decision, error) {
+	type checker interface{ AllocationChecker() *allocation.Checker }
+	if c, ok := a.(checker); ok {
+		return c.AllocationChecker().Check
+	}
+	return nil
 }
 
 // accountProjects is the account source's list of a caller's projects,
@@ -59,7 +70,8 @@ func accountProjects(a iri.Account) func(context.Context, principal.Principal) (
 }
 
 // newAPCompute is the AP backend over conn.
-func newAPCompute(cfg *config.Config, conn *condor.Conn, projects func(context.Context, principal.Principal) ([]string, error), log *slog.Logger) (iri.Compute, error) {
+func newAPCompute(cfg *config.Config, conn *condor.Conn, projects func(context.Context, principal.Principal) ([]string, error),
+	check func(context.Context, allocation.Request) (allocation.Decision, error), log *slog.Logger) (iri.Compute, error) {
 	schedd, mirror := apcompute.FromConn(conn)
 	if mirror == nil {
 		log.Warn("no htcondordb mirror: job reads go to the schedd and requests with an Idempotency-Key are refused")
@@ -95,6 +107,8 @@ func newAPCompute(cfg *config.Config, conn *condor.Conn, projects func(context.C
 			CustomAttributes: cfg.Jobs.CustomAttributes,
 		},
 		Projects:                 projects,
+		Allocation:               check,
+		AllocationMode:           cfg.Allocations.Enforcement,
 		IdempotencyHistoryWindow: cfg.IdempotencyHistoryWindow,
 		RecentWindow:             cfg.Jobs.RecentWindow,
 		Logger:                   log,

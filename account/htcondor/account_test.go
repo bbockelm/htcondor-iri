@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -11,8 +12,10 @@ import (
 
 	"github.com/PelicanPlatform/classad/classad"
 
+	"github.com/bbockelm/htcondor-iri/account/allocation"
 	"github.com/bbockelm/htcondor-iri/iri"
 	"github.com/bbockelm/htcondor-iri/principal"
+	"github.com/bbockelm/htcondor-iri/store"
 )
 
 // fakeMirror evaluates each query's constraint against in-memory ads, so
@@ -58,6 +61,24 @@ func (m *fakeMirror) Query(_ context.Context, table, constraint string, _ []stri
 	return out, nil
 }
 
+// Ascending implements allocation.Mirror.
+func (m *fakeMirror) Ascending(ctx context.Context, table, constraint string, attrs []string, orderAttr string, limit int) ([]*classad.ClassAd, error) {
+	all, err := m.Query(ctx, table, constraint, attrs, 0)
+	if err != nil {
+		return nil, err
+	}
+	sorted := slices.Clone(all)
+	slices.SortStableFunc(sorted, func(a, b *classad.ClassAd) int {
+		x, _ := a.EvaluateAttrInt(orderAttr)
+		y, _ := b.EvaluateAttrInt(orderAttr)
+		return int(x - y)
+	})
+	if limit > 0 && len(sorted) > limit {
+		sorted = sorted[:limit]
+	}
+	return sorted, nil
+}
+
 func fixture(t *testing.T) *fakeMirror {
 	return &fakeMirror{tables: map[string][]*classad.ClassAd{
 		TableJobs: {
@@ -68,15 +89,15 @@ func fixture(t *testing.T) *fakeMirror {
 		},
 		TableHistory: {
 			// alice in Shared: 2 h on 4 cpus, and 1 h on 1 cpu.
-			ad(t, `[Owner = "alice"; ProjectName = "Shared"; RemoteWallClockTime = 7200; RequestCpus = 4; CompletionDate = 1797001000]`),
-			ad(t, `[Owner = "alice"; ProjectName = "Shared"; RemoteWallClockTime = 3600.0; CompletionDate = 1797002000]`),
+			ad(t, `[GlobalJobId = "ap#1.0#1"; Owner = "alice"; ProjectName = "Shared"; RemoteWallClockTime = 7200; RequestCpus = 4; CompletionDate = 1797001000; EnteredHistoryTime = 1797001000]`),
+			ad(t, `[GlobalJobId = "ap#2.0#1"; Owner = "alice"; ProjectName = "Shared"; RemoteWallClockTime = 3600.0; CompletionDate = 1797002000; EnteredHistoryTime = 1797002000]`),
 			// bob in Shared: 3 h on 2 cpus.
-			ad(t, `[Owner = "bob"; ProjectName = "Shared"; RemoteWallClockTime = 10800; RequestCpus = 2]`),
+			ad(t, `[GlobalJobId = "ap#3.0#1"; Owner = "bob"; ProjectName = "Shared"; RemoteWallClockTime = 10800; RequestCpus = 2; EnteredHistoryTime = 1797000500]`),
 			// A task job never counts.
-			ad(t, `[Owner = "alice"; ProjectName = "Shared"; IriTask = true; RemoteWallClockTime = 360000; RequestCpus = 1]`),
+			ad(t, `[GlobalJobId = "ap#4.0#1"; Owner = "alice"; ProjectName = "Shared"; IriTask = true; RemoteWallClockTime = 360000; RequestCpus = 1; EnteredHistoryTime = 1797000500]`),
 			// RequestCpus that is not a usable number counts as 1.
-			ad(t, `[Owner = "alice"; ProjectName = "Odd"; RemoteWallClockTime = 1800; RequestCpus = "many"]`),
-			ad(t, `[Owner = "bob"; ProjectName = "BobOnly"; RemoteWallClockTime = 3600; RequestCpus = 1]`),
+			ad(t, `[GlobalJobId = "ap#5.0#1"; Owner = "alice"; ProjectName = "Odd"; RemoteWallClockTime = 1800; RequestCpus = "many"; EnteredHistoryTime = 1797000500]`),
+			ad(t, `[GlobalJobId = "ap#6.0#1"; Owner = "bob"; ProjectName = "BobOnly"; RemoteWallClockTime = 3600; RequestCpus = 1; EnteredHistoryTime = 1797000500]`),
 		},
 	}}
 }
@@ -99,18 +120,42 @@ var projectMap = staticMap{m: map[string][]string{
 	"bob":   {"Shared", "BobOnly"},
 }}
 
-func newSource(t *testing.T, m Mirror, o Options) *Source {
+// newSource returns a Source over m, with allocation tables in memory
+// into which a reconciler pass has charged m's history.
+func newSource(t *testing.T, m *fakeMirror, o Options) *Source {
 	t.Helper()
 	o.Mirror = m
 	if o.ProjectMap == nil {
 		o.ProjectMap = projectMap
 	}
 	o.IDNamespace = "fac"
+	if o.Allocations == nil {
+		o.Allocations = allocation.NewStore(store.NewMemory(), "fac")
+	}
 	s, err := New(o)
 	if err != nil {
 		t.Fatal(err)
 	}
+	reconcile(t, s, m)
 	return s
+}
+
+func reconcile(t *testing.T, s *Source, m *fakeMirror) {
+	t.Helper()
+	r, err := allocation.NewReconciler(allocation.ReconcilerOptions{Store: s.o.Allocations, Mirror: m, Rule: s.o.Policy.Rule})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Pass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func allocate(t *testing.T, s *Source, amounts map[string]float64) {
+	t.Helper()
+	if _, err := s.o.Allocations.Import(context.Background(), amounts, "test", "test"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func isStatus(err error, code int) bool {
@@ -167,7 +212,8 @@ func TestCapabilities(t *testing.T) {
 func TestAllocationsAndUsage(t *testing.T) {
 	ctx := context.Background()
 	m := fixture(t)
-	s := newSource(t, m, Options{Allocations: map[string]float64{"Shared": 500}})
+	s := newSource(t, m, Options{})
+	allocate(t, s, map[string]float64{"Shared": 500})
 
 	// No default allocation: a project without an entry has none.
 	if pas, err := s.ProjectAllocations(ctx, alice, "Queued"); err != nil || len(pas) != 0 {
@@ -189,7 +235,7 @@ func TestAllocationsAndUsage(t *testing.T) {
 		t.Errorf("project entry %+v", e)
 	}
 	attrs := *e.Attributes
-	if attrs["core_hours"] != 15.0 || attrs["job_hours"] != 6.0 || attrs["jobs"] != 3 {
+	if attrs["core_hours"] != 15.0 || attrs["job_hours"] != 6.0 || attrs["jobs"] != 3 || attrs["remaining"] != 494.0 {
 		t.Errorf("project entry attributes %v", attrs)
 	}
 
@@ -217,7 +263,7 @@ func TestAllocationsAndUsage(t *testing.T) {
 
 func TestCoresPerNode(t *testing.T) {
 	ctx := context.Background()
-	s := newSource(t, fixture(t), Options{DefaultAllocation: 100, CoresPerNode: 4})
+	s := newSource(t, fixture(t), Options{DefaultAllocation: 100, Policy: allocation.Policy{Rule: allocation.Rule{CoresPerNode: 4}}})
 	pas, err := s.ProjectAllocations(ctx, alice, "Shared")
 	if err != nil || len(pas) != 1 {
 		t.Fatal(pas, err)
@@ -242,16 +288,15 @@ func TestCoresPerNode(t *testing.T) {
 	}
 }
 
-func TestTruncation(t *testing.T) {
-	ctx := context.Background()
+func TestHistoryLimit(t *testing.T) {
 	m := fixture(t)
-	s := newSource(t, m, Options{DefaultAllocation: 10, HistoryLimit: 1})
-	pas, err := s.ProjectAllocations(ctx, alice, "Shared")
-	if err != nil || len(pas) != 1 {
-		t.Fatal(pas, err)
+	s := newSource(t, m, Options{HistoryLimit: 1})
+	m.limits = nil
+	if _, err := s.Projects(context.Background(), alice); err != nil {
+		t.Fatal(err)
 	}
-	if (*pas[0].Allocation.Entries[0].Attributes)["truncated"] != true {
-		t.Errorf("a capped read is not marked truncated: %v", *pas[0].Allocation.Entries[0].Attributes)
+	if len(m.limits) != 2 {
+		t.Fatalf("%d queries; want the queue and the history", len(m.limits))
 	}
 	for _, l := range m.limits {
 		if l != 1 {
@@ -264,7 +309,8 @@ func TestMirrorFailureAndCache(t *testing.T) {
 	ctx := context.Background()
 	m := fixture(t)
 	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	s := newSource(t, m, Options{DefaultAllocation: 1, Now: func() time.Time { return now }})
+	db := store.NewMemory()
+	s := newSource(t, m, Options{DefaultAllocation: 1, Now: func() time.Time { return now }, Allocations: allocation.NewStore(db, "fac")})
 	if _, err := s.Projects(ctx, alice); err != nil {
 		t.Fatal(err)
 	}
@@ -280,8 +326,9 @@ func TestMirrorFailureAndCache(t *testing.T) {
 	if _, err := s.Projects(ctx, alice); !isStatus(err, http.StatusServiceUnavailable) {
 		t.Errorf("mirror failure after the cache expired: %v", err)
 	}
+	db.Fail = errors.New("htcondordb down")
 	if _, err := s.ProjectAllocations(ctx, alice, "Shared"); !isStatus(err, http.StatusServiceUnavailable) {
-		t.Errorf("allocations with the mirror down: %v", err)
+		t.Errorf("allocations with htcondordb down: %v", err)
 	}
 }
 
@@ -298,6 +345,9 @@ func TestQuotedNames(t *testing.T) {
 func TestNewNeedsMirror(t *testing.T) {
 	if _, err := New(Options{}); err == nil {
 		t.Error("New without a mirror succeeded")
+	}
+	if _, err := New(Options{Mirror: &fakeMirror{}}); err == nil {
+		t.Error("New without allocation tables succeeded")
 	}
 }
 
@@ -317,7 +367,7 @@ func TestMembership(t *testing.T) {
 	if err != nil || len(pas) != 1 || pas[0].Allocation.Entries[0].Usage != 6 {
 		t.Fatalf("shared, in another case: %+v %v", pas, err)
 	}
-	if pas[0].Allocation.Id != s.allocationID("Shared") {
+	if pas[0].Allocation.Id != allocation.DerivedID("fac", "Shared") {
 		t.Errorf("allocation id %q is not Shared's", pas[0].Allocation.Id)
 	}
 	uas, err := s.UserAllocations(ctx, alice, "SHARED", pas[0].Allocation.Id)
@@ -334,7 +384,7 @@ func TestMembership(t *testing.T) {
 		t.Errorf("unreadable map: %v", err)
 	}
 
-	tokenOnly, err := New(Options{Mirror: fixture(t), DefaultAllocation: 10})
+	tokenOnly, err := New(Options{Mirror: fixture(t), DefaultAllocation: 10, Allocations: allocation.NewStore(store.NewMemory(), "fac")})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -19,7 +19,8 @@
 //
 // amsc_keycard only:
 //
-//	IRI_AUTH_<name>_PROJECT_MAP           project mapping file (required)
+//	IRI_AUTH_<name>_PROJECT_MAP           project mapping file (this, MAPPING_URL or both;
+//	                                      the file is looked up first)
 //	IRI_AUTH_<name>_REVOCATION_CHECK      bool (default true)
 //	IRI_AUTH_<name>_REVOCATION_ZONE       default revoked.americansciencecloud.org
 //	IRI_AUTH_<name>_REVOCATION_TIMEOUT    seconds (default 2)
@@ -29,10 +30,20 @@
 //	IRI_AUTH_<name>_USERINFO_CHECK        bool (default false); fails closed
 //	IRI_AUTH_<name>_USERINFO_URL          overrides the discovery document's userinfo_endpoint
 //
-// oidc only:
+// oidc only (MAPFILE, MAPPING_URL or both; the mapfile is looked up first):
 //
-//	IRI_AUTH_<name>_MAPFILE               HTCondor mapfile (required)
+//	IRI_AUTH_<name>_MAPFILE               HTCondor mapfile
 //	IRI_AUTH_<name>_MAPFILE_METHOD        default SCITOKENS; the principal is "<iss>,<sub>"
+//
+// Both types (amsc_keycard always sends amsc_project_context too):
+//
+//	IRI_AUTH_<name>_MAPPING_URL           https mapping service (package mapcallout)
+//	IRI_AUTH_<name>_MAPPING_TOKEN_FILE    bearer credential sent to it; reread when it changes
+//	IRI_AUTH_<name>_MAPPING_CLAIMS        token claims sent beside iss and sub, list
+//	IRI_AUTH_<name>_MAPPING_TIMEOUT       seconds (default 5)
+//	IRI_AUTH_<name>_MAPPING_CACHE_TTL     seconds a mapped answer is kept (default 300; 0 off)
+//	IRI_AUTH_<name>_MAPPING_NEGATIVE_CACHE_TTL  seconds an unmapped answer is kept (default 60; 0 off)
+//	IRI_AUTH_<name>_MAPPING_CA_FILE       extra PEM CA certificates for the service's HTTPS
 package auth
 
 import (
@@ -41,12 +52,16 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
+
 	"github.com/bbockelm/htcondor-iri/auth/amsc"
 	"github.com/bbockelm/htcondor-iri/auth/jwtauth"
+	"github.com/bbockelm/htcondor-iri/auth/mapcallout"
 	"github.com/bbockelm/htcondor-iri/auth/oidc"
 	"github.com/bbockelm/htcondor-iri/principal"
 )
@@ -83,8 +98,9 @@ func WithClock(now func() time.Time) Option { return func(o *options) { o.now = 
 // overriding REVOCATION_RESOLVER (for tests).
 func WithResolver(r amsc.Resolver) Option { return func(o *options) { o.resolver = r } }
 
-// WithHTTPClient sets the HTTP client for every provider, overriding
-// HTTP_TIMEOUT and CA_FILE (for tests).
+// WithHTTPClient sets the HTTP client for every provider and mapping
+// service, overriding HTTP_TIMEOUT, CA_FILE and MAPPING_CA_FILE (for
+// tests).
 func WithHTTPClient(c *http.Client) Option { return func(o *options) { o.client = c } }
 
 // Issuing is an Authenticator bound to one issuer.
@@ -95,6 +111,7 @@ type Issuing interface {
 
 type provider struct {
 	name string
+	typ  string
 	auth Issuing
 }
 
@@ -104,10 +121,47 @@ type provider struct {
 // accept it wins.
 type Chain struct {
 	providers []provider
+	// privileged are the local accounts a token signed by a temporary key
+	// never maps to.
+	privileged map[string]bool
+	log        *slog.Logger
 }
 
 // ErrUnknownIssuer: no configured provider is for the token's issuer.
 var ErrUnknownIssuer = errors.New("auth: no provider is configured for the token's issuer")
+
+// ErrTestKeyPrivileged: a token signed by a temporary key maps to an
+// account test tokens may not act as.
+var ErrTestKeyPrivileged = errors.New("auth: a test token may not act as a privileged account")
+
+// privilegedAccounts are the accounts test tokens may not act as: root,
+// condor, the server's own account (IRI_SERVICE_USER) and the schedd's
+// queue super-users (QUEUE_SUPER_USERS), without their @domain.
+func privilegedAccounts(lookup Lookup) map[string]bool {
+	out := map[string]bool{"root": true, "condor": true}
+	svc := get(lookup, "IRI_SERVICE_USER")
+	if svc == "" {
+		svc = "htcondor-iri"
+	}
+	out[svc] = true
+	for _, u := range splitList(get(lookup, "QUEUE_SUPER_USERS")) {
+		local, _, _ := strings.Cut(u, "@")
+		if local != "" {
+			out[local] = true
+		}
+	}
+	return out
+}
+
+// PrivilegedAccounts lists the accounts test tokens may not act as.
+func (c *Chain) PrivilegedAccounts() []string {
+	out := make([]string, 0, len(c.privileged))
+	for u := range c.privileged {
+		out = append(out, u)
+	}
+	slices.Sort(out)
+	return out
+}
 
 // Authenticate implements principal.Authenticator.
 func (c *Chain) Authenticate(ctx context.Context, bearer string) (principal.Principal, error) {
@@ -121,6 +175,11 @@ func (c *Chain) Authenticate(ctx context.Context, bearer string) (principal.Prin
 			continue
 		}
 		pr, err := p.auth.Authenticate(ctx, bearer)
+		if err == nil && pr.TestKey != "" && c.privileged[pr.LocalUser] {
+			c.log.Warn("auth: test token refused: it maps to a privileged account",
+				"provider", p.name, "sub", pr.Subject, "user", pr.LocalUser, "kid", pr.TestKey)
+			err = fmt.Errorf("%w: %s", ErrTestKeyPrivileged, pr.LocalUser)
+		}
 		if err == nil {
 			return pr, nil
 		}
@@ -151,6 +210,101 @@ func (c *Chain) Provider(name string) (Issuing, bool) {
 	return nil, false
 }
 
+// ProviderInfo is what a token must carry for one provider to accept it.
+type ProviderInfo struct {
+	Name       string
+	Type       string // TypeAmSCKeycard or TypeOIDC
+	Issuer     string
+	Audiences  []string
+	Algorithms []string // accepted signing algorithms
+}
+
+// verifying is an Authenticator whose verifier can be reached, to install
+// temporary keys in its key source.
+type verifying interface {
+	Verifier() *jwtauth.Verifier
+}
+
+// ErrUnknownProvider: no provider of that name is configured.
+var ErrUnknownProvider = errors.New("auth: no such provider")
+
+// Info describes the named provider (names compare without case). Its
+// accepted algorithms may come from the issuer's discovery document,
+// which this fetches when it is not cached.
+func (c *Chain) Info(ctx context.Context, name string) (ProviderInfo, error) {
+	for _, p := range c.providers {
+		if !strings.EqualFold(p.name, name) {
+			continue
+		}
+		v, ok := p.auth.(verifying)
+		if !ok {
+			return ProviderInfo{}, fmt.Errorf("auth: provider %q takes no temporary keys", p.name)
+		}
+		ver := v.Verifier()
+		return ProviderInfo{
+			Name:       p.name,
+			Type:       p.typ,
+			Issuer:     p.auth.Issuer(),
+			Audiences:  ver.Audiences(),
+			Algorithms: ver.Algorithms(ctx),
+		}, nil
+	}
+	return ProviderInfo{}, fmt.Errorf("%w: %q", ErrUnknownProvider, name)
+}
+
+// ErrAlgorithmNotAccepted: the provider does not accept tokens signed
+// with the temporary key's algorithm.
+var ErrAlgorithmNotAccepted = errors.New("auth: the provider does not accept this signing algorithm")
+
+// InstallTemporaryKey adds a public key to the named provider's
+// verification keys until expires, in memory only (see
+// jwtauth.KeySource.AddTemporaryKey). key.Algorithm must be one the
+// provider accepts. It returns the provider's description.
+func (c *Chain) InstallTemporaryKey(ctx context.Context, name string, key jose.JSONWebKey, expires time.Time, subject, note string) (ProviderInfo, error) {
+	info, err := c.Info(ctx, name)
+	if err != nil {
+		return info, err
+	}
+	if !slices.Contains(info.Algorithms, key.Algorithm) {
+		return info, fmt.Errorf("%w: %q (accepted: %s)", ErrAlgorithmNotAccepted, key.Algorithm, strings.Join(info.Algorithms, ", "))
+	}
+	for _, p := range c.providers {
+		if p.name == info.Name {
+			ks := p.auth.(verifying).Verifier().Keys()
+			err := ks.AddTemporaryKey(jwtauth.TemporaryKey{Key: key, Expires: expires, Subject: subject, Note: note})
+			return info, err
+		}
+	}
+	return info, fmt.Errorf("%w: %q", ErrUnknownProvider, name)
+}
+
+// RemoveTemporaryKey removes the temporary key kid from the named
+// provider.
+func (c *Chain) RemoveTemporaryKey(ctx context.Context, name, kid, why string) (ProviderInfo, error) {
+	info, err := c.Info(ctx, name)
+	if err != nil {
+		return info, err
+	}
+	for _, p := range c.providers {
+		if p.name == info.Name {
+			return info, p.auth.(verifying).Verifier().Keys().RemoveTemporaryKey(kid, why)
+		}
+	}
+	return info, fmt.Errorf("%w: %q", ErrUnknownProvider, name)
+}
+
+// DropTemporaryKeys removes every provider's temporary keys and returns
+// how many there were.
+func (c *Chain) DropTemporaryKeys(why string) int {
+	n := 0
+	for _, p := range c.providers {
+		if v, ok := p.auth.(verifying); ok {
+			n += v.Verifier().Keys().DropTemporaryKeys(why)
+		}
+	}
+	return n
+}
+
 // FromConfig builds every provider in IRI_AUTH_PROVIDERS. Any error in any
 // provider's configuration fails the whole call.
 func FromConfig(lookup Lookup, opts ...Option) (*Chain, error) {
@@ -162,7 +316,7 @@ func FromConfig(lookup Lookup, opts ...Option) (*Chain, error) {
 	if len(names) == 0 {
 		return nil, ErrNoProviders
 	}
-	c := &Chain{}
+	c := &Chain{privileged: privilegedAccounts(lookup), log: o.logger}
 	seen := map[string]bool{}
 	for _, name := range names {
 		if seen[strings.ToLower(name)] {
@@ -173,7 +327,8 @@ func FromConfig(lookup Lookup, opts ...Option) (*Chain, error) {
 		if err != nil {
 			return nil, err
 		}
-		c.providers = append(c.providers, provider{name: name, auth: a})
+		typ := strings.ToLower(get(lookup, "IRI_AUTH_"+name+"_TYPE"))
+		c.providers = append(c.providers, provider{name: name, typ: typ, auth: a})
 	}
 	return c, nil
 }
@@ -258,7 +413,7 @@ func build(lookup Lookup, name string, o options) (Issuing, error) {
 			Leeway:                 k.seconds("LEEWAY"),
 			JWKSCacheTTL:           k.seconds("JWKS_CACHE_TTL"),
 			JWKSMinRefresh:         k.seconds("JWKS_MIN_REFRESH"),
-			ProjectMapFile:         k.require("PROJECT_MAP"),
+			ProjectMapFile:         k.str("PROJECT_MAP"),
 			DisableRevocationCheck: !k.boolean("REVOCATION_CHECK", true),
 			RevocationZone:         k.str("REVOCATION_ZONE"),
 			RevocationTimeout:      k.seconds("REVOCATION_TIMEOUT"),
@@ -278,7 +433,20 @@ func build(lookup Lookup, name string, o options) (Issuing, error) {
 		if lw := k.str("LEEWAY"); lw == "0" {
 			cfg.Leeway = -1
 		}
-		build = func() (Issuing, error) { return amsc.New(cfg) }
+		mc, hasMapping := mappingConfig(k, name, o, logger, amsc.ProjectClaim)
+		if cfg.ProjectMapFile == "" && !hasMapping {
+			k.errs = append(k.errs, fmt.Errorf("%sPROJECT_MAP or %sMAPPING_URL is required", k.prefix, k.prefix))
+		}
+		build = func() (Issuing, error) {
+			if hasMapping {
+				c, err := mapcallout.New(mc)
+				if err != nil {
+					return nil, fmt.Errorf("%sMAPPING_*: %w", k.prefix, err)
+				}
+				cfg.Callout = c
+			}
+			return amsc.New(cfg)
+		}
 	case TypeOIDC:
 		cfg := oidc.Config{
 			Name:           name,
@@ -290,7 +458,7 @@ func build(lookup Lookup, name string, o options) (Issuing, error) {
 			Leeway:         k.seconds("LEEWAY"),
 			JWKSCacheTTL:   k.seconds("JWKS_CACHE_TTL"),
 			JWKSMinRefresh: k.seconds("JWKS_MIN_REFRESH"),
-			Mapfile:        k.require("MAPFILE"),
+			Mapfile:        k.str("MAPFILE"),
 			MapfileMethod:  k.str("MAPFILE_METHOD"),
 			HTTPClient:     client,
 			Logger:         logger,
@@ -299,7 +467,20 @@ func build(lookup Lookup, name string, o options) (Issuing, error) {
 		if lw := k.str("LEEWAY"); lw == "0" {
 			cfg.Leeway = -1
 		}
-		build = func() (Issuing, error) { return oidc.New(cfg) }
+		mc, hasMapping := mappingConfig(k, name, o, logger)
+		if cfg.Mapfile == "" && !hasMapping {
+			k.errs = append(k.errs, fmt.Errorf("%sMAPFILE or %sMAPPING_URL is required", k.prefix, k.prefix))
+		}
+		build = func() (Issuing, error) {
+			if hasMapping {
+				c, err := mapcallout.New(mc)
+				if err != nil {
+					return nil, fmt.Errorf("%sMAPPING_*: %w", k.prefix, err)
+				}
+				cfg.Callout = c
+			}
+			return oidc.New(cfg)
+		}
 	case "":
 	default:
 		k.errs = append(k.errs, fmt.Errorf("%sTYPE: unknown type %q (want %s or %s)",
@@ -313,6 +494,58 @@ func build(lookup Lookup, name string, o options) (Issuing, error) {
 		return nil, fmt.Errorf("auth: provider %q: %w", name, err)
 	}
 	return a, nil
+}
+
+// mappingConfig reads the MAPPING_* knobs. Every one is read whether or
+// not MAPPING_URL is set, and setting any without it is an error. The
+// claims in always are sent whatever MAPPING_CLAIMS lists.
+func mappingConfig(k *knobs, name string, o options, logger *slog.Logger, always ...string) (mapcallout.Config, bool) {
+	claims := k.list("MAPPING_CLAIMS")
+	for _, c := range always {
+		if !slices.Contains(claims, c) {
+			claims = append(claims, c)
+		}
+	}
+	cfg := mapcallout.Config{
+		Provider:         name,
+		URL:              k.str("MAPPING_URL"),
+		TokenFile:        k.str("MAPPING_TOKEN_FILE"),
+		Claims:           claims,
+		Timeout:          k.seconds("MAPPING_TIMEOUT"),
+		CacheTTL:         k.seconds("MAPPING_CACHE_TTL"),
+		NegativeCacheTTL: k.seconds("MAPPING_NEGATIVE_CACHE_TTL"),
+		HTTPClient:       o.client,
+		Logger:           logger,
+		Now:              o.now,
+	}
+	caFile := k.str("MAPPING_CA_FILE")
+	if k.str("MAPPING_CACHE_TTL") == "0" {
+		cfg.CacheTTL = -1
+	}
+	if k.str("MAPPING_NEGATIVE_CACHE_TTL") == "0" {
+		cfg.NegativeCacheTTL = -1
+	}
+	if cfg.URL == "" {
+		for _, suffix := range []string{"MAPPING_TOKEN_FILE", "MAPPING_CLAIMS", "MAPPING_TIMEOUT",
+			"MAPPING_CACHE_TTL", "MAPPING_NEGATIVE_CACHE_TTL", "MAPPING_CA_FILE"} {
+			if k.str(suffix) != "" {
+				k.errs = append(k.errs, fmt.Errorf("%s%s is set but %sMAPPING_URL is not", k.prefix, suffix, k.prefix))
+			}
+		}
+		return cfg, false
+	}
+	if cfg.HTTPClient == nil {
+		timeout := cfg.Timeout
+		if timeout == 0 {
+			timeout = mapcallout.DefaultTimeout
+		}
+		c, err := jwtauth.HTTPClient(caFile, timeout)
+		if err != nil {
+			k.errs = append(k.errs, fmt.Errorf("%sMAPPING_CA_FILE: %w", k.prefix, err))
+		}
+		cfg.HTTPClient = c
+	}
+	return cfg, true
 }
 
 func get(lookup Lookup, name string) string {

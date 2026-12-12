@@ -126,6 +126,24 @@ func TestBackendsEnterTheGates(t *testing.T) {
 		{"incident store", "htcondordb", func() error { return ignore(st.Incidents(ctx)) }},
 		{"store put", "htcondordb", func() error { return db.Put(ctx, "t", map[string]string{"k": "[a=1]"}) }},
 		{"account mirror", "htcondordb", func() error { return ignore(acct.Query(ctx, "jobs", "true", nil, 1)) }},
+		{"account mirror ascending", "htcondordb", func() error { return ignore(acct.Ascending(ctx, "history", "true", nil, "QDate", 1)) }},
+		{"store sum", "htcondordb", func() error {
+			_, _, err := db.Sum(ctx, "t", "true", []string{"A"})
+			return err
+		}},
+		{"apcompute mirror newest", "htcondordb", func() error {
+			n, ok := apMirror.(interface {
+				Newest(context.Context, string, string, []string, string, int) ([]*classad.ClassAd, error)
+			})
+			if !ok {
+				return errors.New("the apcompute mirror has no Newest")
+			}
+			return ignore(n.Newest(ctx, "history", "true", nil, "QDate", 1))
+		}},
+		{"allocation tables", "htcondordb", func() error {
+			_, m := allocationTables(cfg, c)
+			return ignore(m.Ascending(ctx, "history", "true", nil, "QDate", 1))
+		}},
 	}
 	checked := 0
 	for _, tc := range calls {
@@ -140,7 +158,7 @@ func TestBackendsEnterTheGates(t *testing.T) {
 		}
 		checked++
 	}
-	if checked != len(calls) || checked < 19 {
+	if checked != len(calls) || checked < 23 {
 		t.Fatalf("checked %d of %d calls", checked, len(calls))
 	}
 	// Find was refused by both.
@@ -148,7 +166,7 @@ func TestBackendsEnterTheGates(t *testing.T) {
 		t.Errorf("schedd gate refused %d, want 13", s.Busy)
 	}
 	attrs := lim.attrs()
-	if attrs["IriScheddCallsBusy"] != 13 || attrs["IriHTCondorDBCallsBusy"] != 7 {
+	if attrs["IriScheddCallsBusy"] != 13 || attrs["IriHTCondorDBCallsBusy"] != 11 {
 		t.Errorf("attrs %v", attrs)
 	}
 }

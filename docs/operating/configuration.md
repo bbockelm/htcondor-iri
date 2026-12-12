@@ -146,7 +146,7 @@ A request a limit refuses answers `429` (`503` for `IRI_RATE_LIMIT_IN_FLIGHT` an
 | `IRI_AUTH_<name>_JWKS_MIN_REFRESH` | `30` | Least time between refetches for an unknown key id. |
 | `IRI_AUTH_<name>_HTTP_TIMEOUT` | `5` | Timeout of each request to the issuer. |
 | `IRI_AUTH_<name>_CA_FILE` | | PEM CA certificates trusted for the issuer's HTTPS, beside the system's. |
-| `IRI_AUTH_<name>_PROJECT_MAP` | `amsc_keycard`: required | The AmSC project map ([Authentication](authentication.md#amsc-keycard-amsc_keycard)). |
+| `IRI_AUTH_<name>_PROJECT_MAP` | `amsc_keycard`: this, `MAPPING_URL` or both | The AmSC project map ([Authentication](authentication.md#amsc-keycard-amsc_keycard)). Looked up before the mapping service. |
 | `IRI_AUTH_<name>_REVOCATION_CHECK` | `true` | `amsc_keycard`: look each token up in AmSC's revocation list. |
 | `IRI_AUTH_<name>_REVOCATION_ZONE` | `revoked.americansciencecloud.org` | `amsc_keycard`: the revocation list's DNS zone. |
 | `IRI_AUTH_<name>_REVOCATION_TIMEOUT` | `2` | `amsc_keycard`: timeout of one lookup. |
@@ -154,8 +154,15 @@ A request a limit refuses answers `429` (`503` for `IRI_RATE_LIMIT_IN_FLIGHT` an
 | `IRI_AUTH_<name>_REVOCATION_FAIL_OPEN` | `true` | `amsc_keycard`: accept a token, with a warning, when the lookup fails other than by "not listed". `false` refuses it. |
 | `IRI_AUTH_<name>_USERINFO_CHECK` | `false` | `amsc_keycard`: ask the userinfo endpoint about every token; refuse it unless the answer is `200`. |
 | `IRI_AUTH_<name>_USERINFO_URL` | from discovery | `amsc_keycard`: the userinfo endpoint. |
-| `IRI_AUTH_<name>_MAPFILE` | `oidc`: required | The HTCondor mapfile from `<iss>,<sub>` to a local account. |
+| `IRI_AUTH_<name>_MAPFILE` | `oidc`: this, `MAPPING_URL` or both | The HTCondor mapfile from `<iss>,<sub>` to a local account. Looked up before the mapping service. |
 | `IRI_AUTH_<name>_MAPFILE_METHOD` | `SCITOKENS` | `oidc`: the method field the mapfile is searched under. |
+| `IRI_AUTH_<name>_MAPPING_URL` | | The `https` URL of a mapping service, asked for identities the mapfile (`oidc`) or project map (`amsc_keycard`) does not map ([Mapping service](authentication.md#mapping-service)). |
+| `IRI_AUTH_<name>_MAPPING_TOKEN_FILE` | | A file holding the bearer credential sent to the mapping service. Reread when it changes; must not be accessible to other users. |
+| `IRI_AUTH_<name>_MAPPING_CLAIMS` | | Token claims sent to the mapping service beside `iss` and `sub`, a list. `amsc_keycard` always sends `amsc_project_context`. |
+| `IRI_AUTH_<name>_MAPPING_TIMEOUT` | `5` | Timeout of one request to the mapping service. |
+| `IRI_AUTH_<name>_MAPPING_CACHE_TTL` | `300` | Seconds a mapped answer is kept; `0` asks on every request. |
+| `IRI_AUTH_<name>_MAPPING_NEGATIVE_CACHE_TTL` | `60` | Seconds an unmapped answer is kept; `0` asks on every request. |
+| `IRI_AUTH_<name>_MAPPING_CA_FILE` | | PEM CA certificates trusted for the mapping service's HTTPS, beside the system's. |
 
 ## Accounting
 
@@ -164,10 +171,23 @@ A request a limit refuses answers `429` (`503` for `IRI_RATE_LIMIT_IN_FLIGHT` an
 | `IRI_ACCOUNT_SOURCE` | `none` | Where projects and allocations come from: `none`, `htcondor` or `slurm` ([Accounts and projects](accounts.md)). |
 | `IRI_ACCOUNT_ATTRIBUTE` | `ProjectName` | The job attribute `attributes.account` is stored in and usage is summed by. |
 | `IRI_ACCOUNT_PROJECT_MAP` | | `htcondor`: the file listing each local account's projects, in `CLASSAD_USER_MAPFILE` format. |
-| `IRI_ACCOUNT_ALLOCATIONS` | | `htcondor`: `project:node-hours` entries. |
-| `IRI_ACCOUNT_DEFAULT_ALLOCATION` | `0` | `htcondor`: node-hours for a project not in `IRI_ACCOUNT_ALLOCATIONS`; `0` for no allocation. |
+| `IRI_ACCOUNT_ALLOCATIONS` | | `htcondor`: `project:node-hours` entries, imported once into `iri_allocations` ([Allocations](allocations.md#configuration-import)). |
+| `IRI_ACCOUNT_DEFAULT_ALLOCATION` | `0` | `htcondor`: node-hours given to a project that never had an allocation; `0` gives none. |
 | `IRI_ACCOUNT_CORES_PER_NODE` | `0` | `htcondor`: cores in a node, to turn core-hours into node-hours; `0` counts each job as one node. |
-| `IRI_ACCOUNT_HISTORY_LIMIT` | `100000` | `htcondor`: history records one usage computation reads. |
+| `IRI_ACCOUNT_HISTORY_LIMIT` | `100000` | `htcondor`: queue and history records one read of a caller's projects takes. |
+
+## Allocations
+
+Read with `IRI_ACCOUNT_SOURCE = htcondor` ([Allocations](allocations.md)).
+
+| Knob | Default | Meaning |
+|---|---|---|
+| `IRI_ALLOCATION_ENFORCEMENT` | `warn` | A job submitted through the API that asks for more than its project has left: `warn` (accepted, with a warning), `deny` (`403`) or `none`. |
+| `IRI_ALLOCATION_OVERDRAFT` | `0` | How far a project may go beyond its allocation: node-hours, or a percentage of the allocation (`10%`). |
+| `IRI_ALLOCATION_HOLD_IDLE_JOBS` | `false` | Hold the idle jobs of a project that has nothing left, however submitted; release them when it has node-hours again. |
+| `IRI_ALLOCATION_RECONCILE_INTERVAL` | `300` | Seconds between reconciler passes. |
+| `IRI_ALLOCATION_RECONCILE_PAGE_SIZE` | `500` | History records one read and one ledger write hold. |
+| `IRI_ALLOCATION_RECONCILE_MAX_PAGES` | `200` | Pages one pass reads at most. |
 
 ## Off-host issuer
 
@@ -181,6 +201,28 @@ Read only with `IRI_TOPOLOGY = REMOTE`.
 | `IRI_ISSUER_KEY_LEAD` | `900` | How long a key added by `issuer rotate` is published before it signs. |
 | `IRI_ISSUER_ALGORITHM` | `RS256` | The signing algorithm: `RS256`, `ES256`, `ML-DSA-44`, `ML-DSA-65` or `ML-DSA-87` ([Issuer keys and algorithms](offhost.md#issuer-keys-and-algorithms)). |
 | `IRI_ISSUER_STANDBY_ALGORITHMS` | `RS256, ML-DSA-44` | Algorithms whose keys are published without signing. |
+
+## Test tokens
+
+| Knob | Default | Meaning |
+|---|---|---|
+| `IRI_TEST_TOKENS` | `false` | `true` lets a peer with HTCondor `ADMINISTRATOR` authorization install a temporary verification key for `htcondor-iri test-token` ([Self-test](self-test.md#test-tokens)). |
+| `IRI_TEST_TOKENS_LOCAL_ONLY` | `true` | The peer installing a test key must be on the server's host: `FS` authentication or a loopback address. `false` accepts any peer with `ADMINISTRATOR`. |
+
+## Web interface
+
+Read only with `IRI_WEB_ENABLE = true` ([Web interface](web-interface.md)).
+
+| Knob | Default | Meaning |
+|---|---|---|
+| `IRI_WEB_ENABLE` | `false` | Serve the web interface beside the API. Needs `IRI_PUBLIC_URL`: `https`, or `http` for `localhost`, with no path. |
+| `IRI_WEB_PROVIDER` | required | The entry of `IRI_AUTH_PROVIDERS`, of type `oidc`, that browsers log in through. Its mapfile maps the identity to an account. It must read a discovery document: not `JWKS_URL` without `DISCOVERY_URL`. |
+| `IRI_WEB_CLIENT_ID` | required | The OAuth2 client registered with that issuer, with redirect URI `IRI_PUBLIC_URL` + `/login/callback`. |
+| `IRI_WEB_CLIENT_SECRET_FILE` | | Absolute path of a file holding the client's secret. Empty: a public client. |
+| `IRI_WEB_SCOPES` | `openid` | Scopes requested at login, a list; must include `openid`. |
+| `IRI_WEB_ADMINS` | | Local accounts that see the admin views. |
+| `IRI_WEB_SESSION_LIFETIME` | `28800` | How long a login lasts. |
+| `IRI_WEB_ACTIVITY_WINDOW` | `1209600` | How far back the activity pages read history: the jobs that left the queue within it. |
 
 ## condor_master
 
@@ -201,6 +243,7 @@ Co-located, the schedd host's `condor_master` starts the server:
 | `COLLECTOR_HOST` | server's host | Where the schedd and htcondordb are located. |
 | `SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY` | schedd's host | Set to `1` ([htcondordb](htcondordb.md)). |
 | `HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER`, `HTCONDORDB_TABLE_IRI_EVENTS_OWNER` | schedd's host | `htcondor-iri@$(UID_DOMAIN)` ([htcondordb](htcondordb.md)). |
+| `HTCONDORDB_TABLE_IRI_ALLOCATIONS_OWNER`, `HTCONDORDB_TABLE_IRI_ALLOCATION_CHANGES_OWNER`, `HTCONDORDB_TABLE_IRI_USAGE_LEDGER_OWNER`, `HTCONDORDB_TABLE_IRI_USAGE_RUNNING_OWNER` | schedd's host | `htcondor-iri@$(UID_DOMAIN)` ([Allocations](allocations.md#tables)). |
 | `START_LOCAL_UNIVERSE` | CE | Admits the task jobs ([HTCondor-CE](ce.md#let-task-jobs-run-in-the-local-universe)), and off-host the route-check jobs ([Off-host](offhost.md#on-the-ce)). |
 | `CERTIFICATE_MAPFILE`, `SCITOKENS_SERVER_AUDIENCE` | AP, off-host | Trust the issuer ([Off-host](offhost.md#on-the-ap)). |
 | `SCITOKENS_SERVER_AUDIENCE`, `HTCONDORDB.SEC_DEFAULT_AUTHENTICATION_METHODS` | CE, off-host | Trust the issuer; the mapfile line goes in `/etc/condor-ce/mapfiles.d/` ([Off-host](offhost.md#on-the-ce)). |
