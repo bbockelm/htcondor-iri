@@ -3,6 +3,7 @@ package allocation
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -62,7 +63,7 @@ func TestDecide(t *testing.T) {
 		{"percent overdraft used up", Policy{Mode: ModeDeny, OverdraftPercent: 10}, 110.5, Request{}, false, false, true},
 	}
 	for _, c := range cases {
-		d := c.p.Decide(a, c.used, c.req)
+		d := c.p.Decide(a, c.used, 0, 0, c.req)
 		if d.Allow != c.allow || d.Warn != c.warn || d.Checked != c.check {
 			t.Errorf("%s: %+v; want allow=%v warn=%v checked=%v", c.name, d, c.allow, c.warn, c.check)
 		}
@@ -221,35 +222,124 @@ func TestImportAndDefault(t *testing.T) {
 	}
 }
 
+func TestDecideReservations(t *testing.T) {
+	a := Allocation{ID: "a1", Project: "ProjA", Amount: 100}
+	p := Policy{Mode: ModeDeny}
+	cases := []struct {
+		name                   string
+		used, reserved, credit float64
+		req                    Request
+		allow                  bool
+		remaining              float64
+	}{
+		// 100 - 60 - 30 = 10 available.
+		{"fits after reservations", 60, 30, 0, Request{Seconds: 36000}, true, 10},
+		{"over after reservations", 60, 30, 0, Request{Seconds: 39600}, false, 10},
+		// Reservations alone use it up: a job without a duration is refused.
+		{"reserved to the limit", 40, 60, 0, Request{}, false, 0},
+		{"one node-hour left", 40, 59, 0, Request{}, true, 1},
+		// An update's own reservation (20) is given back first.
+		{"credit makes it fit", 60, 30, 20, Request{Seconds: 108000}, true, 30},
+		{"credit is not enough", 60, 30, 20, Request{Seconds: 111600}, false, 30},
+	}
+	for _, c := range cases {
+		d := p.Decide(a, c.used, c.reserved, c.credit, c.req)
+		if d.Allow != c.allow || d.Remaining != c.remaining {
+			t.Errorf("%s: %+v; want allow=%v remaining=%v", c.name, d, c.allow, c.remaining)
+		}
+	}
+	if len(cases) != 6 {
+		t.Fatal("case count")
+	}
+}
+
 func TestChecker(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)
 	if _, err := e.store.Create(ctx, Allocation{Project: "ProjA", Amount: 10, ValidFrom: t0.Add(-time.Hour)}, "root", ""); err != nil {
 		t.Fatal(err)
 	}
-	e.mirror.add(TableHistory, hist(t, 1, "alice", "ProjA", 9*3600, 1, t0.Add(-time.Minute)))
-	e.pass(e.reconciler(ReconcilerOptions{}))
+	e.finish(hist(t, 1, "alice", "ProjA", 9*3600, 1, t0.Add(-time.Minute)))
+	r := e.reconciler(ReconcilerOptions{})
+	e.pass(r)
 	c := &Checker{Store: e.store, Policy: Policy{Mode: ModeDeny}}
 	cases := []struct {
-		req   Request
-		allow bool
+		req          Request
+		allow, noAll bool
 	}{
-		{Request{Project: "ProjA", Seconds: 3600}, true},
-		{Request{Project: "ProjA", Seconds: 7200}, false},
-		{Request{Project: "ProjA"}, true},
-		{Request{Project: "NoAllocation", Seconds: 1 << 30}, true},
-		{Request{}, true},
+		{Request{Project: "ProjA", Seconds: 3600}, true, false},
+		{Request{Project: "ProjA", Seconds: 7200}, false, false},
+		{Request{Project: "ProjA"}, true, false},
+		// No allocation in force: refused under deny.
+		{Request{Project: "NoAllocation", Seconds: 60}, false, true},
+		{Request{Project: "NoAllocation"}, false, true},
+		// No project: not checked.
+		{Request{}, true, false},
 	}
 	for _, cs := range cases {
 		d, err := c.Check(ctx, cs.req)
-		if err != nil || d.Allow != cs.allow {
-			t.Errorf("%+v: %+v %v; want allow=%v", cs.req, d, err, cs.allow)
+		if err != nil || d.Allow != cs.allow || d.NoAllocation != cs.noAll {
+			t.Errorf("deny %+v: %+v %v; want allow=%v no_allocation=%v", cs.req, d, err, cs.allow, cs.noAll)
 		}
 	}
+	if d, _ := c.Check(ctx, Request{Project: "NoAllocation"}); !strings.Contains(d.Message, "NoAllocation has no allocation") {
+		t.Errorf("no-allocation message %q", d.Message)
+	}
+	// Under warn it is accepted with a warning; under none, silently.
+	c.Policy.Mode = ModeWarn
+	if d, _ := c.Check(ctx, Request{Project: "NoAllocation"}); !d.Allow || !d.Warn || !d.NoAllocation {
+		t.Errorf("warn, no allocation: %+v", d)
+	}
+	c.Policy.Mode = ModeNone
+	if d, _ := c.Check(ctx, Request{Project: "NoAllocation"}); !d.Allow || d.Warn || d.Checked {
+		t.Errorf("none, no allocation: %+v", d)
+	}
+	c.Policy.Mode = ModeDeny
+
+	// A queued job reserving 0.5 node-hours leaves 0.5.
+	e.mirror.add(TableJobs, idleJob(t, 2, "bob", "ProjA", 1800, 1, t0))
+	e.pass(r)
+	if d, _ := c.Check(ctx, Request{Project: "ProjA", Seconds: 3600}); d.Allow || d.Reserved != 0.5 || d.Remaining != 0.5 {
+		t.Errorf("1 h with 0.5 reserved: %+v; want refused, 0.5 remaining", d)
+	}
+	if d, _ := c.Check(ctx, Request{Project: "ProjA", Seconds: 1800}); !d.Allow {
+		t.Errorf("30 min with 0.5 remaining: %+v", d)
+	}
+
+	// Updates: job 2's own reservation is given back before the check.
+	key := "job:ap#2.0#1"
+	old := Request{Project: "ProjA", Seconds: 1800, Cpus: 1}
+	for _, cs := range []struct {
+		req   Request
+		allow bool
+	}{
+		{Request{Project: "ProjA", Seconds: 3600, Cpus: 1}, true},  // 1 = 0.5 + its 0.5
+		{Request{Project: "ProjA", Seconds: 3601, Cpus: 1}, false}, // just over
+		{Request{Project: "ProjA", Seconds: 1800, Cpus: 3}, false}, // 1.5 node-hours of cores? one node each: 0.5, same
+		{Request{Project: "ProjA", Seconds: 600, Cpus: 1}, true},   // a decrease
+		{Request{Project: "ProjA", Cpus: 1}, true},                 // dropping the limit: something (1) is left
+	} {
+		d, err := c.CheckUpdate(ctx, old, cs.req, key)
+		want := cs.allow
+		if cs.req.Cpus == 3 {
+			// With one node per job, more cores ask for no more node-hours.
+			want = true
+		}
+		if err != nil || d.Allow != want {
+			t.Errorf("update to %+v: %+v %v; want allow=%v", cs.req, d, err, want)
+		}
+	}
+	// With cores per node, more cores are an increase.
+	c.Policy.Rule.CoresPerNode = 1
+	if d, _ := c.CheckUpdate(ctx, old, Request{Project: "ProjA", Seconds: 1800, Cpus: 3}, key); d.Allow {
+		t.Errorf("3 cores for 30 min with 1 left: %+v; want refused", d)
+	}
+	c.Policy.Rule.CoresPerNode = 0
+
 	if _, err := e.store.Adjust(ctx, "ProjA", 1, "root", "use it up"); err != nil {
 		t.Fatal(err)
 	}
-	if d, _ := c.Check(ctx, Request{Project: "ProjA"}); d.Allow || d.Remaining != 0 {
+	if d, _ := c.Check(ctx, Request{Project: "ProjA"}); d.Allow || d.Remaining >= 0 {
 		t.Errorf("exhausted: %+v", d)
 	}
 }
@@ -294,9 +384,9 @@ func TestHoldEnforcer(t *testing.T) {
 	if _, err := e.store.Create(ctx, Allocation{Project: "ProjB", Amount: 100, ValidFrom: t0.Add(-time.Hour)}, "root", ""); err != nil {
 		t.Fatal(err)
 	}
-	e.mirror.add(TableHistory, hist(t, 1, "alice", "ProjA", 2*3600, 1, t0.Add(-time.Minute)))
+	e.finish(hist(t, 1, "alice", "ProjA", 2*3600, 1, t0.Add(-time.Minute)))
 	idle := func(id int, owner, project string) {
-		e.mirror.add(TableJobs, mustAd(t, fmt.Sprintf(`[GlobalJobId = "ap#%d.0#1"; ClusterId = %d; Owner = %q; ProjectName = %q; JobStatus = 1; RemoteWallClockTime = 0]`, id, id, owner, project)))
+		e.mirror.add(TableJobs, mustAd(t, fmt.Sprintf(`[GlobalJobId = "ap#%d.0#1"; ClusterId = %d; ProcId = 0; Owner = %q; ProjectName = %q; JobStatus = 1; RemoteWallClockTime = 0]`, id, id, owner, project)))
 	}
 	idle(10, "alice", "ProjA")
 	idle(11, "bob", "ProjA")
@@ -330,5 +420,58 @@ func TestHoldEnforcer(t *testing.T) {
 	}
 	if held, _ := e.mirror.match(TableJobs, "JobStatus == 5"); len(held) != 0 {
 		t.Errorf("%d jobs still held", len(held))
+	}
+}
+
+// With reservations, the enforcer admits idle and held jobs oldest first
+// while they fit, holds the rest, and settles: a second pass changes
+// nothing.
+func TestHoldEnforcerReservations(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	if _, err := e.store.Create(ctx, Allocation{Project: "ProjA", Amount: 10, ValidFrom: t0.Add(-time.Hour)}, "root", ""); err != nil {
+		t.Fatal(err)
+	}
+	e.finish(hist(t, 1, "alice", "ProjA", 2*3600, 1, t0.Add(-time.Minute))) // 2 used: 8 available
+	e.mirror.add(TableJobs,
+		idleJob(t, 10, "alice", "ProjA", 3*3600, 1, t0.Add(-4*time.Hour)), // 3: fits (5 left)
+		idleJob(t, 11, "bob", "ProjA", 6*3600, 1, t0.Add(-3*time.Hour)),   // 6: does not fit
+		idleJob(t, 12, "bob", "ProjA", 4*3600, 1, t0.Add(-2*time.Hour)),   // 4: fits (1 left)
+		idleJob(t, 13, "alice", "ProjA", 0, 1, t0.Add(-time.Hour)),        // no duration, 1 left: fits
+		// Held by bob himself: reserves 1 (taken first), so job 13 no longer fits.
+		mustAd(t, `[GlobalJobId = "ap#14.0#1"; ClusterId = 14; ProcId = 0; Owner = "bob"; ProjectName = "ProjA"; JobStatus = 5; HoldReason = "mine"; AllowedExecuteDuration = 3600; RequestCpus = 1; QDate = 1]`),
+	)
+	h := &recordingHolder{m: e.mirror}
+	enf := &HoldEnforcer{Store: e.store, Mirror: e.mirror, Holder: h, Policy: Policy{Mode: ModeDeny}, Now: e.clock.Now}
+	r := e.reconciler(ReconcilerOptions{Enforcer: enf})
+	e.pass(r)
+	held := func() string {
+		ads, _ := e.mirror.match(TableJobs, `JobStatus == 5 && substr(HoldReason, 0, 14) == "htcondor-iri: "`)
+		var ids []string
+		for _, ad := range ads {
+			c, _ := ad.EvaluateAttrInt("ClusterId")
+			ids = append(ids, fmt.Sprint(c))
+		}
+		slices.Sort(ids)
+		return strings.Join(ids, ",")
+	}
+	if got := held(); got != "11,13" {
+		t.Errorf("held %q; want 11 (6 > 4 available) and 13 (nothing left after 12)", got)
+	}
+	for i := range 2 {
+		h.calls = nil
+		e.pass(r)
+		if len(h.calls) != 0 || held() != "11,13" {
+			t.Errorf("pass %d: calls %v, held %q; want no change", i+2, h.calls, held())
+		}
+	}
+	// A credit of 5: 12 available. Oldest first, 10 (3) and 11 (6) fit,
+	// leaving 3: 12 (4) is held in turn, 13 (no duration) runs.
+	if _, err := e.store.Adjust(ctx, "ProjA", -5, "root", "credit"); err != nil {
+		t.Fatal(err)
+	}
+	e.pass(r)
+	if got := held(); got != "12" {
+		t.Errorf("after a credit of 5: held %q; want 12", got)
 	}
 }

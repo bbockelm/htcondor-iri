@@ -34,6 +34,14 @@ type Allocations struct {
 	// the pages one pass reads at most.
 	ReconcilePageSize int
 	ReconcileMaxPages int
+	// FallbackWindow (IRI_ALLOCATION_RECONCILE_FALLBACK_WINDOW, seconds,
+	// default 86400) is how far back the history is read by time when
+	// htcondordb's history log no longer holds the reconciler's position.
+	FallbackWindow time.Duration
+	// DepartedTTL (IRI_ALLOCATION_DEPARTED_TTL, seconds, default 604800)
+	// is how long a job that left the queue may be missing from the
+	// history before it is charged from its last queue snapshot.
+	DepartedTTL time.Duration
 }
 
 func (r *reader) allocationConfig() Allocations {
@@ -50,6 +58,8 @@ func (r *reader) allocationConfig() Allocations {
 	a.ReconcileInterval = r.seconds("IRI_ALLOCATION_RECONCILE_INTERVAL", 300)
 	a.ReconcilePageSize = int(r.positive("IRI_ALLOCATION_RECONCILE_PAGE_SIZE", 500))
 	a.ReconcileMaxPages = int(r.positive("IRI_ALLOCATION_RECONCILE_MAX_PAGES", 200))
+	a.FallbackWindow = r.seconds("IRI_ALLOCATION_RECONCILE_FALLBACK_WINDOW", 86400)
+	a.DepartedTTL = r.seconds("IRI_ALLOCATION_DEPARTED_TTL", 604800)
 	return a
 }
 

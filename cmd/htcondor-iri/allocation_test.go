@@ -17,24 +17,26 @@ import (
 	"github.com/htcondor/golang-htcondor/audit"
 
 	"github.com/bbockelm/htcondor-iri/account/allocation"
+	"github.com/bbockelm/htcondor-iri/account/allocation/allocationtest"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
 	"github.com/bbockelm/htcondor-iri/store"
 )
 
-// histMirror is an allocation.Mirror over fixed history ads.
-type histMirror struct{ history []*classad.ClassAd }
+// histMirror is an allocation.Mirror over fixed history and queue ads.
+type histMirror struct{ history, queue []*classad.ClassAd }
 
 func (m histMirror) Query(_ context.Context, table, constraint string, _ []string, _ int) ([]*classad.ClassAd, error) {
-	if table != allocation.TableHistory {
-		return nil, nil
+	rows := m.history
+	if table == allocation.TableJobs {
+		rows = m.queue
 	}
 	expr, err := classad.ParseExpr(constraint)
 	if err != nil {
 		return nil, err
 	}
 	var out []*classad.ClassAd
-	for _, a := range m.history {
+	for _, a := range rows {
 		if b, err := expr.Eval(a).BoolValue(); err == nil && b {
 			out = append(out, a)
 		}
@@ -60,6 +62,12 @@ func memoryAllocations(t *testing.T, history ...string) *allocation.Store {
 	t.Setenv("CONDOR_CONFIG", "ONLY_ENV")
 	st := allocation.NewStore(store.NewMemory(), "fac")
 	var m histMirror
+	// bob's idle job: 2 h on one node reserved.
+	q, err := classad.Parse(`[GlobalJobId = "ap#3.0#1"; ClusterId = 3; ProcId = 0; Owner = "bob"; ProjectName = "Physics"; JobStatus = 1; AllowedExecuteDuration = 7200; RequestCpus = 1; RemoteWallClockTime = 0]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.queue = append(m.queue, q)
 	for _, h := range history {
 		ad, err := classad.Parse(h)
 		if err != nil {
@@ -68,8 +76,9 @@ func memoryAllocations(t *testing.T, history ...string) *allocation.Store {
 		m.history = append(m.history, ad)
 	}
 	old := openAllocations
-	openAllocations = func(*config.Config) (*allocation.Store, allocation.Mirror, allocation.Holder, error) {
-		return st, m, nil, nil
+	log := allocationtest.SliceLog{Ads: func() []*classad.ClassAd { return m.history }}
+	openAllocations = func(*config.Config) (*allocation.Store, allocation.Mirror, allocation.HistoryLog, allocation.Holder, error) {
+		return st, m, log, nil, nil
 	}
 	t.Cleanup(func() { openAllocations = old })
 	return st
@@ -134,20 +143,21 @@ func TestAllocationCLI(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &rows); err != nil || len(rows) != 1 {
 		t.Fatalf("list: %s %v", out, err)
 	}
-	// 2 + 1 node-hours, less a 1 node-hour credit.
-	if r := rows[0]; r.ID != id || r.Amount != 150 || r.Usage.NodeHours != 2 || r.Usage.Jobs != 2 || r.Remaining != 148 {
+	// 2 + 1 node-hours, less a 1 node-hour credit; 2 reserved by bob's idle job.
+	if r := rows[0]; r.ID != id || r.Amount != 150 || r.Usage.NodeHours != 2 || r.Usage.Jobs != 2 || r.Remaining != 146 {
 		t.Errorf("list row %+v", r)
 	}
 	steps++
 
 	out = ok("usage", "-config", conf, "-project", "Physics", "-user", "bob")
-	if !strings.Contains(out, "1 node-hours (1 finished jobs") || !strings.Contains(out, "bob") || strings.Contains(out, "alice") {
+	if !strings.Contains(out, "1 node-hours (1 finished jobs") || !strings.Contains(out, "2 reserved by 1 queued jobs") ||
+		!strings.Contains(out, "bob") || strings.Contains(out, "alice") {
 		t.Errorf("bob's usage: %q", out)
 	}
 	steps++
 
 	out = ok("show", id, "-config", conf)
-	for _, want := range []string{"Amount      150 node-hours", "Remaining   148", "create", "set", "adjust", "FY27 award", "amount 100 -> 150"} {
+	for _, want := range []string{"Amount      150 node-hours", "Remaining   146", "Reserved    2 node-hours by 1 queued jobs", "create", "set", "adjust", "FY27 award", "amount 100 -> 150"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("show lacks %q:\n%s", want, out)
 		}

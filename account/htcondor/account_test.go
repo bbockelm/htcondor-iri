@@ -13,6 +13,7 @@ import (
 	"github.com/PelicanPlatform/classad/classad"
 
 	"github.com/bbockelm/htcondor-iri/account/allocation"
+	"github.com/bbockelm/htcondor-iri/account/allocation/allocationtest"
 	"github.com/bbockelm/htcondor-iri/iri"
 	"github.com/bbockelm/htcondor-iri/principal"
 	"github.com/bbockelm/htcondor-iri/store"
@@ -142,7 +143,8 @@ func newSource(t *testing.T, m *fakeMirror, o Options) *Source {
 
 func reconcile(t *testing.T, s *Source, m *fakeMirror) {
 	t.Helper()
-	r, err := allocation.NewReconciler(allocation.ReconcilerOptions{Store: s.o.Allocations, Mirror: m, Rule: s.o.Policy.Rule})
+	log := allocationtest.SliceLog{Ads: func() []*classad.ClassAd { return m.tables[TableHistory] }}
+	r, err := allocation.NewReconciler(allocation.ReconcilerOptions{Store: s.o.Allocations, Mirror: m, Log: log, Rule: s.o.Policy.Rule})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,6 +239,15 @@ func TestAllocationsAndUsage(t *testing.T) {
 	attrs := *e.Attributes
 	if attrs["core_hours"] != 15.0 || attrs["job_hours"] != 6.0 || attrs["jobs"] != 3 || attrs["remaining"] != 494.0 {
 		t.Errorf("project entry attributes %v", attrs)
+	}
+
+	// An idle job declaring 2 h reserves 2 node-hours.
+	m.tables[TableJobs] = append(m.tables[TableJobs], ad(t, `[GlobalJobId = "ap#9.0#1"; ClusterId = 9; ProcId = 0; Owner = "bob"; ProjectName = "Shared"; JobStatus = 1; AllowedExecuteDuration = 7200; RequestCpus = 1; QDate = 1797000000]`))
+	reconcile(t, s, m)
+	if pas, err := s.ProjectAllocations(ctx, alice, "Shared"); err != nil {
+		t.Fatal(err)
+	} else if a := *pas[0].Allocation.Entries[0].Attributes; a["reserved"] != 2.0 || a["reserved_jobs"] != 1 || a["remaining"] != 492.0 || pas[0].Allocation.Entries[0].Usage != 6 {
+		t.Errorf("with a reservation: %v", a)
 	}
 
 	uas, err := s.UserAllocations(ctx, alice, "Shared", pa.Allocation.Id)

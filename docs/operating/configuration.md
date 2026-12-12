@@ -80,9 +80,9 @@ Every request the server answers, the web interface and the issuer's endpoints i
 
 | Knob | Default | Meaning |
 |---|---|---|
-| `IRI_RATE_LIMIT_GLOBAL_RATE`, `IRI_RATE_LIMIT_GLOBAL_BURST` | `500`, `1000` | Every request the server answers, all clients together. *Restart.* |
+| `IRI_RATE_LIMIT_GLOBAL_RATE`, `IRI_RATE_LIMIT_GLOBAL_BURST` | `1000`, `3000` | Every request the server answers, all clients together, the web interface's files included. *Restart.* |
 | `IRI_RATE_LIMIT_IN_FLIGHT` | `256` | Requests in progress at once; past it, a request answers `503`. `0`: no cap. *Restart.* |
-| `IRI_RATE_LIMIT_CLIENT_RATE`, `IRI_RATE_LIMIT_CLIENT_BURST` | `20`, `200` | Each client's requests. An API request whose token authenticates, and a web interface request of a logged-in session, is counted for its account; any other, for the client's address. *Restart.* |
+| `IRI_RATE_LIMIT_CLIENT_RATE`, `IRI_RATE_LIMIT_CLIENT_BURST` | `20`, `200` | Each client's requests. An API request whose token authenticates, and a web interface request of a logged-in session, is counted for its account; any other, for the client's address. The web interface's scripts, styles, page payloads and prefetches and its documentation are not counted: a page view costs its address one or two tokens. *Restart.* |
 | `IRI_RATE_LIMIT_WRITE_RATE`, `IRI_RATE_LIMIT_WRITE_BURST` | `5`, `50` | Each account's job submits, updates and cancels, filesystem operations (uploads among them) and task deletes, counted once the request is valid. *Restart.* |
 | `IRI_RATE_LIMIT_LOGIN_RATE`, `IRI_RATE_LIMIT_LOGIN_BURST` | `2`, `60` | Each address's requests to the web interface's login and the off-host issuer's discovery document and key set. *Restart.* |
 | `IRI_RATE_LIMIT_AUTH_FAILURE_RATE`, `IRI_RATE_LIMIT_AUTH_FAILURE_BURST` | `1`, `30` | Each address's requests answered `401` despite a token. Once spent, the address's requests with a token answer `429` until it refills. *Restart.* |
@@ -198,12 +198,14 @@ Read with `IRI_ACCOUNT_SOURCE = htcondor` ([Allocations](allocations.md)).
 
 | Knob | Default | Meaning |
 |---|---|---|
-| `IRI_ALLOCATION_ENFORCEMENT` | `warn` | A job submitted through the API that asks for more than its project has left: `warn` (accepted, with a warning), `deny` (`403`) or `none`. *Restart.* |
+| `IRI_ALLOCATION_ENFORCEMENT` | `warn` | A job submitted or updated through the API that asks for more than its project has left, or whose project has no allocation: `warn` (accepted, with a warning), `deny` (`403`) or `none`. *Restart.* |
 | `IRI_ALLOCATION_OVERDRAFT` | `0` | How far a project may go beyond its allocation: node-hours, or a percentage of the allocation (`10%`). *Restart.* |
-| `IRI_ALLOCATION_HOLD_IDLE_JOBS` | `false` | Hold the idle jobs of a project that has nothing left, however submitted; release them when it has node-hours again. *Restart.* |
+| `IRI_ALLOCATION_HOLD_IDLE_JOBS` | `false` | Hold idle jobs, however submitted, that what their project has left does not cover; release them when it does. *Restart.* |
 | `IRI_ALLOCATION_RECONCILE_INTERVAL` | `300` | Seconds between reconciler passes. *Restart.* |
 | `IRI_ALLOCATION_RECONCILE_PAGE_SIZE` | `500` | History records one read and one ledger write hold. *Restart.* |
 | `IRI_ALLOCATION_RECONCILE_MAX_PAGES` | `200` | Pages one pass reads at most. *Restart.* |
+| `IRI_ALLOCATION_RECONCILE_FALLBACK_WINDOW` | `86400` | Seconds of history read by time when htcondordb's history log no longer holds the reconciler's position. *Restart.* |
+| `IRI_ALLOCATION_DEPARTED_TTL` | `604800` | Seconds a job that left the queue may be missing from the history before it is charged from its last queue snapshot. *Restart.* |
 
 ## Off-host issuer
 

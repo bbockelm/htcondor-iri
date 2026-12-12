@@ -53,7 +53,7 @@ type Outgoing struct {
 
 // Default rate limits.
 var (
-	DefaultGlobal       = Rate{PerSecond: 500, Burst: 1000}
+	DefaultGlobal       = Rate{PerSecond: 1000, Burst: 3000}
 	DefaultInFlight     = 256
 	DefaultClient       = Rate{PerSecond: 20, Burst: 200}
 	DefaultWrite        = Rate{PerSecond: 5, Burst: 50}

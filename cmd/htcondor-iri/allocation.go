@@ -69,26 +69,33 @@ func discardBackground() int {
 
 // ---- the allocation tables over the server's connection ----
 
-// allocationTables are the allocation tables and the mirror of the
-// schedd's queue and history, both reached through conn's htcondordb
-// locator: the client every backend uses.
-func allocationTables(cfg *config.Config, conn *condor.Conn) (*allocation.Store, allocation.Mirror) {
+// allocationTables are the allocation tables, the mirror of the schedd's
+// queue and history, and the history's log, all reached through conn's
+// htcondordb locator and its outgoing limit: the client every backend
+// uses.
+func allocationTables(cfg *config.Config, conn *condor.Conn) (*allocation.Store, allocation.Mirror, allocation.HistoryLog) {
 	return allocation.NewStore(store.Mirror{Locator: conn.Mirror(), Gate: conn.MirrorGate()}, cfg.Facility.ID),
-		htcacct.LocatorMirror{Locator: conn.Mirror(), Gate: conn.MirrorGate()}
+		htcacct.LocatorMirror{Locator: conn.Mirror(), Gate: conn.MirrorGate()},
+		htcacct.LocatorLog{Locator: conn.Mirror(), Gate: conn.MirrorGate()}
+}
+
+// reconcilerOptions are the reconciler's settings from cfg.
+func reconcilerOptions(cfg *config.Config, st *allocation.Store, m allocation.Mirror, l allocation.HistoryLog, log *slog.Logger) allocation.ReconcilerOptions {
+	return allocation.ReconcilerOptions{
+		Store: st, Mirror: m, Log: l, Rule: cfg.Policy().Rule,
+		PageSize:       cfg.Allocations.ReconcilePageSize,
+		MaxPages:       cfg.Allocations.ReconcileMaxPages,
+		FallbackWindow: cfg.Allocations.FallbackWindow,
+		DepartedTTL:    cfg.Allocations.DepartedTTL,
+		Logger:         log,
+	}
 }
 
 // startReconciler registers the allocation reconciler as background
 // work: it imports IRI_ACCOUNT_ALLOCATIONS (retrying each interval until
 // that succeeds), then passes every IRI_ALLOCATION_RECONCILE_INTERVAL.
-func startReconciler(cfg *config.Config, conn *condor.Conn, st *allocation.Store, mirror allocation.Mirror, log *slog.Logger) error {
-	o := allocation.ReconcilerOptions{
-		Store:    st,
-		Mirror:   mirror,
-		Rule:     cfg.Policy().Rule,
-		PageSize: cfg.Allocations.ReconcilePageSize,
-		MaxPages: cfg.Allocations.ReconcileMaxPages,
-		Logger:   log,
-	}
+func startReconciler(cfg *config.Config, conn *condor.Conn, st *allocation.Store, mirror allocation.Mirror, hlog allocation.HistoryLog, log *slog.Logger) error {
+	o := reconcilerOptions(cfg, st, mirror, hlog, log)
 	if cfg.Allocations.HoldIdleJobs {
 		o.Enforcer = &allocation.HoldEnforcer{Store: st, Mirror: mirror, Holder: condorHolder{conn}, Policy: cfg.Policy(), Logger: log}
 	}
@@ -168,35 +175,36 @@ type allocEnv struct {
 	cfg    *config.Config
 	store  *allocation.Store
 	mirror allocation.Mirror
+	hlog   allocation.HistoryLog
 	holder allocation.Holder
 	actor  string
 	out    io.Writer
 }
 
 // openAllocations is replaced in tests.
-var openAllocations = func(cfg *config.Config) (*allocation.Store, allocation.Mirror, allocation.Holder, error) {
+var openAllocations = func(cfg *config.Config) (*allocation.Store, allocation.Mirror, allocation.HistoryLog, allocation.Holder, error) {
 	var remote condor.Credentials
 	if cfg.Topology == config.TopologyRemote {
 		ks, err := openKeystore(context.Background(), cfg)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		iss, err := newIssuer(cfg, ks)
 		if err != nil {
 			_ = ks.Close()
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		remote = iss
 	}
 	conn, err := condorConn(cfg, remote)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if conn.Mirror() == nil {
-		return nil, nil, nil, errors.New("no htcondordb: set COLLECTOR_HOST or IRI_HTCONDORDB_ADDRESS")
+		return nil, nil, nil, nil, errors.New("no htcondordb: set COLLECTOR_HOST or IRI_HTCONDORDB_ADDRESS")
 	}
-	st, m := allocationTables(cfg, conn)
-	return st, m, condorHolder{conn}, nil
+	st, m, l := allocationTables(cfg, conn)
+	return st, m, l, condorHolder{conn}, nil
 }
 
 func allocSetup(file string, stdout io.Writer) (*allocEnv, error) {
@@ -205,11 +213,11 @@ func allocSetup(file string, stdout io.Writer) (*allocEnv, error) {
 	if err != nil {
 		return nil, err
 	}
-	st, m, h, err := openAllocations(cfg)
+	st, m, l, h, err := openAllocations(cfg)
 	if err != nil {
 		return nil, err
 	}
-	return &allocEnv{cfg: cfg, store: st, mirror: m, holder: h, actor: actor(), out: stdout}, nil
+	return &allocEnv{cfg: cfg, store: st, mirror: m, hlog: l, holder: h, actor: actor(), out: stdout}, nil
 }
 
 // actor names who runs the command, for the change records: the local
@@ -331,7 +339,7 @@ func (e *allocEnv) listed(ctx context.Context, a allocation.Allocation) (listed,
 		return listed{}, err
 	}
 	limit := e.cfg.Policy().Limit(a)
-	return listed{Allocation: a, Usage: u, Limit: allocation.Round(limit), Remaining: allocation.Round(limit - u.NodeHours),
+	return listed{Allocation: a, Usage: u, Limit: allocation.Round(limit), Remaining: allocation.Round(limit - u.Committed()),
 		Active: a.ActiveAt(time.Now())}, nil
 }
 
@@ -365,7 +373,7 @@ func allocList(args []string, stdout, stderr io.Writer) error {
 		return printJSON(stdout, rows)
 	}
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tPROJECT\tAMOUNT\tUSED\tREMAINING\tFROM\tUNTIL\tSTATE")
+	fmt.Fprintln(tw, "ID\tPROJECT\tAMOUNT\tUSED\tRESERVED\tREMAINING\tFROM\tUNTIL\tSTATE")
 	for _, l := range rows {
 		state := "active"
 		switch {
@@ -380,8 +388,8 @@ func allocList(args []string, stdout, stderr io.Writer) error {
 		if l.ValidUntil != nil {
 			until = l.ValidUntil.Format(time.RFC3339)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%g\t%g\t%g\t%s\t%s\t%s\n", l.ID, l.Project, allocation.Round(l.Amount),
-			allocation.Round(l.Usage.NodeHours), l.Remaining, l.ValidFrom.Format(time.RFC3339), until, state)
+		fmt.Fprintf(tw, "%s\t%s\t%g\t%g\t%g\t%g\t%s\t%s\t%s\n", l.ID, l.Project, allocation.Round(l.Amount),
+			allocation.Round(l.Usage.NodeHours), allocation.Round(l.Usage.Reserved), l.Remaining, l.ValidFrom.Format(time.RFC3339), until, state)
 	}
 	return tw.Flush()
 }
@@ -458,6 +466,7 @@ func allocShow(args []string, stdout, stderr io.Writer) error {
 	fmt.Fprintf(stdout, "Used        %g node-hours: %d finished jobs, %g in adjustments, %d jobs in the queue (%g)\n",
 		allocation.Round(l.Usage.NodeHours), l.Usage.Jobs, allocation.Round(l.Usage.Adjustments),
 		l.Usage.RunningJobs, allocation.Round(l.Usage.RunningNodeHours))
+	fmt.Fprintf(stdout, "Reserved    %g node-hours by %d queued jobs\n", allocation.Round(l.Usage.Reserved), l.Usage.ReservedJobs)
 	fmt.Fprintf(stdout, "Remaining   %g node-hours\n", l.Remaining)
 	if !cp.LastPass.IsZero() {
 		fmt.Fprintf(stdout, "As of       %s (last reconciler pass)\n", cp.LastPass.Format(time.RFC3339))
@@ -755,8 +764,9 @@ func allocUsage(args []string, stdout, stderr io.Writer) error {
 	if ok {
 		scope = "allocation " + a.ID
 	}
-	fmt.Fprintf(stdout, "Project %s, %s: %g node-hours (%d finished jobs, %g in adjustments, %d jobs in the queue: %g)\n",
-		*project, scope, allocation.Round(u.NodeHours), u.Jobs, allocation.Round(u.Adjustments), u.RunningJobs, allocation.Round(u.RunningNodeHours))
+	fmt.Fprintf(stdout, "Project %s, %s: %g node-hours (%d finished jobs, %g in adjustments, %d jobs in the queue: %g); %g reserved by %d queued jobs\n",
+		*project, scope, allocation.Round(u.NodeHours), u.Jobs, allocation.Round(u.Adjustments), u.RunningJobs, allocation.Round(u.RunningNodeHours),
+		allocation.Round(u.Reserved), u.ReservedJobs)
 	if len(list) > 0 {
 		tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 		fmt.Fprintln(tw, "\nCHARGED\tKIND\tUSER\tJOB\tNODE-HOURS\tREASON")
@@ -792,11 +802,7 @@ func allocReconcile(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	o := allocation.ReconcilerOptions{
-		Store: e.store, Mirror: e.mirror, Rule: e.cfg.Policy().Rule,
-		PageSize: e.cfg.Allocations.ReconcilePageSize, MaxPages: e.cfg.Allocations.ReconcileMaxPages,
-		Logger: log,
-	}
+	o := reconcilerOptions(e.cfg, e.store, e.mirror, e.hlog, log)
 	// The pass the server makes: with IRI_ALLOCATION_HOLD_IDLE_JOBS, it
 	// holds and releases jobs too.
 	if e.cfg.Allocations.HoldIdleJobs && e.holder != nil {

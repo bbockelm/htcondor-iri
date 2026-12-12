@@ -179,7 +179,7 @@ func TestAccountProjects(t *testing.T) {
 	if err != nil || !slices.Equal(got, []string{"Physics", "amsc-alice"}) {
 		t.Errorf("htcondor: %q %v", got, err)
 	}
-	if allocationCheck(src) == nil || allocationCheck(none.Source{}) != nil {
+	if allocationChecker(src) == nil || allocationChecker(none.Source{}) != nil {
 		t.Error("the htcondor source has an allocation check, none has not")
 	}
 }

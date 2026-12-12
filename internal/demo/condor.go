@@ -209,10 +209,6 @@ IRI_TLS_CERTIFICATE_FILE =
 IRI_TLS_KEY_FILE =
 IRI_PUBLIC_URL = {{.PublicURL}}
 IRI_DROP_PRIVILEGES = false
-# Every page and asset a browser loads without a bearer token counts
-# against its address; here every user is the one loopback address.
-IRI_RATE_LIMIT_CLIENT_RATE = 200
-IRI_RATE_LIMIT_CLIENT_BURST = 2000
 IRI_STATE_DIR = $(LOCAL_DIR)/state
 IRI_FACILITY_NAME = HTCondor Demo
 IRI_FACILITY_SHORT_NAME = demo
@@ -232,6 +228,10 @@ IRI_AUTH_demo_MAPFILE = $(LOCAL_DIR)/idp/users.map
 IRI_ACCOUNT_SOURCE = htcondor
 IRI_ACCOUNT_PROJECT_MAP = $(LOCAL_DIR)/projects.map
 IRI_ACCOUNT_DEFAULT_ALLOCATION = 1000
+# Every browser and client reaches the server from 127.0.0.1, through the
+# demo's front end: one address for the per-address request limit.
+IRI_RATE_LIMIT_CLIENT_RATE = 200
+IRI_RATE_LIMIT_CLIENT_BURST = 2000
 # The web interface, where the binary has one.
 IRI_WEB_ENABLE = true
 IRI_WEB_PROVIDER = demo

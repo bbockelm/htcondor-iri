@@ -99,22 +99,76 @@ func number(ad *classad.ClassAd, attr string) float64 {
 	return v
 }
 
+// Reserve is the node-hours a queued job reserves: for an idle job, or
+// one held other than by the HoldEnforcer, that declares a wall-time
+// limit (AllowedExecuteDuration, which attributes.duration sets), that
+// limit at its size. A run may use the whole limit again, so time already
+// used does not reduce it.
+func (r Rule) Reserve(ad *classad.ClassAd) float64 {
+	st, _ := ad.EvaluateAttrInt("JobStatus")
+	if st != 1 && st != 5 {
+		return 0
+	}
+	if st == 5 && strings.HasPrefix(str(ad, "HoldReason"), HoldReasonPrefix) {
+		return 0
+	}
+	dur := number(ad, "AllowedExecuteDuration")
+	if dur <= 0 {
+		return 0
+	}
+	return r.NodeHours(dur, number(ad, "RequestCpus"))
+}
+
+// LogRecord is one history record and the log position just after it.
+type LogRecord struct {
+	Ad     *classad.ClassAd
+	Cursor []byte
+}
+
+// LogPage is what one read of the history log returns.
+type LogPage struct {
+	// Records, oldest first.
+	Records []LogRecord
+	// Reset: the cursor no longer names a position in the log (the
+	// records after it were rotated away, the history was truncated, or
+	// htcondordb restarted after a crash), and Records start at the
+	// oldest record the log still holds. A read with no cursor starts
+	// that way too.
+	Reset bool
+	// CaughtUp: nothing was added after the last record.
+	CaughtUp bool
+}
+
+// HistoryLog reads the schedd's history in the order htcondordb added
+// the records: its watch log of the history archive, whose cursor is a
+// durable position.
+type HistoryLog interface {
+	// Head returns the position at the end of the log.
+	Head(ctx context.Context) ([]byte, error)
+	// Read returns at most max records added after cursor (nil: from the
+	// oldest record held).
+	Read(ctx context.Context, cursor []byte, max int) (LogPage, error)
+}
+
 // ReconcilerOptions configures NewReconciler.
 type ReconcilerOptions struct {
 	Store  *Store
 	Mirror Mirror
-	Rule   Rule
+	// Log reads the history in the order its records were added.
+	Log  HistoryLog
+	Rule Rule
 	// PageSize is how many history records one ledger write holds.
 	// Default 500.
 	PageSize int
-	// Overlap is how far before the checkpoint each pass rereads the
-	// history, for records the mirror wrote late. Default 10 minutes.
-	Overlap time.Duration
 	// MaxPages caps the history pages one pass reads; a pass that stops
 	// there leaves the rest to the next. With PageSize and the interval
 	// between passes, it is the reconciler's pacing toward htcondordb.
 	// Default 200.
 	MaxPages int
+	// FallbackWindow is how far back, from the newest EnteredHistoryTime
+	// read, the history is read by time when the log has lost the
+	// checkpoint's position. Default 1 day.
+	FallbackWindow time.Duration
 	// QueueLimit caps the queue rows one pass reads. Default 100000.
 	QueueLimit int
 	// DepartedTTL is how long a job that left the queue may stay missing
@@ -136,18 +190,21 @@ type Enforcer interface {
 // Reconciler folds finished jobs into the ledger and keeps the running
 // table current.
 //
-// Each job is charged once: its ledger key is derived from its
-// GlobalJobId, and a write replaces the ad under the same key. A pass
-// reads the history from the checkpoint (less Overlap) in ascending
-// EnteredHistoryTime order, a page at a time; each page's new entries and
-// the advanced checkpoint are written in one transaction. A pass that
-// stops part way leaves a checkpoint the next pass resumes from, and
-// rereading what was already charged writes nothing.
+// The history is read in the order htcondordb added its records, from
+// the position the checkpoint holds, a page at a time; each page's
+// entries and the advanced checkpoint are written in one transaction. A
+// record added late with an old EnteredHistoryTime is still after the
+// position, so it is read. A pass cut short, or stopped at MaxPages,
+// leaves the checkpoint at the last page written, and the next pass goes
+// on from there.
 //
-// A job that leaves the queue with an EnteredHistoryTime older than the
-// checkpoint (one that stayed in the queue after it finished) is found by
-// its GlobalJobId: the running table remembers every job seen in the
-// queue until the history has it.
+// When the log has lost the position, the reconciler takes the log's
+// end, reads the history by EnteredHistoryTime from FallbackWindow before
+// the newest record it had read, charging only jobs not in the ledger,
+// then follows the log from that end.
+//
+// Each job is charged once: its ledger key is derived from its
+// GlobalJobId, and a write replaces the ad under the same key.
 type Reconciler struct {
 	o   ReconcilerOptions
 	log *slog.Logger
@@ -155,17 +212,17 @@ type Reconciler struct {
 
 // NewReconciler returns a Reconciler.
 func NewReconciler(o ReconcilerOptions) (*Reconciler, error) {
-	if o.Store == nil || o.Mirror == nil {
-		return nil, errors.New("allocation: Store and Mirror are required")
+	if o.Store == nil || o.Mirror == nil || o.Log == nil {
+		return nil, errors.New("allocation: Store, Mirror and Log are required")
 	}
 	if o.PageSize <= 0 {
 		o.PageSize = 500
 	}
-	if o.Overlap <= 0 {
-		o.Overlap = 10 * time.Minute
-	}
 	if o.MaxPages <= 0 {
 		o.MaxPages = 200
+	}
+	if o.FallbackWindow <= 0 {
+		o.FallbackWindow = 24 * time.Hour
 	}
 	if o.QueueLimit <= 0 {
 		o.QueueLimit = 100000
@@ -189,13 +246,16 @@ type PassResult struct {
 	// entries among them (and from departed jobs).
 	HistoryRead int `json:"history_read"`
 	Charged     int `json:"charged"`
-	// Queue is the jobs in the queue with usage; Departed those that
-	// left the queue and are not in the history yet.
+	// Queue is the jobs in the queue with usage or a reservation;
+	// Departed those that left the queue and are not in the history yet.
 	Queue    int `json:"queue"`
 	Departed int `json:"departed"`
 	// FromSnapshot is the departed jobs charged from their last queue
 	// snapshot after DepartedTTL.
 	FromSnapshot int `json:"from_snapshot"`
+	// Fallback: the log had lost the checkpoint's position and the
+	// history was read by time.
+	Fallback bool `json:"fallback,omitempty"`
 	// Behind: the pass stopped at MaxPages with more history to read.
 	Behind     bool       `json:"behind,omitempty"`
 	Checkpoint Checkpoint `json:"checkpoint"`
@@ -203,7 +263,8 @@ type PassResult struct {
 
 var (
 	historyAttrs = []string{"GlobalJobId", "ClusterId", "ProcId", "QDate", "Owner", "RemoteWallClockTime", "RequestCpus", historyOrderAttr}
-	queueAttrs   = []string{"GlobalJobId", "ClusterId", "ProcId", "Owner", "RemoteWallClockTime", "RequestCpus", "JobStatus", "ShadowBday", "JobCurrentStartDate", "QDate"}
+	queueAttrs   = []string{"GlobalJobId", "ClusterId", "ProcId", "Owner", "RemoteWallClockTime", "RequestCpus", "JobStatus",
+		"ShadowBday", "JobCurrentStartDate", "QDate", "AllowedExecuteDuration", "HoldReason"}
 )
 
 // jobKey is the ledger key of a job ad: its GlobalJobId, or
@@ -222,27 +283,83 @@ func jobKey(ad *classad.ClassAd) (key, gjid string, cluster, proc int64, ok bool
 	return fmt.Sprintf("job:%d.%d#%d", cluster, proc, q), "", cluster, proc, true
 }
 
+// JobKey is the ledger and running-table key of a job ad.
+func JobKey(ad *classad.ClassAd) (string, bool) {
+	k, _, _, _, ok := jobKey(ad)
+	return k, ok
+}
+
 func (r *Reconciler) constraint() string {
 	return fmt.Sprintf("%s isnt undefined && %s != \"\" && IriTask =!= true", r.o.Rule.attr(), r.o.Rule.attr())
 }
 
+// charged reports whether a history ad is one the ledger charges.
+func (r *Reconciler) charged(ad *classad.ClassAd) bool {
+	if t, _ := ad.EvaluateAttrBool("IriTask"); t {
+		return false
+	}
+	return str(ad, r.o.Rule.attr()) != ""
+}
+
+// pass is the state of one Pass.
+type pass struct {
+	now  time.Time
+	cp   Checkpoint
+	res  PassResult
+	seen map[string]bool
+}
+
 // Pass runs one reconciliation.
 func (r *Reconciler) Pass(ctx context.Context) (PassResult, error) {
-	now := r.o.Now().UTC().Truncate(time.Second)
-	var res PassResult
-	cp, err := r.o.Store.Checkpoint(ctx)
-	if err != nil {
-		return res, err
+	p := &pass{now: r.o.Now().UTC().Truncate(time.Second), seen: map[string]bool{}}
+	var err error
+	if p.cp, err = r.o.Store.Checkpoint(ctx); err != nil {
+		return p.res, err
 	}
-	attr := r.o.Rule.attr()
 
 	// The queue first: a job that leaves it during the pass is then in
 	// the history this pass reads, or the next.
+	queue, err := r.readQueue(ctx, p.now)
+	if err != nil {
+		return p.res, err
+	}
+
+	// A checkpoint with a time watermark and no log position predates
+	// the log: start from a time-ordered read.
+	if len(p.cp.Cursor) == 0 && len(p.cp.FallbackHead) == 0 && p.cp.Watermark > 0 {
+		if err := r.startFallback(ctx, p, "the checkpoint has no history log position"); err != nil {
+			return p.res, err
+		}
+	}
+	if len(p.cp.FallbackHead) > 0 {
+		if err := r.fallback(ctx, p); err != nil {
+			return p.res, err
+		}
+	} else if err := r.followLog(ctx, p); err != nil {
+		return p.res, err
+	}
+
+	if err := r.refreshQueue(ctx, p, queue); err != nil {
+		return p.res, err
+	}
+	p.res.Checkpoint = p.cp
+	if r.o.Enforcer != nil {
+		if err := r.o.Enforcer.Enforce(ctx); err != nil {
+			r.log.Warn("allocation enforcement failed", "error", err)
+		}
+	}
+	return p.res, nil
+}
+
+// readQueue reads the queue's jobs that have used time or reserve some.
+func (r *Reconciler) readQueue(ctx context.Context, now time.Time) (map[string]Accrual, error) {
+	attr := r.o.Rule.attr()
 	qads, err := r.o.Mirror.Query(ctx, TableJobs,
-		"("+r.constraint()+") && (JobStatus == 2 || JobStatus == 6 || JobStatus == 7 || RemoteWallClockTime > 0)",
+		"("+r.constraint()+") && (JobStatus == 2 || JobStatus == 6 || JobStatus == 7 || RemoteWallClockTime > 0 || "+
+			"((JobStatus == 1 || JobStatus == 5) && AllowedExecuteDuration > 0))",
 		append([]string{attr}, queueAttrs...), r.o.QueueLimit)
 	if err != nil {
-		return res, fmt.Errorf("reading the queue: %w", err)
+		return nil, fmt.Errorf("reading the queue: %w", err)
 	}
 	if len(qads) >= r.o.QueueLimit {
 		r.log.Warn("allocation reconciler: the queue read was truncated; running usage is incomplete", "limit", r.o.QueueLimit)
@@ -256,31 +373,151 @@ func (r *Reconciler) Pass(ctx context.Context) (PassResult, error) {
 		wall, cpus := r.o.Rule.charge(ad, now)
 		node, core, job := r.o.Rule.amounts(wall, cpus)
 		st, _ := ad.EvaluateAttrInt("JobStatus")
+		reserved := r.o.Rule.Reserve(ad)
+		if wall == 0 && reserved == 0 {
+			// Held by the enforcer and never run: nothing to count.
+			continue
+		}
 		queue[key] = Accrual{
 			Key: key, Project: str(ad, attr), Owner: str(ad, "Owner"),
-			NodeHours: node, CoreHours: core, JobHours: job,
+			NodeHours: node, CoreHours: core, JobHours: job, Reserved: reserved,
 			GlobalJobID: gjid, ClusterID: cluster, ProcID: proc, Running: st == 2, AsOf: now,
+			// Removed or completed: on its way to the history, where
+			// the ledger may already have it.
+			leaving: st == 3 || st == 4,
 		}
 	}
+	return queue, nil
+}
 
-	// The history, from the checkpoint less the overlap.
-	from := cp.Watermark - int64(r.o.Overlap/time.Second)
+// followLog reads the history log from the checkpoint's position.
+func (r *Reconciler) followLog(ctx context.Context, p *pass) error {
+	var dedupe map[string]bool
+	if p.cp.DedupeSince != 0 {
+		var err error
+		if dedupe, err = r.ledgerKeysSince(ctx, p.cp.DedupeSince); err != nil {
+			return err
+		}
+	}
+	for page := 1; ; page++ {
+		lp, err := r.o.Log.Read(ctx, p.cp.Cursor, r.o.PageSize)
+		if err != nil {
+			return fmt.Errorf("reading the history log: %w", err)
+		}
+		if lp.Reset && len(p.cp.Cursor) > 0 {
+			return r.fallbackNow(ctx, p, fmt.Sprintf("the history log no longer holds the position after %s (EnteredHistoryTime %d): rotated, truncated, or htcondordb restarted after a crash",
+				p.cp.LastKey, p.cp.LastHistoryTime))
+		}
+		if len(lp.Records) == 0 {
+			if lp.CaughtUp {
+				p.cp.DedupeSince = 0
+			}
+			p.cp.LastPass = p.now
+			return r.writePage(ctx, p, nil)
+		}
+		puts := map[string]string{}
+		for _, rec := range lp.Records {
+			p.res.HistoryRead++
+			p.cp.Cursor = rec.Cursor
+			key, _, _, _, ok := jobKey(rec.Ad)
+			if ok {
+				p.cp.LastKey = key
+			}
+			ht, _ := rec.Ad.EvaluateAttrInt(historyOrderAttr)
+			p.cp.LastHistoryTime = ht
+			p.cp.Watermark = max(p.cp.Watermark, ht)
+			if !r.charged(rec.Ad) {
+				continue
+			}
+			e, ok := r.entry(rec.Ad, p.now)
+			if !ok {
+				continue
+			}
+			p.seen[e.Key] = true
+			if dedupe[e.Key] {
+				continue
+			}
+			puts[e.Key] = encodeEntry(e)
+		}
+		caughtUp := lp.CaughtUp || len(lp.Records) < r.o.PageSize
+		if caughtUp {
+			p.cp.DedupeSince = 0
+		}
+		p.cp.LastPass = p.now
+		if err := r.writePage(ctx, p, puts); err != nil {
+			return err
+		}
+		if caughtUp {
+			return nil
+		}
+		if page >= r.o.MaxPages {
+			p.res.Behind = true
+			r.log.Info("allocation reconciler: page limit reached; the next pass continues", "pages", page, "last", p.cp.LastKey)
+			return nil
+		}
+	}
+}
+
+// writePage writes a page of ledger entries with the checkpoint, in one
+// transaction.
+func (r *Reconciler) writePage(ctx context.Context, p *pass, puts map[string]string) error {
+	if puts == nil {
+		puts = map[string]string{}
+	}
+	n := len(puts)
+	cp := p.cp
+	cp.Charged += int64(n)
+	puts[checkpointKey] = encodeCheckpoint(cp)
+	if err := r.o.Store.db.Write(ctx, LedgerTable, puts, nil); err != nil {
+		return fmt.Errorf("writing %s: %w", LedgerTable, err)
+	}
+	p.cp = cp
+	p.res.Charged += n
+	return nil
+}
+
+// fallbackNow starts a time-ordered read and runs it.
+func (r *Reconciler) fallbackNow(ctx context.Context, p *pass, why string) error {
+	if err := r.startFallback(ctx, p, why); err != nil {
+		return err
+	}
+	return r.fallback(ctx, p)
+}
+
+// startFallback records the log's end and where the time-ordered read
+// starts.
+func (r *Reconciler) startFallback(ctx context.Context, p *pass, why string) error {
+	head, err := r.o.Log.Head(ctx)
+	if err != nil {
+		return fmt.Errorf("reading the history log's end: %w", err)
+	}
+	from := p.cp.Watermark - int64(r.o.FallbackWindow/time.Second)
 	if from < 0 {
 		from = 0
 	}
-	existing, err := r.ledgerKeys(ctx, from)
+	r.log.Warn("allocation reconciler: reading the history by time", "reason", why,
+		"from", time.Unix(from, 0).UTC().Format(time.RFC3339))
+	p.cp.FallbackHead, p.cp.FallbackFrom = head, from
+	return r.writePage(ctx, p, nil)
+}
+
+// fallback reads the history by EnteredHistoryTime from FallbackFrom,
+// charging jobs the ledger does not have, then moves to the log at
+// FallbackHead.
+func (r *Reconciler) fallback(ctx context.Context, p *pass) error {
+	p.res.Fallback = true
+	attr := r.o.Rule.attr()
+	existing, err := r.ledgerKeysSince(ctx, p.cp.FallbackFrom)
 	if err != nil {
-		return res, err
+		return err
 	}
-	seen := map[string]bool{}
-	cursor := from
-	watermark := cp.Watermark
+	cursor := p.cp.FallbackFrom
 	for page := 1; ; page++ {
 		ads, err := r.o.Mirror.Ascending(ctx, TableHistory,
 			fmt.Sprintf("(%s) && %s >= %d", r.constraint(), historyOrderAttr, cursor),
 			append([]string{attr}, historyAttrs...), historyOrderAttr, r.o.PageSize)
 		if err != nil {
-			return res, fmt.Errorf("reading the history: %w", err)
+			return fmt.Errorf("reading the history: %w", err)
 		}
 		full := len(ads) >= r.o.PageSize
 		maxT := cursor
@@ -292,132 +529,142 @@ func (r *Reconciler) Pass(ctx context.Context) (PassResult, error) {
 		next := maxT
 		if full && maxT == cursor {
 			// A whole page in one second: read that second in full.
-			ads, err = r.o.Mirror.Query(ctx, TableHistory,
+			if ads, err = r.o.Mirror.Query(ctx, TableHistory,
 				fmt.Sprintf("(%s) && %s == %d", r.constraint(), historyOrderAttr, cursor),
-				append([]string{attr}, historyAttrs...), 0)
-			if err != nil {
-				return res, fmt.Errorf("reading the history: %w", err)
+				append([]string{attr}, historyAttrs...), 0); err != nil {
+				return fmt.Errorf("reading the history: %w", err)
 			}
 			next = cursor + 1
 		}
 		puts := map[string]string{}
 		for _, ad := range ads {
-			res.HistoryRead++
-			e, ok := r.entry(ad, now)
+			p.res.HistoryRead++
+			e, ok := r.entry(ad, p.now)
 			if !ok {
 				continue
 			}
-			seen[e.Key] = true
+			p.seen[e.Key] = true
+			p.cp.Watermark = max(p.cp.Watermark, e.HistoryTime)
 			if existing[e.Key] {
 				continue
 			}
 			existing[e.Key] = true
 			puts[e.Key] = encodeEntry(e)
 		}
-		// Every record below next has been read (all of them, when this
-		// was the last page).
+		p.cp.LastPass = p.now
 		if !full {
-			next = maxT + 1
+			// Done: follow the log from the end taken before the read.
+			// What was added since is read again there, and skipped.
+			p.cp.DedupeSince = p.cp.FallbackFrom
+			p.cp.Cursor, p.cp.FallbackHead, p.cp.FallbackFrom = p.cp.FallbackHead, nil, 0
+			p.cp.LastKey, p.cp.LastHistoryTime = "", 0
+			return r.writePage(ctx, p, puts)
 		}
-		if next > watermark {
-			watermark = next
-		}
-		cp.Watermark = watermark
-		cp.Charged += int64(len(puts))
-		cp.LastPass = now
-		puts[checkpointKey] = encodeCheckpoint(cp)
-		if err := r.o.Store.db.Write(ctx, LedgerTable, puts, nil); err != nil {
-			return res, fmt.Errorf("writing %s: %w", LedgerTable, err)
-		}
-		res.Charged += len(puts) - 1
-		if !full {
-			break
+		p.cp.FallbackFrom = next
+		if err := r.writePage(ctx, p, puts); err != nil {
+			return err
 		}
 		if page >= r.o.MaxPages {
-			res.Behind = true
-			r.log.Info("allocation reconciler: page limit reached; the next pass continues", "pages", page, "watermark", watermark)
-			break
+			p.res.Behind = true
+			return nil
 		}
 		cursor = next
 	}
+}
 
-	// Jobs remembered from the queue that are neither in it nor in the
-	// history this pass read.
+// refreshQueue rewrites the running table, and charges jobs that left the
+// queue.
+func (r *Reconciler) refreshQueue(ctx context.Context, p *pass, queue map[string]Accrual) error {
 	prev, err := r.o.Store.Accruals(ctx, "")
 	if err != nil {
-		return res, err
+		return err
+	}
+	// Jobs that finished but are still in the queue may already be in
+	// the ledger; so may jobs remembered from the queue that are gone.
+	var check []string
+	for k, a := range queue {
+		if a.leaving && !p.seen[k] {
+			check = append(check, k)
+		}
 	}
 	var missing []Accrual
 	var deletes []string
+	had := map[string]bool{}
 	for _, a := range prev {
+		had[a.Key] = true
 		switch {
-		case seen[a.Key]:
+		case p.seen[a.Key]:
 			deletes = append(deletes, a.Key)
 		case queue[a.Key].Key != "":
 		default:
 			missing = append(missing, a)
+			check = append(check, a.Key)
 		}
 	}
-	found, err := r.lookupHistory(ctx, missing)
+	inLedger, err := r.ledgerHas(ctx, check)
 	if err != nil {
-		return res, err
+		return err
+	}
+	var lookup []Accrual
+	for _, a := range missing {
+		if inLedger[a.Key] {
+			deletes = append(deletes, a.Key)
+			continue
+		}
+		lookup = append(lookup, a)
+	}
+	found, err := r.lookupHistory(ctx, lookup)
+	if err != nil {
+		return err
 	}
 	puts := map[string]string{}
 	ledger := map[string]string{}
-	for _, a := range missing {
+	for _, a := range lookup {
 		if ad, ok := found[a.Key]; ok {
-			if e, ok := r.entry(ad, now); ok {
+			if e, ok := r.entry(ad, p.now); ok {
 				ledger[e.Key] = encodeEntry(e)
 			}
 			deletes = append(deletes, a.Key)
 			continue
 		}
 		if a.Departed.IsZero() {
-			a.Departed = now
+			a.Departed = p.now
 		}
-		if now.Sub(a.Departed) >= r.o.DepartedTTL {
+		if p.now.Sub(a.Departed) >= r.o.DepartedTTL {
 			ledger[a.Key] = encodeEntry(Entry{
 				Key: a.Key, Kind: KindJob, Project: a.Project, Owner: a.Owner,
 				NodeHours: a.NodeHours, CoreHours: a.CoreHours, JobHours: a.JobHours,
 				ChargedAt: a.AsOf, GlobalJobID: a.GlobalJobID, ClusterID: a.ClusterID, ProcID: a.ProcID,
-				RecordedAt: now, Source: "queue",
+				RecordedAt: p.now, Source: "queue",
 			})
 			deletes = append(deletes, a.Key)
-			res.FromSnapshot++
+			p.res.FromSnapshot++
 			continue
 		}
-		a.Running = false
+		a.Running, a.Reserved = false, 0
 		puts[a.Key] = encodeAccrual(a)
-		res.Departed++
+		p.res.Departed++
 	}
 	if len(ledger) > 0 {
-		// Charged with replacement: a job already in the ledger is
-		// written again with the same values.
-		cp.Charged += int64(len(ledger))
-		ledger[checkpointKey] = encodeCheckpoint(cp)
-		if err := r.o.Store.db.Write(ctx, LedgerTable, ledger, nil); err != nil {
-			return res, fmt.Errorf("writing %s: %w", LedgerTable, err)
+		if err := r.writePage(ctx, p, ledger); err != nil {
+			return err
 		}
-		res.Charged += len(ledger) - 1
 	}
 	for key, a := range queue {
-		if seen[key] {
+		if p.seen[key] || (a.leaving && inLedger[key]) {
 			// In the history already: charged there.
+			if had[key] && !p.seen[key] {
+				deletes = append(deletes, key)
+			}
 			continue
 		}
 		puts[key] = encodeAccrual(a)
-		res.Queue++
+		p.res.Queue++
 	}
 	if err := r.o.Store.db.Write(ctx, RunningTable, puts, deletes); err != nil {
-		return res, fmt.Errorf("writing %s: %w", RunningTable, err)
+		return fmt.Errorf("writing %s: %w", RunningTable, err)
 	}
-	res.Checkpoint = cp
-	if r.o.Enforcer != nil {
-		if err := r.o.Enforcer.Enforce(ctx); err != nil {
-			r.log.Warn("allocation enforcement failed", "error", err)
-		}
-	}
-	return res, nil
+	return nil
 }
 
 // entry is the ledger entry of a history ad.
@@ -448,11 +695,34 @@ func (r *Reconciler) entry(ad *classad.ClassAd, now time.Time) (Entry, bool) {
 	}, true
 }
 
-// ledgerKeys returns the keys of the job entries whose history record
-// entered the history at or after from.
-func (r *Reconciler) ledgerKeys(ctx context.Context, from int64) (map[string]bool, error) {
-	rows, err := r.o.Store.db.Query(ctx, LedgerTable,
-		fmt.Sprintf("MyType == %s && Kind == %s && HistoryTime >= %d", quote(usageType), quote(KindJob), from), 0)
+// ledgerKeysSince returns the keys of the job entries whose history
+// record entered the history at or after from.
+func (r *Reconciler) ledgerKeysSince(ctx context.Context, from int64) (map[string]bool, error) {
+	return r.ledgerKeys(ctx, fmt.Sprintf("MyType == %s && Kind == %s && HistoryTime >= %d", quote(usageType), quote(KindJob), from))
+}
+
+// ledgerHas reports which of keys the ledger holds.
+func (r *Reconciler) ledgerHas(ctx context.Context, keys []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	const batch = 100
+	for i := 0; i < len(keys); i += batch {
+		var ors []string
+		for _, k := range keys[i:min(i+batch, len(keys))] {
+			ors = append(ors, "Id == "+quote(k))
+		}
+		got, err := r.ledgerKeys(ctx, fmt.Sprintf("MyType == %s && (%s)", quote(usageType), strings.Join(ors, " || ")))
+		if err != nil {
+			return nil, err
+		}
+		for k := range got {
+			out[k] = true
+		}
+	}
+	return out, nil
+}
+
+func (r *Reconciler) ledgerKeys(ctx context.Context, cons string) (map[string]bool, error) {
+	rows, err := r.o.Store.db.Query(ctx, LedgerTable, cons, 0)
 	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", LedgerTable, err)
 	}
@@ -480,9 +750,6 @@ func (r *Reconciler) lookupHistory(ctx context.Context, jobs []Accrual) (map[str
 			} else {
 				ors = append(ors, fmt.Sprintf("(ClusterId == %d && ProcId == %d)", a.ClusterID, a.ProcID))
 			}
-		}
-		if len(ors) == 0 {
-			continue
 		}
 		ads, err := r.o.Mirror.Query(ctx, TableHistory,
 			"("+r.constraint()+") && ("+strings.Join(ors, " || ")+")",
@@ -513,7 +780,7 @@ func (r *Reconciler) Run(ctx context.Context, interval time.Duration) {
 			r.log.Warn("allocation reconciler pass failed; the next pass resumes from the checkpoint", "error", err)
 		} else {
 			r.log.Info("allocation reconciler pass", "history_read", res.HistoryRead, "charged", res.Charged,
-				"queue", res.Queue, "departed", res.Departed, "watermark", res.Checkpoint.Watermark)
+				"queue", res.Queue, "departed", res.Departed, "behind", res.Behind, "fallback", res.Fallback)
 		}
 		select {
 		case <-ctx.Done():

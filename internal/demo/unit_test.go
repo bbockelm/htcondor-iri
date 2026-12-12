@@ -3,6 +3,9 @@
 package demo
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -98,5 +101,52 @@ func TestConfigAccepted(t *testing.T) {
 	b, _ := os.ReadFile(filepath.Join(dir, "idp", "users.map"))
 	if strings.Count(string(b), "SCITOKENS") != 2 || !strings.Contains(string(b), `"http://localhost:8743/idp,demo-user-bob" bob`) {
 		t.Fatalf("users.map:\n%s", b)
+	}
+}
+
+// The front end hands the browser the server's __Host- cookies as
+// iri-demo- cookies without Secure, and the server gets them back under
+// its own names.
+func TestFrontCookies(t *testing.T) {
+	var got []string
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, c := range r.Cookies() {
+			got = append(got, c.Name+"="+c.Value)
+		}
+		http.SetCookie(w, &http.Cookie{Name: "__Host-iri_session", Value: "s1", Path: "/", HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode, MaxAge: 3600})
+		http.SetCookie(w, &http.Cookie{Name: "__Host-iri_login", Value: "", Path: "/", Secure: true, MaxAge: -1})
+		http.SetCookie(w, &http.Cookie{Name: "other", Value: "o", Secure: true})
+	}))
+	defer backend.Close()
+	u, _ := url.Parse(backend.URL)
+	front := httptest.NewServer(frontHandler(http.NotFoundHandler(), u, t.TempDir()))
+	defer front.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, front.URL+"/activity", nil)
+	req.Header.Set("Cookie", "iri-demo-iri_session=abc; __Host-iri_session=forged; keep=1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if !slices.Equal(got, []string{"__Host-iri_session=abc", "keep=1"}) {
+		t.Errorf("the server got cookies %v", got)
+	}
+	set := map[string]*http.Cookie{}
+	for _, c := range resp.Cookies() {
+		set[c.Name] = c
+	}
+	s := set["iri-demo-iri_session"]
+	if s == nil || s.Value != "s1" || s.Secure || !s.HttpOnly || s.SameSite != http.SameSiteLaxMode || s.Path != "/" || s.MaxAge != 3600 {
+		t.Errorf("session cookie %+v", s)
+	}
+	if l := set["iri-demo-iri_login"]; l == nil || l.MaxAge >= 0 {
+		t.Errorf("cleared login cookie %+v", l)
+	}
+	if o := set["other"]; o == nil || !o.Secure {
+		t.Errorf("a cookie without the __Host- prefix changed: %+v", o)
+	}
+	if len(set) != 3 || set["__Host-iri_session"] != nil {
+		t.Errorf("cookies set: %v", resp.Header.Values("Set-Cookie"))
 	}
 }

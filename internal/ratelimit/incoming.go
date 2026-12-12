@@ -171,6 +171,22 @@ func (i *Incoming) Begin(addr string, login bool, cred Credential) (*Request, *R
 	return r, nil
 }
 
+// BeginUnmetered admits a request that only the in-flight cap and the
+// global rate apply to, such as a static file of the web interface: it
+// spends no client's tokens. The returned Request must be ended with End.
+func (i *Incoming) BeginUnmetered() (*Request, *Refusal) {
+	if n := i.inFlight.Add(1); i.cfg.InFlight > 0 && n > int64(i.cfg.InFlight) {
+		i.inFlight.Add(-1)
+		return nil, i.refuse(ReasonInFlight, "", time.Second)
+	}
+	r := &Request{in: i, attributed: true}
+	if ok, wait := i.global.take(i.now()); !ok {
+		r.release()
+		return nil, i.refuse(ReasonGlobal, "", wait)
+	}
+	return r, nil
+}
+
 func (r *Request) release() {
 	r.mu.Lock()
 	defer r.mu.Unlock()

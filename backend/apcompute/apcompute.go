@@ -63,12 +63,14 @@ type Options struct {
 	// nil: the one project p's token names, if any.
 	Projects func(ctx context.Context, p principal.Principal) ([]string, error)
 	// Allocation decides a new job charged to a project against what the
-	// project has left (allocation.Checker.Check). nil: no check. With
-	// AllocationMode deny, a refused job answers 403 and a check that
-	// cannot be made 503; otherwise a refused job is accepted with a
-	// warning in its status meta_data.
-	Allocation     func(ctx context.Context, req allocation.Request) (allocation.Decision, error)
-	AllocationMode string
+	// project has left (allocation.Checker.Check), and AllocationUpdate a
+	// change to a queued job's duration or cores (Checker.CheckUpdate).
+	// nil: no check. With AllocationMode deny, a refused job or change
+	// answers 403 and a check that cannot be made 503; otherwise it is
+	// accepted with a warning in the job's status meta_data.
+	Allocation       func(ctx context.Context, req allocation.Request) (allocation.Decision, error)
+	AllocationUpdate func(ctx context.Context, old, req allocation.Request, jobKey string) (allocation.Decision, error)
+	AllocationMode   string
 	// IdempotencyHistoryWindow bounds the idempotency guard's history
 	// lookup (IRI_IDEMPOTENCY_HISTORY_WINDOW).
 	IdempotencyHistoryWindow time.Duration
@@ -186,21 +188,32 @@ func (b *Backend) checkAllocation(ctx context.Context, p principal.Principal, su
 		return nil, nil
 	}
 	d, err := b.o.Allocation(ctx, allocation.Request{Project: sub.Account, Seconds: sub.Duration, Cpus: sub.Cpus})
+	return b.allocationOutcome(p, sub.Account, d, err)
+}
+
+// allocationOutcome turns an allocation decision (or the failure to make
+// one) into a refusal, a warning, or nothing.
+func (b *Backend) allocationOutcome(p principal.Principal, project string, d allocation.Decision, err error) (*allocation.Decision, error) {
 	if err != nil {
 		if b.o.AllocationMode == allocation.ModeDeny {
 			e := iri.Unavailable("Your project's allocation cannot be checked right now; retry later.")
 			e.Err = err
 			return nil, e
 		}
-		b.log.Warn("allocation check failed; accepting the job", "user", p.LocalUser, "project", sub.Account, "error", err)
+		b.log.Warn("allocation check failed; accepting the job", "user", p.LocalUser, "project", project, "error", err)
 		return nil, nil
 	}
 	switch {
 	case !d.Allow:
-		b.log.Info("job refused: allocation", "user", p.LocalUser, "project", sub.Account, "remaining", d.Remaining, "cost", d.Cost)
-		return nil, iri.NewError(http.StatusForbidden, "Allocation: %s.", d.Message)
+		b.log.Info("job refused: allocation", "user", p.LocalUser, "project", project, "remaining", d.Remaining, "cost", d.Cost, "no_allocation", d.NoAllocation)
+		e := iri.NewError(http.StatusForbidden, "Allocation: %s.", d.Message)
+		e.Title = "Allocation exceeded"
+		if d.NoAllocation {
+			e.Title = "No allocation"
+		}
+		return nil, e
 	case d.Warn:
-		b.log.Info("job accepted over its allocation", "user", p.LocalUser, "project", sub.Account, "remaining", d.Remaining, "cost", d.Cost)
+		b.log.Info("job accepted over its allocation", "user", p.LocalUser, "project", project, "remaining", d.Remaining, "cost", d.Cost)
 		return &d, nil
 	}
 	return nil, nil
@@ -298,16 +311,7 @@ func (b *Backend) submitted(cluster int, sub *jobspec.Submission, warn *allocati
 	if len(sub.Notes) > 0 {
 		meta["notes"] = sub.Notes
 	}
-	if warn != nil {
-		meta["allocation_warning"] = warn.Message
-		meta["allocation"] = map[string]any{
-			"allocation_id": warn.AllocationID,
-			"limit":         warn.Limit,
-			"used":          warn.Used,
-			"remaining":     warn.Remaining,
-			"cost":          warn.Cost,
-		}
-	}
+	addAllocationWarning(meta, warn)
 	return api.Job{
 		Id:     fmt.Sprintf("%d.0", cluster),
 		Status: &api.JobStatus{State: api.JobStateQueued, Time: &now, Message: &msg, MetaData: &meta},
@@ -342,7 +346,11 @@ func (b *Backend) Update(ctx context.Context, p principal.Principal, resourceID,
 		return iri.JobResult{}, err
 	}
 	// The queued check must see the schedd, not the lagging mirror.
-	ads, err := b.o.Schedd.Query(uctx, b.jobConstraint(p, cluster, proc), jobspec.StatusAttrs, 1, false)
+	attrs := append(slices.Clone(jobspec.StatusAttrs), updateAttrs...)
+	if a := b.o.Translate.AccountAttribute; a != "" {
+		attrs = append(attrs, a)
+	}
+	ads, err := b.o.Schedd.Query(uctx, b.jobConstraint(p, cluster, proc), attrs, 1, false)
 	if err != nil {
 		return iri.JobResult{}, unavailable("The access point cannot be read right now.", err)
 	}
@@ -399,6 +407,10 @@ func (b *Backend) Update(ctx context.Context, p principal.Principal, resourceID,
 		edits[jobspec.AttrIriLastUpdateKey] = lit
 		edits[jobspec.AttrIriLastUpdateHash] = `"` + hash + `"`
 	}
+	warn, err := b.checkUpdate(ctx, p, ad, sub)
+	if err != nil {
+		return iri.JobResult{}, err
+	}
 	if err := b.o.Schedd.Edit(uctx, cluster, proc, edits); err != nil {
 		return iri.JobResult{}, unavailable("The access point did not apply the update.", err)
 	}
@@ -411,7 +423,65 @@ func (b *Backend) Update(ctx context.Context, p principal.Principal, resourceID,
 		return iri.JobResult{}, unavailable("The update was applied but the job cannot be read back.", err)
 	}
 	j, _ := jobspec.JobFromAd(ads[0], b.o.Now(), b.o.Schedd.Name(), false)
+	if warn != nil && j.Status != nil {
+		meta := map[string]any{}
+		if j.Status.MetaData != nil {
+			meta = *j.Status.MetaData
+		}
+		addAllocationWarning(meta, warn)
+		j.Status.MetaData = &meta
+	}
 	return iri.JobResult{Job: j, IdempotencyReply: reply}, nil
+}
+
+// updateAttrs are read with a job being updated: what its allocation
+// check needs.
+var updateAttrs = []string{"GlobalJobId", "AllowedExecuteDuration", "RequestCpus"}
+
+// checkUpdate applies the allocation policy to a change of a queued job:
+// from the duration and cores in its ad to those of sub.
+func (b *Backend) checkUpdate(ctx context.Context, p principal.Principal, ad *classad.ClassAd, sub *jobspec.Submission) (*allocation.Decision, error) {
+	attr := b.o.Translate.AccountAttribute
+	if attr == "" {
+		attr = "ProjectName"
+	}
+	project, _ := ad.EvaluateAttrString(attr)
+	if b.o.AllocationUpdate == nil || project == "" {
+		return nil, nil
+	}
+	old := allocation.Request{Project: project}
+	old.Seconds, _ = ad.EvaluateAttrInt("AllowedExecuteDuration")
+	old.Cpus, _ = ad.EvaluateAttrInt("RequestCpus")
+	// A field the update leaves out keeps its value.
+	req := allocation.Request{Project: project, Seconds: sub.Duration, Cpus: sub.Cpus}
+	if req.Cpus == 0 {
+		req.Cpus = old.Cpus
+	}
+	if req.Seconds == 0 {
+		req.Seconds = old.Seconds
+	}
+	key, _ := allocation.JobKey(ad)
+	d, err := b.o.AllocationUpdate(ctx, old, req, key)
+	return b.allocationOutcome(p, project, d, err)
+}
+
+// addAllocationWarning reports an allocation warning in a job's meta_data.
+func addAllocationWarning(meta map[string]any, warn *allocation.Decision) {
+	if warn == nil {
+		return
+	}
+	meta["allocation_warning"] = warn.Message
+	if warn.NoAllocation {
+		return
+	}
+	meta["allocation"] = map[string]any{
+		"allocation_id": warn.AllocationID,
+		"limit":         warn.Limit,
+		"used":          warn.Used,
+		"reserved":      warn.Reserved,
+		"remaining":     warn.Remaining,
+		"cost":          warn.Cost,
+	}
 }
 
 // requestEdits are the resource attributes of a translated submission,
