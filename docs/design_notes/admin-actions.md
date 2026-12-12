@@ -44,7 +44,7 @@ The mode and the resource status overrides are ads in one htcondordb table, `iri
 
 Text the tables store (names, descriptions, the message, reasons) has its control characters turned into spaces: htcondordb takes ads in the old ClassAd syntax, whose strings cannot carry a line break.
 
-`htcondor-iri self-test` checks each `HTCONDORDB_TABLE_IRI_<NAME>_OWNER` through the schedd's configuration (htcondordb runs on its host). htcondordb does not record which identity wrote an ad, so the server cannot refuse a mode ad written by another; the owner knob is what keeps other writers out.
+Who may write the table is htcondordb's authorization, the administrator's to set (`HTCONDORDB_TABLE_IRI_SERVICE_OWNER`, as for the other `iri_*` tables); the server trusts what it reads there.
 
 ### How processes learn of a change
 

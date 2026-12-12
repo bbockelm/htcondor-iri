@@ -24,7 +24,7 @@ Back up `$(IRI_STATE_DIR)/issuer.json` and the host's signing key before an upgr
 
 ## After an upgrade
 
-- Run `htcondor-iri self-test`: it checks, among other things, that htcondordb's `iri_*` tables are owned by the server's identity, and prints the owner lines a new table needs on a host configured by hand (`iri_service`, [Admin actions](admin-actions.md#upgrading)).
+- On htcondordb's host, if its configuration does not come from the package, add the owner of the new table `iri_service`, `HTCONDORDB_TABLE_IRI_SERVICE_OWNER` ([htcondordb](htcondordb.md#settings-on-the-schedds-host)).
 - Rename `IRI_WEB_ADMINS` to `IRI_ADMINS`; the former name is still read, with a warning.
 - Run `htcondor-iri config check`: a release may add knobs, change defaults, or refuse a value an older one accepted. The [configuration reference](configuration.md) is the release's list.
 - Resource ids derive from `IRI_FACILITY_SHORT_NAME` and the resources' names, so they stay the same as long as those do.

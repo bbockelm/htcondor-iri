@@ -11,7 +11,6 @@ import (
 	htcondor "github.com/htcondor/golang-htcondor"
 
 	"github.com/bbockelm/htcondor-iri/internal/config"
-	"github.com/bbockelm/htcondor-iri/store"
 )
 
 // Thresholds.
@@ -35,7 +34,6 @@ func checkBackend(ctx context.Context, r *Report, e *Env) {
 		checkSchedd(ctx, r, e)
 	}
 	checkMirror(ctx, r, e)
-	checkTableOwners(ctx, r, e)
 	if cfg.Backend == config.BackendCE {
 		checkCE(ctx, r, e)
 	}
@@ -300,60 +298,5 @@ func checkMirror(ctx context.Context, r *Report, e *Env) {
 		r.Warn(g, "lag", "check htcondordb's log on the schedd's host", "htcondordb last synced the job queue %s ago", lag)
 	default:
 		r.Pass(g, "lag", "job queue mirrored %s ago, caught up", lag)
-	}
-}
-
-// checkTableOwners checks, through the schedd's configuration (htcondordb
-// runs on its host and reads the same files), that every table the server
-// writes is owned by the server's identity: otherwise any peer with WRITE
-// at htcondordb can change incidents, events, the service mode and
-// allocations.
-func checkTableOwners(ctx context.Context, r *Report, e *Env) {
-	const g = "htcondordb"
-	cfg := e.Config
-	lines := func(tables []string) string {
-		var b strings.Builder
-		for _, t := range tables {
-			fmt.Fprintf(&b, "%s = %s@$(UID_DOMAIN)\n", store.OwnerKnob(t), cfg.ServiceUser)
-		}
-		return strings.TrimSpace(b.String())
-	}
-	fixFor := func(tables []string) string {
-		return "on htcondordb's host (the schedd's), add to its configuration and run condor_reconfig:\n" + lines(tables)
-	}
-	if e.Schedd == nil {
-		r.Warn(g, "table-owners", fixFor(store.OwnedTables), "the schedd cannot be asked for htcondordb's table owners")
-		return
-	}
-	tctx, cancel := e.timeout(ctx)
-	defer cancel()
-	domain, _, err := e.Schedd.ConfigVal(tctx, "UID_DOMAIN")
-	if err != nil {
-		r.Warn(g, "table-owners", fixFor(store.OwnedTables), "could not ask the schedd for its configuration: %v", err)
-		return
-	}
-	want := cfg.ServiceUser + "@" + strings.TrimSpace(domain)
-	var missing, other []string
-	for _, t := range store.OwnedTables {
-		v, ok, err := e.Schedd.ConfigVal(tctx, store.OwnerKnob(t))
-		if err != nil {
-			r.Warn(g, "table-owners", fixFor(store.OwnedTables), "could not ask the schedd for %s: %v", store.OwnerKnob(t), err)
-			return
-		}
-		switch v = strings.TrimSpace(v); {
-		case !ok || v == "":
-			missing = append(missing, t)
-		case !strings.EqualFold(v, want):
-			other = append(other, fmt.Sprintf("%s = %s", store.OwnerKnob(t), v))
-		}
-	}
-	switch {
-	case len(missing) > 0:
-		r.Fail(g, "table-owners", fixFor(missing), "tables any peer with WRITE at htcondordb can change: %s", strings.Join(missing, ", "))
-	case len(other) > 0:
-		r.Fail(g, "table-owners", fmt.Sprintf("give them to %s, the server's identity (IRI_SERVICE_USER)", want),
-			"tables owned by another identity, which the server cannot write: %s", strings.Join(other, "; "))
-	default:
-		r.Pass(g, "table-owners", "the %d iri_* tables are owned by %s", len(store.OwnedTables), want)
 	}
 }

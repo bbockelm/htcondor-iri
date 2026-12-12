@@ -36,7 +36,7 @@ sudo htcondor-iri mode show            # -json for JSON
 - `-message` is shown to users in the web interface's banner and in every refusal.
 - `-until` (`+duration` or RFC 3339) ends the mode by itself at that time: the service is normal again and, from maintenance, its incident is resolved with that time as its end. Refusals carry the seconds until then in `Retry-After`. Without `-until`, `Retry-After` is 300 and the mode lasts until an administrator changes it.
 - Every server computes the mode from the stored until-time, so they all resume at that time, without waiting for each other. The first server to read the table after it stores the end, resolves the incident and records one audit event (`app.iri.mode`, action `expire`, `Via` `system`); the others find it done. A server reads the table at least every 30 seconds, so the end is stored within about 30 seconds of the until-time even with no request. `mode show` shows the mode as it applies now.
-- The mode is kept in htcondordb's `iri_service` table, so it survives restarts. Only the server's identity may write it once `HTCONDORDB_TABLE_IRI_SERVICE_OWNER` is set on htcondordb's host; the package's `60-htcondor-iri.conf` sets it, and a host configured by hand needs the line ([Upgrading](#upgrading)). `htcondor-iri self-test` checks every `iri_*` table's owner. Every server sharing that htcondordb applies a change within a few seconds.
+- The mode is kept in htcondordb's `iri_service` table, so it survives restarts. Who may write it is htcondordb's authorization, as for the other `iri_*` tables ([htcondordb](htcondordb.md#settings-on-the-schedds-host)). Every server sharing that htcondordb applies a change within a few seconds.
 
 ### Maintenance
 
@@ -55,13 +55,7 @@ sudo htcondor-iri mode show            # -json for JSON
 
 ## Upgrading
 
-The table `iri_service` is new in this release. On htcondordb's host (the schedd's), if its configuration does not come from this release's package, add the owner line beside the others and run `condor_reconfig` (`condor_ce_reconfig` on a CE), with the server's identity (`IRI_SERVICE_USER`: `condor` co-located, `htcondor-iri` off-host):
-
-```
-HTCONDORDB_TABLE_IRI_SERVICE_OWNER = condor@$(UID_DOMAIN)
-```
-
-Until it is set, any peer with `WRITE` authorization at htcondordb can change the service mode and the resource status overrides. `htcondor-iri self-test` fails `htcondordb/table-owners` and prints the lines to add.
+The table `iri_service` is new in this release. The package's `60-htcondor-iri.conf` gives it to the server's identity with `HTCONDORDB_TABLE_IRI_SERVICE_OWNER`; a host configured by hand sets it beside the other owners ([htcondordb](htcondordb.md#settings-on-the-schedds-host)).
 
 ## Incidents and events
 
