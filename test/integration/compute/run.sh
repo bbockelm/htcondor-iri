@@ -120,7 +120,7 @@ rm -rf /etc/iri-mapping; install -d -m 0755 /etc/iri-mapping; cd /etc/iri-mappin
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout key.pem -out cert.pem \
     -days 1 -subj /CN=localhost -addext subjectAltName=DNS:localhost 2>/dev/null
 (umask 077; head -c 32 /dev/urandom | base64 -w0 > credential)
-install -o htcondor-iri -g htcondor-iri -m 0600 credential client.token'
+install -o condor -g condor -m 0600 credential client.token'
 docker exec -d -u 0 $AP bash -c 'exec python3 /opt/compute/mapping-service.py > /tmp/mapping-service.log 2>&1'
 poll 30 "mapping service" docker exec $AP curl -s -o /dev/null --cacert /etc/iri-mapping/cert.pem -d '{}' https://localhost:8444/map
 

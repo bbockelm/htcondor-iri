@@ -29,7 +29,7 @@
 | Answer | Look at |
 |---|---|
 | `401` for every token | The token's `iss` must equal a provider's `ISSUER` exactly, and every `aud` value must be in its `AUDIENCE`. Run `serve -debug` to see the reason. |
-| `401` for some users | The AmSC project or the OIDC identity is not in the provider's map, or `allowed_sub` leaves the user out. The map must be readable by `htcondor-iri`. |
+| `401` for some users | The AmSC project or the OIDC identity is not in the provider's map, or `allowed_sub` leaves the user out. The map must be readable by the server's account (`IRI_SERVICE_USER`: `condor` co-located, `htcondor-iri` off-host). |
 | `422` on submit naming `directory` or a path | The path is not under any `IRI_FILESYSTEM_<name>_ROOT`. |
 | `422` naming `attributes.account` | The project is not one of the caller's (`GET /account/projects`); check `IRI_ACCOUNT_PROJECT_MAP`. |
 | `422` naming `attributes.queue_name` | AP: add the name to `IRI_COMPUTE_<name>_QUEUE`. CE: no route accepts the job; check the routes with `condor_ce_job_router_info`. |
