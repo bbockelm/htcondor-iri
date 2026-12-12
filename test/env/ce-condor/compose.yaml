@@ -3,7 +3,7 @@
 name: iri-ce-condor
 services:
   ce:
-    image: iri-ce-condor:dev
+    image: iri-ce-condor:${IRI_CE_TAG:-dev}
     build:
       context: ../ce-common
       target: ce-condor

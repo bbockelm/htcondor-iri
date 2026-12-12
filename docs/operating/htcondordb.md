@@ -31,7 +31,7 @@ htcondordb is a separate package, from [github.com/htcondor/htcondordb](https://
 
 ## Settings on the schedd's host
 
-The package's `60-htcondor-iri.conf` gives the server's tables to its identity: only it may write them, and every other identity, the daemons included, can only read them.
+The package's `60-htcondor-iri.conf` gives the server's tables to its identity: only it may write them, and every other identity can only read them.
 
 ```
 HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = condor@$(UID_DOMAIN)

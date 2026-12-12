@@ -7,20 +7,35 @@
 #   ce-slurm   a CE with a BLAHP Slurm route, slurmctld, slurmdbd, MariaDB;
 #              the same image runs the Slurm compute nodes (IRI_ROLE=slurm-node)
 #
-# Build context: test/env/ce-common. `prepare.sh` puts the htcondordb snapshot
-# in .cache/ first.
+# Build context: test/env/ce-common. `prepare.sh` writes .cache/htcondordb/
+# first.
 
-# --- htcondordb, from the snapshot prepare.sh took ------------------------------
-# Runs on the build host and cross-compiles for the image's platform.
+# --- htcondordb -----------------------------------------------------------------
+# By default the release tarball of .cache/htcondordb/version for the image's
+# architecture, through test/lib/htcondordb-release.sh (prepare.sh copies it
+# in), which checks it against the release's SHA256SUMS.txt. With
+# .cache/htcondordb/source.tar.gz (prepare.sh with HTCONDORDB_REF): built
+# from that source. Runs on the build host.
 FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS htcondordb
 ARG TARGETOS TARGETARCH
-RUN apk --no-cache add ca-certificates git
-WORKDIR /src
-ADD .cache/htcondordb.tar.gz /src/
+RUN apk --no-cache add bash ca-certificates curl git
+COPY .cache/htcondordb/ /in/
 ENV GOWORK=off CGO_ENABLED=0 GOFLAGS=-mod=mod
 RUN --mount=type=cache,target=/root/go/pkg/mod \
-    --mount=type=cache,target=/root/.cache/go-build \
+    --mount=type=cache,target=/root/.cache/go-build <<'EOF'
+set -eu
+version=$(cat /in/version)
+mkdir -p /out
+if [ -f /in/source.tar.gz ]; then
+    mkdir /src
+    tar -xzf /in/source.tar.gz -C /src
+    cd /src
     GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags "-s -w" -o /out/ ./cmd/htcondordb ./cmd/htcondordb-cli
+    exit 0
+fi
+bin=$(HTCONDORDB_CACHE=/dl bash /in/htcondordb-release.sh "$TARGETOS" "$TARGETARCH" "$version")
+install -m 0755 "$bin" "$bin-cli" /out/
+EOF
 
 # --- common CE base -------------------------------------------------------------
 FROM almalinux:9 AS base

@@ -1,2 +1,3 @@
 *
 !dist/linux_*/htcondor-iri
+!test/lib/htcondordb-release.sh

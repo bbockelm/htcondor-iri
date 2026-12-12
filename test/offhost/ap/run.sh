@@ -5,8 +5,10 @@
 #   test/offhost/ap/run.sh down   tear down
 #
 # Runs its own copy of test/env/ap (compose project iri-offhost, containers
-# iri-offhost-ap and iri-offhost-remote, network iri-offhost), beside any
-# other user of the shared environment. In iri-offhost-remote, with its own
+# iri-offhost-ap and iri-offhost-remote, network iri-offhost;
+# COMPOSE_PROJECT_NAME, IRI_OFFHOST_CONTAINER, IRI_OFFHOST_REMOTE_CONTAINER
+# and IRI_OFFHOST_NETWORK name others), beside any other user of the shared
+# environment. In iri-offhost-remote, with its own
 # HTCondor configuration and signing key, `htcondor-iri serve` runs in the
 # REMOTE topology and serves the SciTokens issuer over HTTPS. The AP gets
 # only what `htcondor-iri issuer schedd-config` prints (plus a host
@@ -29,13 +31,15 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 envdir="$root/test/env/ap"
 out="$root/.cache/offhost/ap"
-export COMPOSE_PROJECT_NAME=iri-offhost
+export COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME:-iri-offhost}
 export OFFHOST_DIR="$out/build"
 export IRI_SLOT_DIR="$out/slot"
 export FIRSTTESTS_BIN_DIR="$out/firsttests"
 export IRI_ENABLE=false
-AP=iri-offhost-ap
-REMOTE=iri-offhost-remote
+export IRI_OFFHOST_CONTAINER=${IRI_OFFHOST_CONTAINER:-iri-offhost-ap}
+export IRI_OFFHOST_REMOTE_CONTAINER=${IRI_OFFHOST_REMOTE_CONTAINER:-iri-offhost-remote}
+AP=$IRI_OFFHOST_CONTAINER
+REMOTE=$IRI_OFFHOST_REMOTE_CONTAINER
 ISSUER=https://remote.iri-ap.test/issuer
 
 compose() { docker compose -f "$envdir/compose.yaml" -f "$here/compose.offhost.yaml" "$@"; }

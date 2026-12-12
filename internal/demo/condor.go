@@ -77,7 +77,7 @@ func findBinaries(self, htcondordbFlag string) (binaries, error) {
 		}
 	}
 	if b.HTCondorDB == "" {
-		return b, errors.New("htcondordb is not on PATH or beside htcondor-iri: run `make htcondordb` (it builds bin/htcondordb at the version test/deps pins) or pass -htcondordb")
+		return b, errors.New("htcondordb is not on PATH or beside htcondor-iri: run `make htcondordb` (it downloads the htcondordb release test/deps pins to bin/htcondordb) or pass -htcondordb")
 	}
 	if b.HTCondorDB, err = filepath.Abs(b.HTCondorDB); err != nil {
 		return b, err

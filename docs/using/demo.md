@@ -13,7 +13,7 @@ With Docker, the image `ghcr.io/bbockelm/htcondor-iri-demo` runs it with nothing
   export PATH=<build>/release_dir/sbin:<build>/release_dir/bin:$PATH
   ```
 
-- htcondordb. `make htcondordb` builds `bin/htcondordb` at the version the tests use. The demo looks for `htcondordb` on `PATH`, then beside `htcondor-iri`; `-htcondordb` names it.
+- htcondordb. `make htcondordb` downloads the htcondordb release the tests use, for this machine, to `bin/htcondordb`, and checks it against the release's `SHA256SUMS.txt`. The demo looks for `htcondordb` on `PATH`, then beside `htcondor-iri`; `-htcondordb` names it.
 - For the web pages, a release binary (the Linux and macOS tarballs on the [releases page](https://github.com/bbockelm/htcondor-iri/releases)) or one built with `make build` (Node.js 20 or later). A `make build-noweb` binary serves the API and login, without pages.
 
 ## Start

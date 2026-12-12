@@ -6,35 +6,50 @@
 # The same image, run with CONDOR_CONFIG=/etc/condor-remote/condor_config and
 # no daemons, is the `ap-remote` off-host client.
 #
-# Build through env.sh, which first writes the htcondordb source snapshot to
-# .build/htcondordb.tar.gz.
+# Build through env.sh, which first writes .build/htcondordb/.
 
-# --- htcondordb, built from a source snapshot ---------------------------------
-# Mirrors htcondordb's own Dockerfile.release: Go 1.27 (the SIMD engine's arm64
-# half needs it), pure Go, sibling modules resolved from GitHub. Runs on the
-# build host and cross-compiles for the image's platform.
+# --- htcondordb -----------------------------------------------------------------
+# By default the release RPM of .build/htcondordb/version for the image's
+# architecture (it also carries the package's 50-htcondordb.conf), through
+# test/lib/htcondordb-release.sh (env.sh copies it in), which checks it
+# against the release's SHA256SUMS.txt. With .build/htcondordb/source.tar.gz
+# (env.sh with HTCONDORDB_REF): built from that source the way htcondordb's
+# own Dockerfile.release builds: Go 1.27 (the SIMD engine's arm64 half needs
+# it), pure Go, sibling modules resolved from GitHub. Runs on the build host.
 FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS htcondordb
 ARG TARGETOS TARGETARCH
-RUN apk --no-cache add ca-certificates git
-WORKDIR /src
-COPY .build/htcondordb.tar.gz /tmp/htcondordb.tar.gz
-RUN tar -xzf /tmp/htcondordb.tar.gz -C /src && rm /tmp/htcondordb.tar.gz
-ARG HTCONDORDB_VERSION=dev
+RUN apk --no-cache add bash ca-certificates curl git libarchive-tools
+COPY .build/htcondordb/ /in/
 ENV GOWORK=off \
     CGO_ENABLED=0 \
     GOFLAGS=-mod=mod \
     GOPRIVATE=github.com/bbockelm,github.com/PelicanPlatform \
     GOEXPERIMENT=simd
 RUN --mount=type=cache,id=iri-ap-gomod,target=/go/pkg/mod \
-    --mount=type=cache,id=iri-ap-gobuild,target=/root/.cache/go-build \
+    --mount=type=cache,id=iri-ap-gobuild,target=/root/.cache/go-build <<'EOF'
+set -eu
+version=$(cat /in/version)
+mkdir -p /out
+if [ -f /in/source.tar.gz ]; then
+    mkdir /src
+    tar -xzf /in/source.tar.gz -C /src
+    cd /src
     GOOS=$TARGETOS GOARCH=$TARGETARCH \
-    go build -trimpath -ldflags "-s -w -X main.version=${HTCONDORDB_VERSION}" \
-        -o /out/ ./cmd/htcondordb ./cmd/htcondordb-cli \
- && cp packaging/htcondordb.conf /out/50-htcondordb.conf
+        go build -trimpath -ldflags "-s -w -X main.version=$version" -o /out/ ./cmd/htcondordb ./cmd/htcondordb-cli
+    cp packaging/htcondordb.conf /out/50-htcondordb.conf
+    exit 0
+fi
+rpm=$(HTCONDORDB_CACHE=/dl bash /in/htcondordb-release.sh -rpm "$TARGETOS" "$TARGETARCH" "$version")
+mkdir /rpm
+cd /rpm
+bsdtar -xf "$rpm"
+mv usr/sbin/htcondordb usr/bin/htcondordb-cli /out/
+mv etc/condor/config.d/50-htcondordb.conf /out/50-htcondordb.conf
+EOF
 
 # --- the AP --------------------------------------------------------------------
 # Named here, not through a build argument, so Dependabot can update it.
-FROM htcondor/mini:25.0-el9
+FROM htcondor/mini:26.1.0-el9
 
 # Test users. Fixed uids, so assertions and the remote container agree.
 # htcondor-iri is the service account the co-located server runs as.

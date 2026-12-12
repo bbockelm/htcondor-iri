@@ -9,8 +9,6 @@ services:
     <<: *image
     build:
       context: .
-      args:
-        HTCONDORDB_VERSION: ${HTCONDORDB_VERSION:-dev}
     container_name: iri-ap-ap
     hostname: ap
     domainname: iri-ap.test

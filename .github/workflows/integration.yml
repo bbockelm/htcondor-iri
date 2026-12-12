@@ -19,9 +19,10 @@ name: Integration
 #   the full suites and the nightly run skips the AP suites too.
 #
 # Each job uploads its suite's results and logs as an artifact and fails when
-# the suite's own verdict does. The test images build htcondordb from
-# github.com/htcondor/htcondordb at the tag of the version test/deps/go.mod
-# requires (Dependabot bumps it); a manual run may name another ref.
+# the suite's own verdict does. The test images install the htcondordb
+# release of the version test/deps/go.mod requires (Dependabot bumps it),
+# checked against the release's SHA256SUMS.txt; a manual run may name a ref
+# of github.com/htcondor/htcondordb to build from instead.
 
 on:
   pull_request:
@@ -33,7 +34,7 @@ on:
   workflow_dispatch:
     inputs:
       htcondordb_ref:
-        description: htcondordb ref the test images are built from (empty for the version test/deps/go.mod requires)
+        description: htcondordb ref to build the test images' htcondordb from (empty for the release test/deps/go.mod requires)
         default: ''
 
 permissions:
@@ -48,7 +49,7 @@ concurrency:
 
 env:
   HTCONDORDB_URL: https://github.com/htcondor/htcondordb
-  # Empty: test/env takes the version test/deps/go.mod requires.
+  # Empty: the test images install the release test/deps/go.mod requires.
   HTCONDORDB_REF: ${{ inputs.htcondordb_ref }}
 
 jobs:
@@ -78,6 +79,7 @@ jobs:
           cache: true
 
       - name: Clone htcondordb
+        if: env.HTCONDORDB_REF != ''
         run: git clone --quiet --filter=blob:none "$HTCONDORDB_URL" "$RUNNER_TEMP/htcondordb"
 
       - name: Run ${{ matrix.suite }}
@@ -134,6 +136,7 @@ jobs:
           cache: true
 
       - name: Clone htcondordb
+        if: env.HTCONDORDB_REF != ''
         run: git clone --quiet --filter=blob:none "$HTCONDORDB_URL" "$RUNNER_TEMP/htcondordb"
 
       - name: Run ${{ matrix.suite }}
