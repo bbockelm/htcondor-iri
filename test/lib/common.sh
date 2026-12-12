@@ -81,3 +81,41 @@ new_run_dir() {
 	mkdir -p "$d"
 	echo "$d"
 }
+
+# start_proxy TARGET_BASE_URL RUN_DIR PYTHON
+# Starts differential/record_proxy.py in front of TARGET (scheme://host:port);
+# sets PROXY_URL and PROXY_PID. Exchanges go to RUN_DIR/exchanges.jsonl.
+# Stopped by stop_proxy, and by an EXIT trap as a backstop.
+start_proxy() {
+	local target=$1 run=$2 py=$3 portfile="$2/proxy.port" deadline
+	local origin
+	origin=$(printf '%s' "$target" | sed -E 's#^(https?://[^/]+).*#\1#')
+	PROXY_PATH=$(printf '%s' "$target" | sed -E 's#^https?://[^/]+##')
+	rm -f "$portfile"
+	"$py" -I "$HARNESS_DIR/differential/record_proxy.py" --target "$origin" \
+		--out "$run/exchanges.jsonl" --port-file "$portfile" ${IRI_HARNESS_INSECURE:+--insecure} \
+		>"$run/proxy.log" 2>&1 &
+	PROXY_PID=$!
+	trap 'stop_proxy' EXIT
+	deadline=$((SECONDS + 15))
+	until [ -s "$portfile" ]; do
+		kill -0 "$PROXY_PID" 2>/dev/null || die "record proxy exited: $(cat "$run/proxy.log")"
+		[ $SECONDS -lt $deadline ] || die "record proxy did not bind within 15s"
+		sleep 0.1
+	done
+	PROXY_URL="http://127.0.0.1:$(cat "$portfile")$PROXY_PATH"
+	log "recording $origin through $PROXY_URL"
+}
+
+stop_proxy() {
+	if [ -n "${PROXY_PID:-}" ]; then
+		kill "$PROXY_PID" 2>/dev/null || true
+		wait "$PROXY_PID" 2>/dev/null || true
+		PROXY_PID=
+	fi
+}
+
+# exchange_count RUN_DIR -> number of HTTP exchanges the proxy recorded.
+exchange_count() {
+	if [ -f "$1/exchanges.jsonl" ]; then wc -l <"$1/exchanges.jsonl" | tr -d ' '; else echo 0; fi
+}
