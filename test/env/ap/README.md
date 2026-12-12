@@ -15,7 +15,7 @@ What the AP is configured with:
 - `UID_DOMAIN = TRUST_DOMAIN = iri-ap.test`. The pool signing key `/etc/condor/passwords.d/POOL` is created at first start, so IDTOKENs for `<user>@iri-ap.test` work.
 - Authentication is the shipped `security:recommended` default (`FS,IDTOKENS,KERBEROS,SCITOKENS,SSL`, FS first). Nothing reorders it.
 - `SCHEDD_DEBUG = D_COMMAND`: every command the schedd handles is logged with the authenticated identity (`Calling HandleReq <...> for command N (NAME) from <user> <peer>`).
-- htcondordb is built from a snapshot of `~/projects/htcondordb` (the tag of the version `test/deps/go.mod` requires by default; `HTCONDORDB_REF` to change) and runs as `HTCONDORDB` in `DAEMON_LIST`/`DC_DAEMON_LIST` with `HTCONDORDB_SYNC_SCHEDD = true`, using the package's own `50-htcondordb.conf`.
+- htcondordb is the release of the version `test/deps/go.mod` requires, installed from its RPM (checked against the release's `SHA256SUMS.txt`); with `HTCONDORDB_REF` set, it is built from that ref of `HTCONDORDB_REPO` (default `~/projects/htcondordb`) instead. It runs as `HTCONDORDB` in `DAEMON_LIST`/`DC_DAEMON_LIST` with `HTCONDORDB_SYNC_SCHEDD = true`, using the package's own `50-htcondordb.conf`.
 - The htcondordb tables `iri_incidents`, `iri_events`, `iri_allocations`, `iri_allocation_changes`, `iri_usage_ledger` and `iri_usage_running` are owned by `htcondor-iri@iri-ap.test` (`HTCONDORDB_TABLE_<NAME>_OWNER`); every other identity, `condor` included, can only read them.
 - `/usr/libexec/iri-firsttest/fsop-test.sh`: the stand-in for `htcondor-iri fsop` that the first tests' task jobs run.
 
@@ -34,12 +34,12 @@ What the AP is configured with:
 ## Use
 
 ```sh
-test/env/ap/env.sh up      # snapshot htcondordb, build iri-ap:dev, start, wait until ready
+test/env/ap/env.sh up      # build iri-ap:dev, start, wait until ready
 test/firsttests/ap/run.sh  # the first tests (below); brings the environment up if needed
 test/env/ap/env.sh down    # remove containers, network and volumes
 ```
 
-`env.sh build` only builds; `env.sh wait` waits for the schedd, startd and htcondordb ads and the signing key. A cold build takes about a minute (htcondordb's Go build is most of it; the Go module cache is a BuildKit cache mount).
+`env.sh build` only builds; `env.sh wait` waits for the schedd, startd and htcondordb ads and the signing key. A cold build downloads the htcondordb RPM; a build from `HTCONDORDB_REF` takes about a minute more for htcondordb's Go build (the Go module cache is a BuildKit cache mount).
 
 Handy inside the AP: `docker exec -u alice iri-ap-ap condor_q`, `docker exec iri-ap-ap htcondordb-cli -e 'SELECT ClusterId, Owner, IriTask FROM history'`, `docker exec iri-ap-ap tail -f /var/log/condor/SchedLog`.
 

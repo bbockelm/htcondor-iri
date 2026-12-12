@@ -32,7 +32,7 @@ envdir="$root/test/env/ce-$env"
 out="$root/.cache/offhost/ce-$env"
 export COMPOSE_PROJECT_NAME=iri-offhost-ce-$env
 export OFFHOST_DIR="$out/build"
-export CE_IMAGE=iri-ce-$env:dev
+export CE_IMAGE=iri-ce-$env:${IRI_CE_TAG:-dev}
 ISSUER=https://remote.iri.test:8443/issuer
 API=https://remote.iri.test:8443/api/v2
 

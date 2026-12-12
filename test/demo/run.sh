@@ -8,15 +8,14 @@
 # Results in .cache/demo (OUT): test.txt, the test's verbose output.
 #
 # Environment:
-#   HTCONDORDB_REPO  htcondordb checkout to build from (default ~/projects/htcondordb)
-#   HTCONDORDB_REF   its ref (default the tag of the version test/deps/go.mod requires)
+#   HTCONDORDB_REF   build htcondordb from this ref of HTCONDORDB_REPO (default
+#                    ~/projects/htcondordb) instead of downloading the release
+#                    of the version test/deps/go.mod requires
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 out=${OUT:-$root/.cache/demo}
-HTCONDORDB_REPO=${HTCONDORDB_REPO:-$HOME/projects/htcondordb}
-HTCONDORDB_REF=${HTCONDORDB_REF:-$("$root/test/deps/version.sh" github.com/htcondor/htcondordb)}
 image=$(awk '$1 == "FROM" && $2 ~ /^htcondor\/mini:/ {print $2}' "$root/test/env/ap/Dockerfile")
 [[ -n $image ]] || { echo "no htcondor/mini base in test/env/ap/Dockerfile" >&2; exit 1; }
 name=${DEMO_CONTAINER:-iri-demo-test}
@@ -26,14 +25,10 @@ work=$(mktemp -d)
 trap 'docker rm -f "$name" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
 
 goarch=${IRI_TEST_GOARCH:-$(docker version -f '{{.Server.Arch}}')}
-echo "== building htcondor-iri, the demo test and htcondordb $HTCONDORDB_REF (linux/$goarch)"
-export GOOS=linux GOARCH=$goarch CGO_ENABLED=0
-(cd "$root" && go build -o "$work/htcondor-iri" ./cmd/htcondor-iri)
-(cd "$root" && go test -c -o "$work/demo.test" ./internal/demo)
-mkdir -p "$work/src"
-git -C "$HTCONDORDB_REPO" archive "$HTCONDORDB_REF" | tar -x -C "$work/src"
-(cd "$work/src" && GOWORK=off GOFLAGS=-mod=mod GOPRIVATE=github.com/bbockelm,github.com/PelicanPlatform \
-    go build -trimpath -o "$work/htcondordb" ./cmd/htcondordb)
+echo "== building htcondor-iri and the demo test; htcondordb (linux/$goarch)"
+(cd "$root" && GOOS=linux GOARCH=$goarch CGO_ENABLED=0 go build -o "$work/htcondor-iri" ./cmd/htcondor-iri)
+(cd "$root" && GOOS=linux GOARCH=$goarch CGO_ENABLED=0 go test -c -o "$work/demo.test" ./internal/demo)
+"$root/test/deps/htcondordb.sh" "$work" linux "$goarch"
 chmod -R a+rX "$work"
 
 echo "== TestDemo in $image as an ordinary user"

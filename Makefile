@@ -59,9 +59,11 @@ web: web-install ## Build the web interface's static export into webui/dist
 test-web: web ## Browser tests of the web interface (Playwright, headless Chromium; stub OIDC issuer)
 	test/webui/run.sh
 
-# htcondordb at the version test/deps/go.mod requires, for `htcondor-iri demo`.
-htcondordb: ## Build bin/htcondordb at the version test/deps pins (for the demo)
-	cd test/deps && GOWORK=off $(GO) build -trimpath -o ../../bin/htcondordb github.com/htcondor/htcondordb/cmd/htcondordb
+# htcondordb at the version test/deps/go.mod requires, for `htcondor-iri demo`:
+# the release binaries for this host, checked against the release's
+# SHA256SUMS.txt (HTCONDORDB_REF=<ref> builds that ref of HTCONDORDB_REPO).
+htcondordb: ## Download bin/htcondordb, the release test/deps pins (for the demo)
+	test/deps/htcondordb.sh bin
 
 demo: build htcondordb ## Run `htcondor-iri demo` (HTCondor's sbin and bin on PATH; DEMO_ARGS for flags)
 	$(BIN) demo $(DEMO_ARGS)

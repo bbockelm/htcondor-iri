@@ -23,10 +23,9 @@
 # OUT (default .cache/ci/SUITE), leaving out tokens, keys and binaries.
 #
 # Environment:
-#   HTCONDORDB_REPO   htcondordb checkout the images are built from
-#                     (default ~/projects/htcondordb)
-#   HTCONDORDB_REF    its ref (default the tag of the version test/deps/go.mod
-#                     requires)
+#   HTCONDORDB_REF    build htcondordb from this ref of HTCONDORDB_REPO
+#                     (default ~/projects/htcondordb) instead of installing the
+#                     release of the version test/deps/go.mod requires
 set -uo pipefail
 
 suite=${1:?usage: $0 SUITE}

@@ -7,20 +7,42 @@
 #   ce-slurm   a CE with a BLAHP Slurm route, slurmctld, slurmdbd, MariaDB;
 #              the same image runs the Slurm compute nodes (IRI_ROLE=slurm-node)
 #
-# Build context: test/env/ce-common. `prepare.sh` puts the htcondordb snapshot
-# in .cache/ first.
+# Build context: test/env/ce-common. `prepare.sh` writes .cache/htcondordb/
+# first.
 
-# --- htcondordb, from the snapshot prepare.sh took ------------------------------
-# Runs on the build host and cross-compiles for the image's platform.
+# --- htcondordb -----------------------------------------------------------------
+# .cache/htcondordb/version alone: the release tarball of that version for the
+# image's architecture, from github.com/htcondor/htcondordb, checked against
+# the release's SHA256SUMS.txt. With .cache/htcondordb/source.tar.gz
+# (prepare.sh with HTCONDORDB_REF): built from that source. Runs on the build
+# host.
 FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS htcondordb
 ARG TARGETOS TARGETARCH
-RUN apk --no-cache add ca-certificates git
-WORKDIR /src
-ADD .cache/htcondordb.tar.gz /src/
+RUN apk --no-cache add ca-certificates curl git
+COPY .cache/htcondordb/ /in/
 ENV GOWORK=off CGO_ENABLED=0 GOFLAGS=-mod=mod
 RUN --mount=type=cache,target=/root/go/pkg/mod \
-    --mount=type=cache,target=/root/.cache/go-build \
+    --mount=type=cache,target=/root/.cache/go-build <<'EOF'
+set -eu
+version=$(cat /in/version)
+mkdir -p /out
+if [ -f /in/source.tar.gz ]; then
+    mkdir /src
+    tar -xzf /in/source.tar.gz -C /src
+    cd /src
     GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags "-s -w" -o /out/ ./cmd/htcondordb ./cmd/htcondordb-cli
+    exit 0
+fi
+name=htcondordb_${version}_linux_$TARGETARCH
+mkdir /dl
+cd /dl
+curl -fsSLO "https://github.com/htcondor/htcondordb/releases/download/$version/SHA256SUMS.txt"
+curl -fsSLO "https://github.com/htcondor/htcondordb/releases/download/$version/$name.tar.gz"
+grep -q "  $name.tar.gz\$" SHA256SUMS.txt || { echo "htcondordb $version: no $name.tar.gz in SHA256SUMS.txt" >&2; exit 1; }
+grep "  $name.tar.gz\$" SHA256SUMS.txt | sha256sum -c -
+tar -xzof "$name.tar.gz"
+mv "$name/htcondordb" "$name/htcondordb-cli" /out/
+EOF
 
 # --- common CE base -------------------------------------------------------------
 FROM almalinux:9 AS base

@@ -22,6 +22,7 @@
 #   CE_ROUTER_DEFAULTS  the changed 01-ce-router-defaults.conf (slurm phase).
 #                       Default: test/env/ce-slurm/config/router-defaults.route-attrs.
 #   IRI_CE_PROJECT      compose project name prefix (default iri-compute-ce)
+#   IRI_CE_TAG          tag of the iri-ce-condor and iri-ce-slurm images (default dev)
 #   KEEP_ENVS=1         leave the environments running.
 
 set -uo pipefail
