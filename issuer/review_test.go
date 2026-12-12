@@ -17,10 +17,10 @@ import (
 // not retiring signs, whatever the order.
 func TestReview_SigningKeyAfterRotateNowInTheSameSecond(t *testing.T) {
 	t0 := time.Unix(1_800_000_000, 0)
-	old := keystore.Key{ID: "old", ActiveFrom: t0, Created: t0, RetireAt: t0.Add(time.Hour)}
-	fresh := keystore.Key{ID: "new", ActiveFrom: t0, Created: t0}
+	old := keystore.Key{ID: "old", Algorithm: keystore.RS256, ActiveFrom: t0, Created: t0, RetireAt: t0.Add(time.Hour)}
+	fresh := keystore.Key{ID: "new", Algorithm: keystore.RS256, ActiveFrom: t0, Created: t0}
 	for _, keys := range [][]keystore.Key{{old, fresh}, {fresh, old}} {
-		k, err := SigningKey(keys, t0)
+		k, err := SigningKey(keys, t0, keystore.RS256)
 		if err != nil {
 			t.Fatal(err)
 		}

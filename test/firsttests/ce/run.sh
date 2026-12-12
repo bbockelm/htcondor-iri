@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# HTCondor-CE first tests for htcondor-iri (DESIGN.md 6.2), run against the
+# HTCondor-CE first tests for htcondor-iri, run against the
 # ce-condor and ce-slurm environments in test/env.
 #
 #   run.sh [PHASE...]     PHASE: condor | slurm | route   (default: all three)

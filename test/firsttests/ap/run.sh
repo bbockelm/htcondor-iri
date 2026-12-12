@@ -1,5 +1,5 @@
 #!/bin/bash
-# Driver for the AP first tests (DESIGN.md section 6.2) against test/env/ap.
+# Driver for the AP first tests against test/env/ap.
 #
 #   test/firsttests/ap/run.sh            all tests: a c d e f b
 #   test/firsttests/ap/run.sh a c        selected tests (d needs a and c in the

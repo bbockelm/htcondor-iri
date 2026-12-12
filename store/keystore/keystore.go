@@ -22,10 +22,6 @@ package keystore
 import (
 	"context"
 	"crypto"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,7 +33,6 @@ import (
 	"time"
 
 	"github.com/PelicanPlatform/classad/collections/crypt"
-	"github.com/go-jose/go-jose/v4"
 	htcondor "github.com/htcondor/golang-htcondor"
 	"github.com/htcondor/golang-htcondor/config"
 )
@@ -48,16 +43,6 @@ const SubkeyLabel = "htcondor-iri scitokens issuer"
 
 // FileName is the keystore's file name inside IRI_STATE_DIR.
 const FileName = "issuer.json"
-
-// RS256 is the issuer's signing algorithm. scitokens-cpp verifies only
-// RS256 and ES256; the issuer uses RSA rather than the P-256 curve.
-const RS256 = "RS256"
-
-// RSABits is the size of new issuer keys.
-const RSABits = 3072
-
-// minRSABits is the smallest stored key Keys accepts.
-const minRSABits = 2048
 
 // fileVersion is the format version this package reads and writes.
 const fileVersion = 1
@@ -76,7 +61,7 @@ var ErrMasterUnopenable = errors.New("keystore: the stored master key cannot be 
 type Key struct {
 	// ID is the JWK "kid": the key's RFC 7638 thumbprint, base64url.
 	ID string
-	// Algorithm is RS256.
+	// Algorithm is one of Algorithms.
 	Algorithm string
 	// Created is when the key was generated.
 	Created time.Time
@@ -91,9 +76,10 @@ type Key struct {
 	Signer crypto.Signer
 }
 
-// Public returns the key's public half as a JWK.
-func (k Key) Public() jose.JSONWebKey {
-	return jose.JSONWebKey{Key: k.Signer.Public(), KeyID: k.ID, Algorithm: k.Algorithm, Use: "sig"}
+// PublicJWK returns the key's public half as a JWK: RSA or EC for RS256
+// and ES256, AKP (RFC 9964) for ML-DSA.
+func (k Key) PublicJWK() (json.RawMessage, error) {
+	return publicJWK(k.Signer, k.Algorithm, k.ID)
 }
 
 // Published reports whether the key belongs in the JWKS at t.
@@ -414,17 +400,19 @@ func (s *Store) Keys(context.Context) ([]Key, error) {
 }
 
 func (s *Store) unseal(kid, alg string, nonce, sealed []byte) (crypto.Signer, error) {
-	der, err := s.aead.Open(nonce, sealed)
+	raw, err := s.aead.Open(nonce, sealed)
 	if err != nil {
 		return nil, fmt.Errorf("keystore: unsealing issuer key %s: %w", kid, err)
 	}
-	priv, err := x509.ParsePKCS8PrivateKey(der)
+	if _, ok := CanonicalAlgorithm(alg); !ok {
+		return nil, fmt.Errorf("keystore: issuer key %s has unsupported algorithm %q", kid, alg)
+	}
+	signer, err := parsePrivate(alg, raw)
 	if err != nil {
 		return nil, fmt.Errorf("keystore: issuer key %s: %w", kid, err)
 	}
-	signer, ok := priv.(crypto.Signer)
-	if !ok || alg != RS256 || algorithmOf(signer) != alg {
-		return nil, fmt.Errorf("keystore: issuer key %s is not an %s key of at least %d bits", kid, RS256, minRSABits)
+	if algorithmOf(signer) != alg {
+		return nil, fmt.Errorf("keystore: issuer key %s is not an %s key", kid, alg)
 	}
 	// The kid is the key's thumbprint; an entry whose sealed key does not
 	// match its kid is refused rather than published under that name.
@@ -434,47 +422,59 @@ func (s *Store) unseal(kid, alg string, nonce, sealed []byte) (crypto.Signer, er
 	return signer, nil
 }
 
-// Add generates a key that starts signing at activeFrom.
-func (s *Store) Add(_ context.Context, activeFrom time.Time) (Key, error) {
+// Add generates an alg key that starts signing at activeFrom.
+func (s *Store) Add(_ context.Context, alg string, activeFrom time.Time) (Key, error) {
 	var k Key
 	err := s.update(func(d *document) (bool, error) {
 		var err error
-		k, err = s.insert(d, activeFrom)
+		k, err = s.insert(d, alg, activeFrom)
 		return err == nil, err
 	})
 	return k, err
 }
 
-// Ensure generates a key that signs immediately when the store has none.
-// created reports whether it generated one.
-func (s *Store) Ensure(context.Context) (created bool, err error) {
+// Ensure generates, for each of algs with no published key, a key that
+// signs from now. It returns the keys it generated.
+func (s *Store) Ensure(_ context.Context, algs []string) (created []Key, err error) {
 	err = s.update(func(d *document) (bool, error) {
-		if len(d.IssuerKeys) > 0 {
-			return false, nil
+		now := s.now()
+		for _, alg := range algs {
+			if slices.ContainsFunc(d.IssuerKeys, func(e issuerKey) bool {
+				return e.Alg == alg && (e.RetireAt.IsZero() || now.Before(e.RetireAt))
+			}) {
+				continue
+			}
+			k, err := s.insert(d, alg, now)
+			if err != nil {
+				return false, err
+			}
+			created = append(created, k)
 		}
-		created = true
-		_, err := s.insert(d, s.now())
-		return err == nil, err
+		return len(created) > 0, nil
 	})
+	if err != nil {
+		created = nil
+	}
 	return created, err
 }
 
-// Rotate generates a key that starts signing after lead, and schedules
-// every key not already retiring to stop being published retain after the
-// new key takes over. Keys already past their retirement are deleted.
-func (s *Store) Rotate(_ context.Context, lead, retain time.Duration) (Key, error) {
+// Rotate generates an alg key that starts signing after lead, and
+// schedules every other alg key not already retiring to stop being
+// published retain after the new key takes over. Keys of any algorithm
+// already past their retirement are deleted.
+func (s *Store) Rotate(_ context.Context, alg string, lead, retain time.Duration) (Key, error) {
 	now := s.now()
 	activeFrom := now.Add(lead)
 	var k Key
 	err := s.update(func(d *document) (bool, error) {
 		var err error
-		if k, err = s.insert(d, activeFrom); err != nil {
+		if k, err = s.insert(d, alg, activeFrom); err != nil {
 			return false, err
 		}
 		retireAt := seconds(activeFrom.Add(retain))
 		kept := d.IssuerKeys[:0]
 		for _, e := range d.IssuerKeys {
-			if e.KID != k.ID && e.RetireAt.IsZero() {
+			if e.Alg == alg && e.KID != k.ID && e.RetireAt.IsZero() {
 				e.RetireAt = retireAt
 			}
 			if !e.RetireAt.IsZero() && !seconds(now).Before(e.RetireAt) {
@@ -489,8 +489,8 @@ func (s *Store) Rotate(_ context.Context, lead, retain time.Duration) (Key, erro
 }
 
 // insert generates a key and appends it, sealed, to d.
-func (s *Store) insert(d *document, activeFrom time.Time) (Key, error) {
-	signer, err := Generate()
+func (s *Store) insert(d *document, alg string, activeFrom time.Time) (Key, error) {
+	signer, err := Generate(alg)
 	if err != nil {
 		return Key{}, err
 	}
@@ -498,47 +498,26 @@ func (s *Store) insert(d *document, activeFrom time.Time) (Key, error) {
 	if err != nil {
 		return Key{}, err
 	}
-	der, err := x509.MarshalPKCS8PrivateKey(signer)
+	raw, err := marshalPrivate(signer)
 	if err != nil {
 		return Key{}, fmt.Errorf("keystore: encoding the new key: %w", err)
 	}
-	nonce, sealed, err := s.aead.Seal(der)
+	nonce, sealed, err := s.aead.Seal(raw)
 	if err != nil {
 		return Key{}, fmt.Errorf("keystore: sealing the new key: %w", err)
 	}
 	k := Key{
-		ID: kid, Algorithm: RS256, Signer: signer,
+		ID: kid, Algorithm: alg, Signer: signer,
 		Created: seconds(s.now()), ActiveFrom: seconds(activeFrom),
 	}
 	d.IssuerKeys = append(d.IssuerKeys, issuerKey{
-		KID: kid, Alg: RS256, Nonce: nonce, Sealed: sealed,
+		KID: kid, Alg: alg, Nonce: nonce, Sealed: sealed,
 		Created: k.Created, ActiveFrom: k.ActiveFrom,
 	})
 	return k, nil
 }
 
-// Generate returns a new RSABits-bit RSA private key.
-func Generate() (crypto.Signer, error) {
-	return rsa.GenerateKey(rand.Reader, RSABits)
-}
-
-func algorithmOf(s crypto.Signer) string {
-	if k, ok := s.(*rsa.PrivateKey); ok && k.N.BitLen() >= minRSABits {
-		return RS256
-	}
-	return ""
-}
-
 // seconds is t truncated to whole seconds, in UTC.
 func seconds(t time.Time) time.Time {
 	return time.Unix(t.Unix(), 0).UTC()
-}
-
-func thumbprint(s crypto.Signer) (string, error) {
-	jwk := jose.JSONWebKey{Key: s.Public()}
-	tp, err := jwk.Thumbprint(crypto.SHA256)
-	if err != nil {
-		return "", fmt.Errorf("keystore: key thumbprint: %w", err)
-	}
-	return base64.RawURLEncoding.EncodeToString(tp), nil
 }

@@ -12,8 +12,9 @@ import (
 // any ProjectName value on the caller's own jobs, an attribute the caller
 // sets at submit or changes with condor_qedit. Tagging one idle job with
 // another group's project makes that project the caller's, and its
-// allocation reports every user's usage of it. DESIGN.md 4.7 takes the
-// projects a user may charge from a mapfile or the AP's project list.
+// allocation reports every user's usage of it. The projects a user may
+// charge come from the project map (IRI_ACCOUNT_PROJECT_MAP) and the
+// token, never from attributes on the user's own jobs.
 // Expected: a project named only by an attribute the caller controls is not
 // the caller's (404 on its allocations).
 func TestReview_ProjectMembershipFromOwnJobAttribute(t *testing.T) {

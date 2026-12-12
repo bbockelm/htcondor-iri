@@ -200,7 +200,7 @@ Static facts come from configuration. Facts that operators change while the serv
 
 A writer (the server creating its first key, `issuer init` or `issuer rotate`) holds an exclusive lock on `issuer.json.lock` and renames a complete new file into place, so readers never see a partial file.
 
-Issuer keys are RSA-3072, signing RS256. scitokens-cpp, which verifies the tokens on the schedd host, accepts only RS256 and ES256.
+Issuer keys: `IRI_ISSUER_ALGORITHM` signs (default RS256, RSA-3072 keys). `IRI_ISSUER_STANDBY_ALGORITHMS` (default `RS256, ML-DSA-44`) are kept and published in the JWKS without signing, so switching the signing algorithm to one of them takes effect at the next start with no lead time. Keys of an algorithm in neither are not published and never sign, so removing an algorithm from both knobs withdraws its keys at the next start. Supported: RS256, ES256 (P-256), and ML-DSA-44, ML-DSA-65, ML-DSA-87 (RFC 9964: AKP keys, pure ML-DSA, empty context). scitokens-cpp releases through 1.4.1 verify RS256 and ES256; its master branch adds ML-DSA with OpenSSL 3.5 or later. Verifiers parse only the JWK whose `kid` the token names, so a JWKS that also holds keys they cannot use does not affect them. The server refuses to sign with an algorithm the HTCondor client library it is built with cannot present (cedar v0.7.25 presents RS256 and ES256 only).
 
 Any one signing key recovers the master, and a newly added signing key gets its own wrapping without re-encrypting anything. A master that no available key can open is an error, and the server refuses to start; it never generates a replacement. With no signing keys the server refuses to start: co-located it needs them to mint IDTOKENs, and off-host to seal the issuer key.
 
