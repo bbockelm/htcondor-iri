@@ -2,12 +2,14 @@
 
 With `IRI_WEB_ENABLE = true` the server also serves pages for browsers, at `https://iri.example.org/`:
 
-- **My activity**: the logged-in user's own IRI jobs and filesystem tasks, in the queue and finished, with their status, times, exit codes and task results.
+- **My activity**: the logged-in user's own IRI jobs and filesystem tasks, in the queue and finished, with their status, times, exit codes and task results, updated live.
+- **Submit a job**: a form for a JobSpec, with test-job presets (hello world, sleep, exit code, two nodes on an HTCondor-CE), input files uploaded into the job's directory, and a preview of the JSON sent.
+- **Files**: a browser over the filesystem resources: list, make directories, rename, delete, view small text files, download, and upload files and whole directories.
 - **Admin**: for the accounts in `IRI_WEB_ADMINS`, every user's activity, counts per user, recent failures, incidents and events, and the health of the schedd and htcondordb. Read-only.
 - **Documentation**: these pages, with this deployment's URL, schedd host and facility name in place of the examples.
-- **API reference**: the OpenAPI document the server serves at `https://iri.example.org/api/v2/openapi.json`.
+- **API reference**: the OpenAPI document the server serves at `https://iri.example.org/api/v2/openapi.json`, with the user's own resources, jobs and files as examples, authorized as the user.
 
-The API itself is unchanged: it accepts bearer tokens only, and a browser session is not one.
+The pages do everything through the API, as the logged-in user, with session tokens (below): the same checks, limits and allocation a client meets. Test jobs carry `IriTestJob = true`; an account may submit 5 at once, then one a minute.
 
 ## Logging in
 
@@ -60,6 +62,10 @@ It needs `ADMINISTRATOR` authorization on the server's command port, and is reco
 The activity pages read the jobs and their history from [htcondordb](htcondordb.md), as the server's own account, and show only those whose `Owner` is the logged-in user. History holds the jobs that left the queue within `IRI_WEB_ACTIVITY_WINDOW`. One read takes at most 5000 jobs and tasks from the queue and 5000 from history, the newest; when more match, the page says so. Without htcondordb the pages say activity is unavailable.
 
 The admin views show a failed task's result and leave out the results of other tasks, which hold users' file contents and listings.
+
+## Live updates
+
+The activity, job and admin pages follow changes through a stream fed by htcondordb's watch of the `jobs` and `history` tables: one watch for the server, whatever the number of browsers, on htcondordb's background lane. A browser keeps at most 4 streams per account; the pages also read everything again every 3 minutes, and when a hidden tab is shown again. Without htcondordb the pages read again on those occasions only.
 
 ## Building the pages
 
