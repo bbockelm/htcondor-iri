@@ -36,8 +36,8 @@ fi
 name=htcondordb_${version}_linux_$TARGETARCH
 mkdir /dl
 cd /dl
-curl -fsSLO "https://github.com/htcondor/htcondordb/releases/download/$version/SHA256SUMS.txt"
-curl -fsSLO "https://github.com/htcondor/htcondordb/releases/download/$version/$name.tar.gz"
+curl -fsSL --retry 5 -O "https://github.com/htcondor/htcondordb/releases/download/$version/SHA256SUMS.txt"
+curl -fsSL --retry 5 -O "https://github.com/htcondor/htcondordb/releases/download/$version/$name.tar.gz"
 grep -q "  $name.tar.gz\$" SHA256SUMS.txt || { echo "htcondordb $version: no $name.tar.gz in SHA256SUMS.txt" >&2; exit 1; }
 grep "  $name.tar.gz\$" SHA256SUMS.txt | sha256sum -c -
 tar -xzof "$name.tar.gz"

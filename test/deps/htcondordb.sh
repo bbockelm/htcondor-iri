@@ -46,11 +46,11 @@ sha256() {
 	if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
 }
 
-[[ -s $cache/SHA256SUMS.txt ]] || curl -fsSL -o "$cache/SHA256SUMS.txt" "$base/SHA256SUMS.txt"
+[[ -s $cache/SHA256SUMS.txt ]] || curl -fsSL --retry 5 -o "$cache/SHA256SUMS.txt" "$base/SHA256SUMS.txt"
 want=$(awk -v a="$asset" '$2 == a {print $1}' "$cache/SHA256SUMS.txt")
 [[ -n $want ]] || { echo "htcondordb $version: no $asset in SHA256SUMS.txt" >&2; exit 1; }
 if [[ ! -s $cache/$asset || $(sha256 "$cache/$asset") != "$want" ]]; then
-	curl -fsSL -o "$cache/$asset.part" "$base/$asset"
+	curl -fsSL --retry 5 -o "$cache/$asset.part" "$base/$asset"
 	got=$(sha256 "$cache/$asset.part")
 	if [[ $got != "$want" ]]; then
 		rm -f "$cache/$asset.part"

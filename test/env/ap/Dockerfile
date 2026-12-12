@@ -47,14 +47,14 @@ esac
 base=https://github.com/htcondor/htcondordb/releases/download/$version
 mkdir /rpm
 cd /rpm
-curl -fsSLO "$base/SHA256SUMS.txt"
+curl -fsSL --retry 5 -O "$base/SHA256SUMS.txt"
 rpm=$(awk -v p="htcondordb-${version#v}-" -v s=".$arch.rpm" \
     'index($2, p) == 1 && substr($2, length($2) - length(s) + 1) == s {print $2}' SHA256SUMS.txt)
 if [ -z "$rpm" ] || [ "$(echo "$rpm" | wc -l)" -ne 1 ]; then
     echo "htcondordb $version: no single $arch RPM in SHA256SUMS.txt" >&2
     exit 1
 fi
-curl -fsSLO "$base/$rpm"
+curl -fsSL --retry 5 -O "$base/$rpm"
 grep "  $rpm\$" SHA256SUMS.txt | sha256sum -c -
 bsdtar -xf "$rpm"
 mv usr/sbin/htcondordb usr/bin/htcondordb-cli /out/
