@@ -77,6 +77,8 @@ type Backend struct {
 
 var _ iri.Compute = (*Backend)(nil)
 
+var errNoMirror = errors.New("no htcondordb")
+
 // New returns the AP compute backend.
 func New(o Options) (*Backend, error) {
 	if o.Schedd == nil || o.AsUser == nil {
@@ -208,7 +210,8 @@ func (b *Backend) submit(uctx context.Context, sub *jobspec.Submission) (int, er
 	}
 	attrs := map[string]string{jobspec.AttrIriPending: "false"}
 	for k, v := range sub.Exact {
-		attrs[k] = jobspec.Literal(v)
+		// Translate leaves no line break in an Exact value.
+		attrs[k], _ = jobspec.Literal(v)
 	}
 	id := fmt.Sprintf("%d.0", cluster)
 	err = b.o.Schedd.Edit(uctx, cluster, 0, attrs)
@@ -319,7 +322,11 @@ func (b *Backend) Update(ctx context.Context, p principal.Principal, resourceID,
 	}
 	edits[jobspec.AttrIriJobSpec] = `"` + jobspec.EncodeSpec(spec) + `"`
 	if key != "" {
-		edits[jobspec.AttrIriLastUpdateKey] = jobspec.Literal(key)
+		lit, ok := jobspec.Literal(key)
+		if !ok {
+			return iri.JobResult{}, iri.Unprocessable("Idempotency-Key", "contains a line break")
+		}
+		edits[jobspec.AttrIriLastUpdateKey] = lit
 		edits[jobspec.AttrIriLastUpdateHash] = `"` + hash + `"`
 	}
 	if err := b.o.Schedd.Edit(uctx, cluster, proc, edits); err != nil {
@@ -453,37 +460,31 @@ func (b *Backend) List(ctx context.Context, p principal.Principal, resourceID st
 		hcons = fmt.Sprintf("(%s) && EnteredHistoryTime >= %d", cons, floor)
 	}
 
-	read := func(table string, live func() ([]*classad.ClassAd, error)) ([]*classad.ClassAd, error) {
-		if b.o.Mirror != nil {
-			c := cons
-			if table == TableHistory {
-				c = hcons
-			}
-			ads, err := b.o.Mirror.Query(ctx, table, c, jobspec.StatusAttrs, maxList)
-			if err == nil {
-				return ads, nil
-			}
-			b.log.Warn("htcondordb read failed; reading the schedd", "table", table, "error", err)
-		}
-		ads, err := live()
-		if err != nil {
+	// The queue comes from the schedd: htcondordb's copy lags it, and a
+	// job just submitted must be listed. History, the larger set, comes
+	// from htcondordb. Either falls back to the other source.
+	queue, err := b.o.Schedd.Query(uctx, cons, jobspec.StatusAttrs, maxList, false)
+	if err != nil {
+		if b.o.Mirror == nil {
 			return nil, unavailable("Jobs cannot be listed right now.", err)
 		}
-		return ads, nil
-	}
-	queue, err := read(TableJobs, func() ([]*classad.ClassAd, error) {
-		return b.o.Schedd.Query(uctx, cons, jobspec.StatusAttrs, maxList, false)
-	})
-	if err != nil {
-		return nil, err
+		b.log.Warn("schedd query failed; reading htcondordb", "error", err)
+		if queue, err = b.o.Mirror.Query(ctx, TableJobs, cons, jobspec.StatusAttrs, maxList); err != nil {
+			return nil, unavailable("Jobs cannot be listed right now.", err)
+		}
 	}
 	var hist []*classad.ClassAd
 	if q.Historical || b.o.RecentWindow > 0 {
-		hist, err = read(TableHistory, func() ([]*classad.ClassAd, error) {
-			return b.o.Schedd.History(uctx, hcons, jobspec.StatusAttrs, maxList)
-		})
+		err = errNoMirror
+		if b.o.Mirror != nil {
+			if hist, err = b.o.Mirror.Query(ctx, TableHistory, hcons, jobspec.StatusAttrs, maxList); err != nil {
+				b.log.Warn("htcondordb read failed; reading the schedd's history", "error", err)
+			}
+		}
 		if err != nil {
-			return nil, err
+			if hist, err = b.o.Schedd.History(uctx, hcons, jobspec.StatusAttrs, maxList); err != nil {
+				return nil, unavailable("Jobs cannot be listed right now.", err)
+			}
 		}
 	}
 

@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -137,6 +138,8 @@ func DecodeSpec(v string) (*api.JobSpec, error) {
 	return &spec, nil
 }
 
+const lineBreak = "contains a line break, which a job attribute cannot carry"
+
 var accountRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$`)
 
 // Translate turns spec into an AP-mode submission, or refuses it with an
@@ -154,6 +157,11 @@ func Translate(spec api.JobSpec, o Options) (*Submission, error) {
 	t.strAttr(AttrIriRequestHash, sub.Hash)
 	if len(t.notes) > 0 {
 		t.strAttr(AttrIriNotes, strings.Join(t.notes, "; "))
+	}
+	for _, k := range slices.Sorted(maps.Keys(t.exact)) {
+		if HasLineBreak(t.exact[k]) {
+			return nil, iri.Unprocessable(k, lineBreak)
+		}
 	}
 	if len(t.exact) > 0 {
 		t.line("hold", "true")
@@ -270,6 +278,9 @@ func (t *translator) run(spec api.JobSpec) error {
 			if !ValidEnvName(n) {
 				return iri.Unprocessable("environment."+n, "is not a valid environment variable name")
 			}
+			if HasLineBreak((*spec.Environment)[n]) {
+				return iri.Unprocessable("environment."+n, lineBreak)
+			}
 			names = append(names, n)
 		}
 		slices.Sort(names)
@@ -279,6 +290,9 @@ func (t *translator) run(spec api.JobSpec) error {
 		t.note("inherit_environment", "ignored, a job gets the execute node's default environment plus its environment field")
 	}
 	if spec.Name != nil && *spec.Name != "" {
+		if HasLineBreak(*spec.Name) {
+			return iri.Unprocessable("name", lineBreak)
+		}
 		t.strAttr("JobBatchName", *spec.Name)
 	}
 
@@ -336,7 +350,14 @@ func (t *translator) command(spec api.JobSpec, dir string) error {
 		run = exe
 	}
 
+	// prog is the program as a shell or env names it: transferred, it is
+	// in the job's scratch directory.
+	prog := run
+	if transfer {
+		prog = "./" + filepath.Base(run)
+	}
 	pre, post := deref(spec.PreLaunch), deref(spec.PostLaunch)
+	wrapped := false
 	if pre != "" || post != "" {
 		// One shell runs pre_launch, the program and post_launch, and
 		// exits with the program's status. The program and its
@@ -351,19 +372,35 @@ func (t *translator) command(spec api.JobSpec, dir string) error {
 			script.WriteString(post + "\n")
 		}
 		script.WriteString("exit $rc\n")
-		prog := run
+		args = append([]string{"/bin/sh", "-c", script.String(), "htcondor-iri", prog}, args...)
+		wrapped = true
+	} else {
+		args = append([]string{prog}, args...)
+	}
+	// No job attribute can carry a line break, so an argument vector
+	// holding one is passed encoded, as printf %b escapes, and a shell
+	// decodes it and runs it.
+	if slices.ContainsFunc(args, HasLineBreak) {
+		enc := make([]string, len(args))
+		for i, a := range args {
+			enc[i] = printfEscape(a)
+		}
+		args = append([]string{"/bin/sh", "-c", decodeAndRun, "htcondor-iri"}, enc...)
+		wrapped = true
+	}
+	switch {
+	case wrapped:
+		// A shell runs the program: a transferred program is an input.
 		if transfer {
 			if strings.Contains(run, ",") {
 				return iri.Unprocessable("executable", "contains ',', which cannot be named in a transfer list")
 			}
 			input = append(input, run)
-			prog = "./" + filepath.Base(run)
 		}
-		args = append([]string{"-c", script.String(), "htcondor-iri", prog}, args...)
-		run = "/bin/sh"
-		transfer = false
-	} else if !filepath.IsAbs(run) {
-		args = append([]string{run}, args...)
+		run, args, transfer = args[0], args[1:], false
+	case filepath.IsAbs(run):
+		args = args[1:]
+	default:
 		run = EnvExecutable
 	}
 
@@ -577,6 +614,9 @@ func (t *translator) attributes(a *api.JobAttributes) error {
 			attr, ok := t.o.CustomAttributes[k]
 			if !ok {
 				return iri.Unprocessable("attributes.custom_attributes."+k, "is not a custom attribute this deployment accepts")
+			}
+			if HasLineBreak((*a.CustomAttributes)[k]) {
+				return iri.Unprocessable("attributes.custom_attributes."+k, lineBreak)
 			}
 			t.strAttr(attr, (*a.CustomAttributes)[k])
 		}

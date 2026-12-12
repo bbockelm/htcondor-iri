@@ -3,8 +3,6 @@ package jobspec
 import (
 	"regexp"
 	"strings"
-
-	"github.com/PelicanPlatform/classad/classad"
 )
 
 // ArgsV2 renders args as HTCondor's V2 argument string, the value of a
@@ -31,6 +29,17 @@ func EnvV2(names []string, env map[string]string) string {
 
 func quoteV2(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+// decodeAndRun is a POSIX shell script that replaces each positional
+// parameter with its printf %b decoding and runs the result. The x keeps
+// trailing newlines from the command substitution.
+const decodeAndRun = `for a; do v=$(printf '%bx' "$a"); set -- "$@" "${v%x}"; shift; done; exec "$@"`
+
+// printfEscape writes s for printf %b: backslash, newline and carriage
+// return escaped, nothing else.
+func printfEscape(s string) string {
+	return strings.NewReplacer(`\`, `\\`, "\n", `\n`, "\r", `\r`).Replace(s)
 }
 
 var envNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -74,6 +83,8 @@ func PathSafe(path string) string {
 			return "contains a control character"
 		case r == '$':
 			return "contains '$', which the HTCondor submit language reads as a macro"
+		case r == '\\':
+			return "contains a backslash, which a job's paths cannot carry"
 		}
 	}
 	if strings.TrimSpace(path) != path {
@@ -82,12 +93,52 @@ func PathSafe(path string) string {
 	return ""
 }
 
-// Literal is s as a ClassAd string literal, spelled as golang-htcondor
-// spells the attribute values it submits, so that the schedd parses it
-// back to exactly s.
-func Literal(s string) string {
-	ad := classad.New()
-	ad.InsertAttrString("v", s)
-	e, _ := ad.Lookup("v")
-	return e.String()
+// Literal is s as a ClassAd string literal that the schedd reads back as
+// exactly s, for a SetAttribute (a job edit). The schedd parses those
+// values in the old ClassAd syntax, where a backslash is an ordinary
+// character except before a double quote: s is written with each double
+// quote as \" and nothing else escaped (see ParseOldString). ok is false
+// when s holds a line break, which no value can carry.
+func Literal(s string) (lit string, ok bool) {
+	if HasLineBreak(s) {
+		return "", false
+	}
+	return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`, true
+}
+
+// HasLineBreak reports whether s holds a newline or carriage return.
+func HasLineBreak(s string) bool { return strings.ContainsAny(s, "\n\r") }
+
+// ParseOldString reads lit, a whole SetAttribute value that is a string
+// literal, as the schedd's old-syntax lexer does: characters up to a
+// double quote; a quote after a backslash is part of the string (the
+// backslash dropped) unless it ends the value.
+func ParseOldString(lit string) (string, bool) {
+	if len(lit) < 2 || lit[0] != '"' {
+		return "", false
+	}
+	src := lit[1:]
+	var buf []byte
+	i := 0
+	for {
+		var prev byte
+		for i < len(src) && src[i] != '"' {
+			prev = src[i]
+			buf = append(buf, src[i])
+			i++
+		}
+		if i >= len(src) {
+			return "", false
+		}
+		if prev != '\\' || i+1 >= len(src) || src[i+1] == '\n' {
+			i++
+			break
+		}
+		buf[len(buf)-1] = '"'
+		i++
+	}
+	if i != len(src) {
+		return "", false
+	}
+	return string(buf), true
 }

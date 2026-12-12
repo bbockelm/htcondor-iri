@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -298,6 +299,47 @@ func TestMirrorLagAndOutage(t *testing.T) {
 	}
 }
 
+// List takes the queue from the schedd, so a job htcondordb has not seen
+// yet is listed; history comes from htcondordb. With the schedd down the
+// queue comes from htcondordb.
+func TestListSources(t *testing.T) {
+	e := newEnv(t)
+	e.submit(t, alice, echoSpec("done"), "")
+	e.f.finish("101.0", 0, 0)
+	e.submit(t, alice, echoSpec("new"), "")
+	e.f.unmirrored["102.0"] = true
+	ids := func() []string {
+		t.Helper()
+		jobs, err := e.b.List(context.Background(), alice, resID, iri.JobQuery{Historical: true}, iri.Page{Limit: 10}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, j := range jobs {
+			out = append(out, j.Id)
+		}
+		slices.Sort(out)
+		return out
+	}
+	hist := e.f.scheddRead
+	if got := ids(); !slices.Equal(got, []string{"101.0", "102.0"}) {
+		t.Errorf("listed %v, want the unmirrored job too", got)
+	}
+	if e.f.scheddRead != hist+1 {
+		t.Errorf("%d schedd reads for one list, want 1 (the queue)", e.f.scheddRead-hist)
+	}
+
+	// The schedd down: the queue from htcondordb, which lacks 102.0.
+	e.f.scheddErr = errors.New("schedd unreachable")
+	if got := ids(); !slices.Equal(got, []string{"101.0"}) {
+		t.Errorf("listed %v with the schedd down", got)
+	}
+	// Both down: 503.
+	e.f.mirrorErr = errors.New("htcondordb unreachable")
+	_, err := e.b.List(context.Background(), alice, resID, iri.JobQuery{Historical: true}, iri.Page{Limit: 10}, nil)
+	_ = wantStatus(t, err, http.StatusServiceUnavailable)
+}
+
 func TestExactSubmission(t *testing.T) {
 	e := newEnv(t)
 	script := "echo \"$(hostname)\"\nexit 3"
@@ -307,9 +349,13 @@ func TestExactSubmission(t *testing.T) {
 	if st, _ := ad.EvaluateAttrInt("JobStatus"); st != 1 {
 		t.Errorf("JobStatus after the edit and release = %d, want 1", st)
 	}
+	// The script reaches the job ad intact: $(...) unexpanded, and its
+	// line break encoded for the decoding shell (no job attribute can
+	// carry one).
 	raw, _ := ad.EvaluateAttrString("Arguments")
-	if !strings.Contains(raw, "$(hostname)") || !strings.Contains(raw, "\n") {
-		t.Errorf("Arguments = %q", raw)
+	cmd, _ := ad.EvaluateAttrString("Cmd")
+	if cmd != "/bin/sh" || !strings.Contains(raw, `echo "$(hostname)"\nexit 3`) || strings.ContainsAny(raw, "\n\r") {
+		t.Errorf("Cmd = %q, Arguments = %q", cmd, raw)
 	}
 	if p, _ := ad.EvaluateAttrBool("IriPending"); p {
 		t.Error("IriPending still true")

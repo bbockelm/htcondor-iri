@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
@@ -43,14 +44,28 @@ func adFor(t *testing.T, sub *Submission) *classad.ClassAd {
 	if err != nil {
 		t.Fatalf("MakeJobAd: %v\n%s", err, sub.File)
 	}
-	for k, v := range sub.Exact {
-		// Literal is what the backend sends; parse it back as the schedd
-		// would and insert the result.
-		e, err := classad.ParseExpr(Literal(v))
-		if err != nil {
-			t.Fatalf("Literal(%q) does not parse: %v", v, err)
+	// golang-htcondor sends each attribute as its new-syntax unparse and
+	// the schedd parses it in the old syntax: string literals as
+	// ParseOldString reads them.
+	for _, name := range ad.GetAttributes() {
+		e, _ := ad.Lookup(name)
+		if lit := e.String(); strings.HasPrefix(lit, `"`) {
+			if v, ok := ParseOldString(lit); ok {
+				ad.InsertAttrString(name, v)
+			}
 		}
-		ad.InsertExpr(k, e)
+	}
+	for k, v := range sub.Exact {
+		// Literal is what the backend sends; the schedd reads it back.
+		lit, ok := Literal(v)
+		if !ok {
+			t.Fatalf("Literal(%q) refused", v)
+		}
+		got, ok := ParseOldString(lit)
+		if !ok {
+			t.Fatalf("Literal(%q) = %s does not parse", v, lit)
+		}
+		ad.InsertAttrString(k, got)
 	}
 	return ad
 }
@@ -202,10 +217,10 @@ func TestNotebookSpec(t *testing.T) {
 		t.Fatal(err)
 	}
 	ad := adFor(t, sub)
-	if got := str(t, ad, "Cmd"); got != EnvExecutable {
-		t.Errorf("Cmd = %q, want %s for a bare command name", got, EnvExecutable)
+	if got := str(t, ad, "Cmd"); got != "/bin/sh" {
+		t.Errorf("Cmd = %q, want /bin/sh to decode a script with line breaks", got)
 	}
-	if got := splitV2(str(t, ad, "Arguments")); !reflect.DeepEqual(got, []string{"bash", "-lc", notebookScript}) {
+	if got := runArgv(t, ad); !reflect.DeepEqual(got, []string{"bash", "-lc", notebookScript}) {
 		t.Errorf("arguments do not round-trip:\n%q", got)
 	}
 	if got := str(t, ad, "JobBatchName"); got != `iri-v2-test "job"` {
@@ -232,22 +247,27 @@ func TestNotebookSpec(t *testing.T) {
 }
 
 func TestExecutables(t *testing.T) {
+	wrapper := "module load x\n\"$@\"\nrc=$?\necho done\nexit $rc\n"
 	cases := []struct {
 		name     string
 		spec     api.JobSpec
 		cmd      string
-		args     []string
+		run      []string // what the execute node runs, after any decoding
 		transfer bool
 		input    string
 	}{
-		{"absolute", api.JobSpec{Executable: ptr("/usr/bin/python3"), Arguments: &[]string{"x.py"}}, "/usr/bin/python3", []string{"x.py"}, false, ""},
-		{"relative path", api.JobSpec{Executable: ptr("bin/run.sh")}, "/home/alice/w/bin/run.sh", nil, true, ""},
-		{"dot path", api.JobSpec{Executable: ptr("./run.sh"), Arguments: &[]string{""}}, "/home/alice/w/run.sh", []string{""}, true, ""},
+		{"absolute", api.JobSpec{Executable: ptr("/usr/bin/python3"), Arguments: &[]string{"x.py"}}, "/usr/bin/python3", []string{"/usr/bin/python3", "x.py"}, false, ""},
+		{"relative path", api.JobSpec{Executable: ptr("bin/run.sh")}, "/home/alice/w/bin/run.sh", []string{"/home/alice/w/bin/run.sh"}, true, ""},
+		{"dot path", api.JobSpec{Executable: ptr("./run.sh"), Arguments: &[]string{""}}, "/home/alice/w/run.sh", []string{"/home/alice/w/run.sh", ""}, true, ""},
 		{"command name", api.JobSpec{Executable: ptr("python3"), Arguments: &[]string{"-c", "print('hi')"}}, EnvExecutable, []string{"python3", "-c", "print('hi')"}, false, ""},
 		{"wrapper", api.JobSpec{Executable: ptr("bash"), Arguments: &[]string{"-c", "echo $X"}, PreLaunch: ptr("module load x"), PostLaunch: ptr("echo done")},
-			"/bin/sh", []string{"-c", "module load x\n\"$@\"\nrc=$?\necho done\nexit $rc\n", "htcondor-iri", "bash", "-c", "echo $X"}, false, ""},
+			"/bin/sh", []string{"/bin/sh", "-c", wrapper, "htcondor-iri", "bash", "-c", "echo $X"}, false, ""},
 		{"wrapper relative", api.JobSpec{Executable: ptr("bin/a.sh"), PostLaunch: ptr("true")},
-			"/bin/sh", []string{"-c", "\"$@\"\nrc=$?\ntrue\nexit $rc\n", "htcondor-iri", "./a.sh"}, false, "/home/alice/w/bin/a.sh"},
+			"/bin/sh", []string{"/bin/sh", "-c", "\"$@\"\nrc=$?\ntrue\nexit $rc\n", "htcondor-iri", "./a.sh"}, false, "/home/alice/w/bin/a.sh"},
+		{"line breaks", api.JobSpec{Executable: ptr("/usr/bin/python3"), Arguments: &[]string{"-c", "a\nb\\c %s \\c\r\n\n", ""}},
+			"/bin/sh", []string{"/usr/bin/python3", "-c", "a\nb\\c %s \\c\r\n\n", ""}, false, ""},
+		{"line breaks relative", api.JobSpec{Executable: ptr("run.sh/../x.sh"), Arguments: &[]string{"x\ny"}},
+			"/bin/sh", []string{"./x.sh", "x\ny"}, false, "/home/alice/w/x.sh"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -260,12 +280,8 @@ func TestExecutables(t *testing.T) {
 			if got := str(t, ad, "Cmd"); got != c.cmd {
 				t.Errorf("Cmd = %q, want %q", got, c.cmd)
 			}
-			var got []string
-			if raw, ok := ad.EvaluateAttrString("Arguments"); ok {
-				got = splitV2(raw)
-			}
-			if len(got) != len(c.args) || (len(got) > 0 && !reflect.DeepEqual(got, c.args)) {
-				t.Errorf("arguments = %q, want %q", got, c.args)
+			if got := runArgv(t, ad); !reflect.DeepEqual(got, c.run) {
+				t.Errorf("runs %q, want %q", got, c.run)
 			}
 			// HTCondor writes TransferExecutable only when it is false.
 			b, ok := ad.EvaluateAttrBool("TransferExecutable")
@@ -283,8 +299,38 @@ func TestExecutables(t *testing.T) {
 	}
 }
 
+// runArgv is the argument vector the execute node runs for ad: through
+// env for a command name, and decoded by a real /bin/sh when the
+// arguments were encoded.
+func runArgv(t *testing.T, ad *classad.ClassAd) []string {
+	t.Helper()
+	cmd := str(t, ad, "Cmd")
+	var args []string
+	if raw, ok := ad.EvaluateAttrString("Arguments"); ok {
+		args = splitV2(raw)
+	}
+	switch {
+	case cmd == EnvExecutable:
+		return args
+	case cmd == "/bin/sh" && len(args) >= 3 && args[0] == "-c" && args[1] == decodeAndRun:
+		// The decoder with its final exec replaced by printing the
+		// decoded arguments, NUL-terminated.
+		script, ok := strings.CutSuffix(decodeAndRun, `exec "$@"`)
+		if !ok {
+			t.Fatalf("decodeAndRun does not end by running its arguments: %s", decodeAndRun)
+		}
+		out, err := exec.Command("/bin/sh", append([]string{"-c", script + `printf '%s\0' "$@"`, args[2]}, args[3:]...)...).Output()
+		if err != nil {
+			t.Fatalf("decoding: %v", err)
+		}
+		dec := strings.Split(string(out), "\x00")
+		return dec[:len(dec)-1]
+	}
+	return append([]string{cmd}, args...)
+}
+
 func TestPathsRoundTrip(t *testing.T) {
-	for _, p := range []string{`/tmp/a b/c`, `/tmp/q"uote`, `/tmp/hash#x`, `/tmp/it's`, `/tmp/é/ü`, `/tmp/x=y`, `/tmp/back\slash`} {
+	for _, p := range []string{`/tmp/a b/c`, `/tmp/q"uote`, `/tmp/hash#x`, `/tmp/it's`, `/tmp/é/ü`, `/tmp/x=y`} {
 		spec := api.JobSpec{Executable: ptr("/bin/true"), Directory: ptr("/tmp"), StdoutPath: ptr(p)}
 		sub, err := Translate(spec, baseOpts())
 		if err != nil {
@@ -340,7 +386,7 @@ func TestResourceMapping(t *testing.T) {
 
 func TestEnvironment(t *testing.T) {
 	plain := map[string]string{"OMP_NUM_THREADS": "4", "B": "x y", "C": "it's"}
-	tricky := map[string]string{"A": `$HOME "q" \n`, "M": "line1\nline2", "E": ""}
+	tricky := map[string]string{"A": `$HOME "q" \n`, "B": `ends\`, "T": "tab\there", "E": ""}
 	for name, env := range map[string]map[string]string{"plain": plain, "tricky": tricky} {
 		spec := api.JobSpec{Executable: ptr("/bin/env"), Directory: ptr("/tmp"), Environment: &env}
 		sub, err := Translate(spec, baseOpts())
@@ -450,6 +496,9 @@ func TestRefusals(t *testing.T) {
 		field  string
 	}{
 		{"launcher", func(s *api.JobSpec, _ *Options) { s.Launcher = ptr("srun") }, 501, "launcher"},
+		{"backslash path", func(s *api.JobSpec, _ *Options) { s.StdoutPath = ptr(`/tmp/back\slash`) }, 422, "stdout_path"},
+		{"env line break", func(s *api.JobSpec, _ *Options) { s.Environment = &map[string]string{"M": "a\nb"} }, 422, "environment.M"},
+		{"name line break", func(s *api.JobSpec, _ *Options) { s.Name = ptr("a\r") }, 422, "name"},
 		{"node_count 2", func(s *api.JobSpec, _ *Options) { s.Resources = &api.ResourceSpec{NodeCount: ptr(2)} }, 501, "resources.node_count"},
 		{"node_count 0", func(s *api.JobSpec, _ *Options) { s.Resources = &api.ResourceSpec{NodeCount: ptr(0)} }, 422, "resources.node_count"},
 		{"exclusive reject", func(s *api.JobSpec, o *Options) {
@@ -530,18 +579,73 @@ func TestRequestHash(t *testing.T) {
 }
 
 func TestLiteralRoundTrip(t *testing.T) {
-	for _, s := range []string{"", "plain", `a"b`, `back\slash\`, "nl\nand\ttab", "$(Cluster) $$(Memory) $ENV(HOME)", "é ü 中", "'single'", "\x01ctl"} {
-		e, err := classad.ParseExpr(Literal(s))
-		if err != nil {
-			t.Errorf("Literal(%q) = %s does not parse: %v", s, Literal(s), err)
+	cases := []string{"", "plain", `a"b`, `back\slash\`, `a\"b`, `ends\"`, `"`, `\`, `\\"\"`, "tab\tand\x01ctl",
+		"$(Cluster) $$(Memory) $ENV(HOME)", "é ü 中", "'single'"}
+	n := 0
+	for _, s := range cases {
+		lit, ok := Literal(s)
+		if !ok {
+			t.Errorf("Literal(%q) refused", s)
 			continue
 		}
-		ad := classad.New()
-		ad.InsertExpr("v", e)
-		if got, ok := ad.EvaluateAttrString("v"); !ok || got != s {
-			t.Errorf("Literal(%q) reads back as %q", s, got)
+		if got, ok := ParseOldString(lit); !ok || got != s {
+			t.Errorf("Literal(%q) = %s reads back as %q %v", s, lit, got, ok)
+		}
+		n++
+	}
+	if n != len(cases) {
+		t.Errorf("checked %d of %d", n, len(cases))
+	}
+	for _, s := range []string{"a\nb", "a\rb"} {
+		if _, ok := Literal(s); ok {
+			t.Errorf("Literal(%q) accepted a line break", s)
 		}
 	}
+}
+
+// ParseOldString follows the schedd's old-syntax lexer, including where
+// it differs from the new syntax.
+func TestParseOldString(t *testing.T) {
+	for lit, want := range map[string]string{
+		`"plain"`: "plain",
+		`"a\b"`:   `a\b`,  // a backslash is an ordinary character
+		`"a\\b"`:  `a\\b`, // so two stay two
+		`"a\nb"`:  `a\nb`, // and \n is not a newline
+		`"a\"b"`:  `a"b`,  // except before a quote
+		`"a\\"b"`: `a\"b`, // the last backslash is dropped
+		`"ab\"`:   `ab\`,  // a backslash-quote that ends the value ends it
+		`"a\""`:   `a"`,   // a quote at the end
+		`""`:      "",
+	} {
+		if got, ok := ParseOldString(lit); !ok || got != want {
+			t.Errorf("ParseOldString(%s) = %q %v, want %q", lit, got, ok, want)
+		}
+	}
+	for _, bad := range []string{``, `"`, `"abc`, `abc"`, `"a"b"`} {
+		if got, ok := ParseOldString(bad); ok {
+			t.Errorf("ParseOldString(%s) = %q, want a refusal", bad, got)
+		}
+	}
+}
+
+// FuzzLiteral: every string without a line break survives Literal and
+// the schedd's reading of it.
+func FuzzLiteral(f *testing.F) {
+	for _, s := range []string{"", `a"b`, `\`, `\"`, `x\`, "é"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		lit, ok := Literal(s)
+		if ok == HasLineBreak(s) {
+			t.Fatalf("Literal(%q) ok=%v", s, ok)
+		}
+		if !ok {
+			return
+		}
+		if got, ok := ParseOldString(lit); !ok || got != s {
+			t.Fatalf("Literal(%q) = %s reads back as %q %v", s, lit, got, ok)
+		}
+	})
 }
 
 func TestSubmitSafe(t *testing.T) {
@@ -590,6 +694,28 @@ func FuzzTranslate(f *testing.F) {
 		got := splitV2(raw)
 		if len(got) != len(sub.Request.Arguments) || (len(got) > 0 && !reflect.DeepEqual(got, sub.Request.Arguments)) {
 			t.Fatalf("arguments = %q, want %q", got, sub.Request.Arguments)
+		}
+		// What the execute node runs is the program and exactly the
+		// requested arguments.
+		if deref(spec.PreLaunch) == "" && deref(spec.PostLaunch) == "" {
+			var want []string
+			if spec.Arguments != nil {
+				want = *spec.Arguments
+			}
+			run := runArgv(t, ad)
+			if len(run) != len(want)+1 || (len(want) > 0 && !reflect.DeepEqual(run[1:], want)) {
+				t.Fatalf("runs %q, want the program and %q", run, want)
+			}
+		}
+		if spec.Environment != nil && len(*spec.Environment) > 0 {
+			got := map[string]string{}
+			for _, kv := range splitV2(str(t, ad, "Environment")) {
+				k, v, _ := strings.Cut(kv, "=")
+				got[k] = v
+			}
+			if !reflect.DeepEqual(got, *spec.Environment) {
+				t.Fatalf("environment = %q, want %q", got, *spec.Environment)
+			}
 		}
 		if sub.Request.Stdout != "" && str(t, ad, "Out") != sub.Request.Stdout {
 			t.Fatalf("Out = %q, want %q", str(t, ad, "Out"), sub.Request.Stdout)

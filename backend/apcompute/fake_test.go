@@ -10,6 +10,8 @@ import (
 
 	"github.com/PelicanPlatform/classad/classad"
 	htcondor "github.com/htcondor/golang-htcondor"
+
+	"github.com/bbockelm/htcondor-iri/backend/jobspec"
 )
 
 type userKey struct{}
@@ -47,6 +49,8 @@ type fakeCondor struct {
 	submitEntered chan struct{}
 
 	mirrorErr error
+	// scheddErr fails the schedd's queue and history reads.
+	scheddErr error
 	// unmirrored ids are not in the mirror yet (lag).
 	unmirrored map[string]bool
 	mirrorRead int
@@ -82,6 +86,17 @@ func (f *fakeCondor) Submit(ctx context.Context, file string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	// golang-htcondor sends each attribute as its new-syntax unparse;
+	// the schedd parses it in the old syntax. For string literals, that
+	// is the difference that matters.
+	for _, name := range ad.GetAttributes() {
+		e, _ := ad.Lookup(name)
+		if lit := e.String(); strings.HasPrefix(lit, `"`) {
+			if v, ok := jobspec.ParseOldString(lit); ok {
+				ad.InsertAttrString(name, v)
+			}
+		}
+	}
 	ad.InsertAttrString("Owner", user)
 	ad.InsertAttr("QDate", f.now().Unix())
 	ad.InsertAttr("EnteredCurrentStatus", f.now().Unix())
@@ -116,6 +131,9 @@ func (f *fakeCondor) Query(ctx context.Context, constraint string, _ []string, l
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.scheddRead++
+	if f.scheddErr != nil {
+		return nil, f.scheddErr
+	}
 	if userOf(ctx) == "" {
 		return nil, errors.New("unauthenticated query")
 	}
@@ -140,6 +158,9 @@ func (f *fakeCondor) History(ctx context.Context, constraint string, _ []string,
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.scheddRead++
+	if f.scheddErr != nil {
+		return nil, f.scheddErr
+	}
 	if userOf(ctx) == "" {
 		return nil, errors.New("unauthenticated history")
 	}
@@ -170,7 +191,16 @@ func (f *fakeCondor) Edit(ctx context.Context, cluster, proc int, attrs map[stri
 	if o, _ := ad.EvaluateAttrString("Owner"); o != userOf(ctx) {
 		return errors.New("permission denied")
 	}
+	// The schedd reads edits in the old syntax.
 	for k, v := range attrs {
+		if strings.HasPrefix(v, `"`) {
+			s, ok := jobspec.ParseOldString(v)
+			if !ok {
+				return fmt.Errorf("%s = %s: not an old-syntax string", k, v)
+			}
+			ad.InsertAttrString(k, s)
+			continue
+		}
 		e, err := classad.ParseExpr(v)
 		if err != nil {
 			return fmt.Errorf("%s = %s: %w", k, v, err)
