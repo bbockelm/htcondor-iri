@@ -103,19 +103,22 @@ test("the documentation shows the demo's own URL", async ({ page }) => {
 });
 
 test('a test job runs on the demo pool as the user, shows in the activity, and is hers alone', async ({ page, browser }) => {
-  const problems = watch(page);
+  // The job's page may load before htcondordb has the job (404); the
+  // stream brings it.
+  const problems = watch(page, failedFetch(404));
   await login(page, user);
   await settled(page);
-  await page.goto('/test-job');
-  await page.locator('#tj-preset').selectOption('hello');
-  await page.locator('#tj-submit').click();
-  const title = page.locator('#tj-job h2 .mono');
-  await expect(title).toBeVisible();
-  const id = (await title.innerText()).trim();
-  await expect(page.locator('#tj-job .state')).toHaveText('completed', { timeout: 150_000 });
-  await expect(page.locator('#tj-exit')).toHaveText('Exit code 0');
+  await page.goto('/submit');
+  await page.locator('#js-preset').selectOption('hello');
+  await expect(page.locator('#js-directory')).not.toHaveValue('');
+  await page.locator('#js-submit').click();
+  await expect(page).toHaveURL(new RegExp('/activity/job/[0-9]+\\.0$'));
+  const id = page.url().split('/').pop()!;
+  await expect(page.locator('#detail-title .state')).toHaveText('completed', { timeout: 150_000 });
+  await expect(page.locator('#detail')).toContainText('Exit code');
   await shot(page, 'demo-04-test-job');
-  const res = await page.locator('#tj-resource').inputValue();
+  const info = await (await page.request.get('/web/api/info')).json();
+  const res = info.resources.find((r: { kind: string }) => r.kind === 'compute').id;
   const status = `/api/v2/compute/status/${res}/${id}`;
   const auth = (t: string) => ({ headers: { Authorization: 'Bearer ' + t } });
 

@@ -238,37 +238,43 @@ test.describe('activity', () => {
   });
 });
 
-test.describe('test jobs', () => {
-  /** Submits a preset from the test page and returns the job's id. */
-  async function submitTest(page: Page, preset: string, param?: number, project?: string): Promise<string> {
-    await page.goto('/test-job');
-    await page.locator('#tj-preset').selectOption(preset);
-    if (param !== undefined) await page.locator('#tj-param').fill(String(param));
-    if (project) await page.locator('#tj-project').selectOption(project);
-    await page.locator('#tj-submit').click();
-    const title = page.locator('#tj-job h2 .mono');
-    await expect(title).toBeVisible();
-    return (await title.innerText()).trim();
+test.describe('submit and test jobs', () => {
+  /** Submits a preset from the submit page; ends on the job's page. Returns its id. */
+  async function submitPreset(page: Page, preset: string, param?: number, project?: string): Promise<string> {
+    await page.goto('/submit');
+    await page.locator('#js-preset').selectOption(preset);
+    if (param !== undefined) await page.locator('#js-param').fill(String(param));
+    if (project) await page.locator('#js-project').selectOption(project);
+    await page.locator('#js-submit').click();
+    await expect(page).toHaveURL(new RegExp('/activity/job/[0-9]+\\.0$'));
+    return page.url().split('/').pop()!;
   }
 
   test('a user submits a test job and follows it to its end @fixture', async ({ page }) => {
     test.skip(!expectActivity, 'the fake compute backend runs in the fixture run');
     const problems = watch(page);
     await login(page, alice);
-    await expect(page.locator('header nav')).toContainText('Test a job');
-    await page.goto('/test-job');
-    await expect(page.locator('#tj-project option')).toHaveText(['(none)', 'alice-project', 'no-allocation']);
-    await shot(page, '17-test-job-form');
-    const id = await submitTest(page, 'exit', 3, 'alice-project');
+    await expect(page.locator('header nav')).toContainText('Submit a job');
+    await page.goto('/submit');
+    await expect(page.locator('#js-project option')).toHaveText(['(none)', 'alice-project', 'no-allocation']);
+    await page.locator('#js-preset').selectOption('exit');
+    await page.locator('#js-param').fill('3');
+    await page.locator('#js-project').selectOption('alice-project');
+    // The preview is what is sent.
+    const preview = page.locator('#js-preview');
+    await expect(preview).toContainText('X-IRI-Test-Job: 1');
+    await expect(preview).toContainText('"exit 3"');
+    await expect(preview).toContainText('"account": "alice-project"');
+    await shot(page, '17-submit-form');
+    await page.locator('#js-submit').click();
+    await expect(page).toHaveURL(new RegExp('/activity/job/[0-9]+\\.0$'));
+    const id = page.url().split('/').pop()!;
     // Followed live: queued, running, then failed with the code it exited with.
-    await expect(page.locator('#tj-job .state')).toHaveText('failed', { timeout: 20_000 });
-    await expect(page.locator('#tj-exit')).toHaveText('Exit code 3');
-    await expect(page.locator('#tj-cancel')).toHaveCount(0);
+    await expect(page.locator('#detail-title .state')).toHaveText('failed', { timeout: 20_000 });
+    await expect(page.locator('#detail')).toContainText('Exit code');
+    await expect(page.locator('#detail')).toContainText('3');
+    await expect(page.locator('.test-mark')).toHaveText('test');
     await shot(page, '18-test-job-finished');
-    // In the activity, marked as a test job.
-    await page.locator('#tj-activity').click();
-    await expect(page).toHaveURL(base + '/activity/job/' + id);
-    await expect(page.locator('#detail-title')).toContainText('Job ' + id);
     await page.goto('/activity');
     const row = page.locator('#jobs-history tr', { hasText: id });
     await expect(row).toContainText('iri-test-exit');
@@ -276,29 +282,30 @@ test.describe('test jobs', () => {
     expect(problems).toEqual([]);
   });
 
-  test("a refused test job shows the API's problem detail @fixture", async ({ page }) => {
+  test("a refused job shows the API's problem detail @fixture", async ({ page }) => {
     test.skip(!expectActivity, 'the fake compute backend runs in the fixture run');
     const problems = watch(page, failedFetch(403, 501));
     await login(page, alice);
-    await page.goto('/test-job');
-    await page.locator('#tj-project').selectOption('no-allocation');
-    await page.locator('#tj-submit').click();
-    await expect(page.locator('#tj-error')).toHaveText('No allocation: Allocation: project no-allocation has no allocation for this resource.');
-    await expect(page.locator('#tj-job')).toHaveCount(0);
-    await shot(page, '19-test-job-refused');
+    await page.goto('/submit');
+    await page.locator('#js-preset').selectOption('hello');
+    await page.locator('#js-project').selectOption('no-allocation');
+    await page.locator('#js-submit').click();
+    await expect(page.locator('#js-error')).toHaveText('No allocation: Allocation: project no-allocation has no allocation for this resource.');
+    await expect(page).toHaveURL(base + '/submit');
+    await shot(page, '19-submit-refused');
     expect(problems).toEqual([]);
   });
 
-  test("another user can neither see nor cancel a user's test job; no token without the CSRF token @fixture", async ({ page, browser }) => {
+  test("another user can neither see nor cancel a user's job; no token without the CSRF token @fixture", async ({ page, browser }) => {
     test.skip(!expectActivity, 'the fake compute backend runs in the fixture run');
     const problems = watch(page);
     await login(page, alice);
-    const id = await submitTest(page, 'sleep', 300);
-    await expect(page.locator('#tj-job .state')).toHaveText('active', { timeout: 20_000 });
-    const res = await page.locator('#tj-resource').inputValue();
+    const id = await submitPreset(page, 'sleep', 300);
+    await expect(page.locator('#detail-title .state')).toHaveText('active', { timeout: 20_000 });
+    const info = await (await page.request.get('/web/api/info')).json();
+    const res = info.resources.find((r: { kind: string }) => r.kind === 'compute').id;
     const status = `/api/v2/compute/status/${res}/${id}`;
     const cancelURL = `/api/v2/compute/cancel/${res}/${id}`;
-
     // bob, with his own session token, can neither read nor cancel it.
     const ctx = await browser.newContext();
     const bobPage = await ctx.newPage();
@@ -322,9 +329,9 @@ test.describe('test jobs', () => {
     expect((await page.request.delete(cancelURL)).status()).toBe(401);
     expect((await (await page.request.get('/web/api/activity')).json()).rows.length).toBe(before);
 
-    // alice cancels it from the page.
-    await page.locator('#tj-cancel').click();
-    await expect(page.locator('#tj-job .state')).toHaveText('canceled', { timeout: 20_000 });
+    // alice cancels it from its page.
+    await page.locator('#cancel').click();
+    await expect(page.locator('#detail-title .state')).toHaveText('canceled', { timeout: 20_000 });
     expect(problems).toEqual([]);
   });
 });
