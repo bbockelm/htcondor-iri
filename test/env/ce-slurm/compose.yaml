@@ -1,0 +1,47 @@
+# HTCondor-CE with BLAHP Slurm routes, slurmctld/slurmdbd/MariaDB on the CE host,
+# two slurmd compute nodes, and a /home shared by all three. htcondordb mirrors
+# the CE schedd.
+#
+# ROUTER_DEFAULTS selects the CE's 01-ce-router-defaults.conf; the default is
+# the one the htcondor-ce package installs.
+name: iri-ce-slurm
+x-slurm-volumes: &slurm-volumes
+  - ./slurm/slurm.conf:/etc/slurm/slurm.conf:ro
+  - ./slurm/gres.conf:/etc/slurm/gres.conf:ro
+  - ./slurm/cgroup.conf:/etc/slurm/cgroup.conf:ro
+  - home:/home
+services:
+  ce:
+    image: iri-ce-slurm:dev
+    build:
+      context: ../ce-common
+      target: ce-slurm
+    hostname: ce.iri.test
+    networks:
+      default:
+        aliases: [ce]
+    volumes:
+      - ./slurm/slurm.conf:/etc/slurm/slurm.conf:ro
+      - ./slurm/gres.conf:/etc/slurm/gres.conf:ro
+      - ./slurm/cgroup.conf:/etc/slurm/cgroup.conf:ro
+      - ./slurm/slurmdbd.conf:/etc/iri/slurmdbd.conf:ro
+      - home:/home
+      - ./config/91-iri-ce-slurm.conf:/etc/condor-ce/config.d/91-iri-ce-slurm.conf:ro
+      - ../ce-common/dropins:/etc/iri/dropins:ro
+      - ${ROUTER_DEFAULTS:-./config/router-defaults.packaged}:/etc/iri/router-defaults/01-ce-router-defaults.conf:ro
+  c1:
+    image: iri-ce-slurm:dev
+    hostname: c1
+    depends_on: [ce]   # ce populates the shared /home volume first
+    environment: {IRI_ROLE: slurm-node}
+    privileged: true   # slurmd 22.05 needs a writable cgroup v2 tree
+    volumes: *slurm-volumes
+  c2:
+    image: iri-ce-slurm:dev
+    hostname: c2
+    depends_on: [ce]   # ce populates the shared /home volume first
+    environment: {IRI_ROLE: slurm-node}
+    privileged: true   # slurmd 22.05 needs a writable cgroup v2 tree
+    volumes: *slurm-volumes
+volumes:
+  home:
