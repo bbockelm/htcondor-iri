@@ -357,16 +357,28 @@ func TestIssuerScheddConfigCE(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, l := range []string{"HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = htcondor-iri@$(UID_DOMAIN)", "HTCONDORDB_TABLE_IRI_EVENTS_OWNER = htcondor-iri@$(UID_DOMAIN)"} {
-		if !strings.Contains(string(pkg60), "\n"+l+"\n") {
-			t.Errorf("the CE package's 60-htcondor-iri.conf lacks %q", l)
-		}
+	pkgAP, err := os.ReadFile(filepath.Join("..", "..", "packaging", "condor", "60-htcondor-iri.conf"))
+	if err != nil {
+		t.Fatal(err)
 	}
 	other := remoteConfig(t, "IRI_BACKEND = CE\nIRI_SERVICE_USER = iri\n")
-	if code, out, errs := runCmd("issuer", "schedd-config", "-config", other); code != 0 ||
-		!strings.Contains(out, "\nHTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = iri@$(UID_DOMAIN)\n") ||
-		!strings.Contains(out, "\nHTCONDORDB_TABLE_IRI_EVENTS_OWNER = iri@$(UID_DOMAIN)\n") {
-		t.Errorf("schedd-config with IRI_SERVICE_USER = iri: %d %s %s", code, out, errs)
+	code, otherOut, errs := runCmd("issuer", "schedd-config", "-config", other)
+	if code != 0 {
+		t.Fatalf("schedd-config with IRI_SERVICE_USER = iri: %d %s", code, errs)
+	}
+	if len(ownedTables) != 6 {
+		t.Errorf("%d owned tables, want 6", len(ownedTables))
+	}
+	for _, table := range ownedTables {
+		knob := "HTCONDORDB_TABLE_" + strings.ToUpper(table) + "_OWNER = "
+		for name, pkg := range map[string][]byte{"CE": pkg60, "AP": pkgAP} {
+			if !strings.Contains(string(pkg), "\n"+knob+"htcondor-iri@$(UID_DOMAIN)\n") {
+				t.Errorf("the %s package's 60-htcondor-iri.conf lacks %s", name, knob)
+			}
+		}
+		if !strings.Contains(otherOut, "\n"+knob+"iri@$(UID_DOMAIN)\n") {
+			t.Errorf("schedd-config with IRI_SERVICE_USER = iri lacks %siri@$(UID_DOMAIN):\n%s", knob, otherOut)
+		}
 	}
 
 	pkg, err := os.ReadFile(filepath.Join("..", "..", "packaging", "condor-ce", "62-htcondor-iri-offhost.conf"))

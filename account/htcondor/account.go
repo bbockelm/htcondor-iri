@@ -14,22 +14,20 @@
 //     default ProjectName) is the user's to set, at submit or with
 //     condor_qedit. Project names are compared without regard to case, as
 //     ClassAd string comparison and HTCondor's userMap() compare them.
-//   - Project allocations: a project with a configured allocation
-//     (IRI_ACCOUNT_ALLOCATIONS, else IRI_ACCOUNT_DEFAULT_ALLOCATION) has one,
-//     on the compute capability. HTCondor schedules by fair share and keeps
-//     no allocation of its own, so the allocation is the configured number;
-//     a project without one has no allocations.
-//   - Usage, in node-hours, is summed over the jobs in history whose
-//     accounting attribute is the project, excluding task jobs: RemoteWallClockTime × RequestCpus /
-//     3600 / IRI_ACCOUNT_CORES_PER_NODE when that is set, and otherwise
-//     RemoteWallClockTime / 3600, counting each job as one node (a job
-//     occupies one slot on one machine). A project allocation's usage is
-//     every user's; a user allocation's is the caller's alone. Each entry's
-//     attributes carry the core-hours, job-hours and job count behind it.
-//     A project's usage counts any user's job that names it, so unless
-//     the access point holds the attribute to the submitter's projects
-//     (a submit transform or requirement using the same map), another
-//     user can add to it.
+//   - Project allocations come from htcondordb's iri_allocations table
+//     (package allocation), managed with `htcondor-iri allocation`: the
+//     project's allocation in force now, if any. With a DefaultAllocation, a
+//     project that never had one is given one of that many node-hours the
+//     first time it is read.
+//   - Usage, in node-hours, comes from the usage ledger the allocation
+//     reconciler keeps: the finished jobs charged to the project within
+//     the allocation's window, adjustments, and the jobs in the queue so
+//     far. A project allocation's usage is every user's; a user
+//     allocation's is the caller's alone. Each entry's attributes carry
+//     the core-hours, job-hours and job counts behind it. A project's usage
+//     counts any user's job that names it, so unless the access point
+//     holds the attribute to the submitter's projects (a submit transform
+//     or requirement using the same map), another user can add to it.
 //   - User allocations: only the caller's own, never another user's.
 package htcondor
 
@@ -37,7 +35,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -47,6 +44,7 @@ import (
 	"github.com/PelicanPlatform/classad/classad"
 	"github.com/google/uuid"
 
+	"github.com/bbockelm/htcondor-iri/account/allocation"
 	"github.com/bbockelm/htcondor-iri/api"
 	"github.com/bbockelm/htcondor-iri/iri"
 	"github.com/bbockelm/htcondor-iri/principal"
@@ -59,7 +57,7 @@ const (
 )
 
 // UnitNodeHours is the compute allocation unit.
-const UnitNodeHours = "urn:doe-iri:allocation:compute:node-hours"
+const UnitNodeHours = allocation.UnitNodeHours
 
 // Mirror reads the htcondordb mirror.
 type Mirror interface {
@@ -87,15 +85,16 @@ type Options struct {
 	IDNamespace string
 	// ComputeDescription describes what the compute capability is time on.
 	ComputeDescription string
-	// CoresPerNode converts core-hours to node-hours; 0 counts each job as
-	// one node.
-	CoresPerNode int
-	// Allocations are per-project allocations in node-hours, and
-	// DefaultAllocation the allocation of any other project (0: none).
-	Allocations       map[string]float64
+	// Allocations are the allocation tables; required.
+	Allocations *allocation.Store
+	// Policy gives each entry's limit (the allocation plus the overdraft)
+	// and how usage is counted.
+	Policy allocation.Policy
+	// DefaultAllocation, when positive, is given to a project that never
+	// had an allocation, in node-hours.
 	DefaultAllocation float64
-	// HistoryLimit caps the history rows one computation reads. Default
-	// 100000.
+	// HistoryLimit caps the queue and history rows one read of a user's
+	// projects takes. Default 100000.
 	HistoryLimit int
 	// CacheTTL is how long a computed answer is reused. Default 60 s.
 	CacheTTL time.Duration
@@ -122,8 +121,8 @@ var _ iri.Account = (*Source)(nil)
 
 // New returns a Source.
 func New(o Options) (*Source, error) {
-	if o.Mirror == nil {
-		return nil, errors.New("account: Mirror is required")
+	if o.Mirror == nil || o.Allocations == nil {
+		return nil, errors.New("account: Mirror and Allocations are required")
 	}
 	if o.Attribute == "" {
 		o.Attribute = "ProjectName"
@@ -168,57 +167,16 @@ func (s *Source) Capabilities(context.Context) ([]api.Capability, error) {
 	}}, nil
 }
 
-// usage is the work of a set of history records.
-type usage struct {
-	CoreHours float64
-	JobHours  float64
-	Jobs      int
-	Truncated bool
-}
-
-func (u *usage) add(ad *classad.ClassAd) {
-	wall, ok := ad.EvaluateAttrNumber("RemoteWallClockTime")
-	if !ok || wall < 0 || math.IsNaN(wall) || math.IsInf(wall, 0) {
-		wall = 0
-	}
-	cpus, ok := ad.EvaluateAttrNumber("RequestCpus")
-	if !ok || cpus < 1 || math.IsNaN(cpus) || math.IsInf(cpus, 0) {
-		cpus = 1
-	}
-	u.CoreHours += wall * cpus / 3600
-	u.JobHours += wall / 3600
-	u.Jobs++
-}
-
-// nodeHours converts u to the allocation unit.
-func (s *Source) nodeHours(u usage) float64 {
-	if s.o.CoresPerNode > 0 {
-		return round(u.CoreHours / float64(s.o.CoresPerNode))
-	}
-	return round(u.JobHours)
-}
-
-func round(f float64) float64 { return math.Round(f*1000) / 1000 }
-
-func (s *Source) basis() string {
-	if s.o.CoresPerNode > 0 {
-		return fmt.Sprintf("sum of RemoteWallClockTime x RequestCpus over the jobs in history (jobs that have left the queue), in hours, divided by %d cores per node", s.o.CoresPerNode)
-	}
-	return "sum of RemoteWallClockTime over the jobs in history (jobs that have left the queue), in hours; each job counts as one node"
-}
-
 // userData is what the caller's own jobs say, by project name in lower
 // case.
 type userData struct {
 	// projects maps each project to the latest time one of the caller's
 	// jobs carrying it was submitted or finished.
 	projects map[string]time.Time
-	// usage is the caller's usage per project.
-	usage map[string]usage
 }
 
 var (
-	userAttrs = []string{"QDate", "CompletionDate", "EnteredHistoryTime", "RemoteWallClockTime", "RequestCpus"}
+	userAttrs = []string{"QDate", "CompletionDate", "EnteredHistoryTime"}
 )
 
 // memo returns the cached value under key, or computes and caches it.
@@ -247,13 +205,13 @@ func (s *Source) mirrorErr(err error) error {
 	return e
 }
 
-// user reads the caller's jobs: queued ones for when each project was
-// last used, those in history for that and for usage.
+// user reads the caller's jobs, queued and in history, for when each
+// project was last used.
 func (s *Source) user(ctx context.Context, localUser string) (userData, error) {
 	return memo(s, "user\x00"+localUser, func() (userData, error) {
 		attr := s.o.Attribute
 		cons := fmt.Sprintf("Owner == %s && %s isnt undefined && IriTask =!= true", classad.Quote(localUser), attr)
-		d := userData{projects: map[string]time.Time{}, usage: map[string]usage{}}
+		d := userData{projects: map[string]time.Time{}}
 		note := func(ad *classad.ClassAd) (string, bool) {
 			p, ok := ad.EvaluateAttrString(attr)
 			if !ok || p == "" {
@@ -283,36 +241,9 @@ func (s *Source) user(ctx context.Context, localUser string) (userData, error) {
 			return userData{}, s.mirrorErr(err)
 		}
 		for _, ad := range hist {
-			if p, ok := note(ad); ok {
-				u := d.usage[p]
-				u.add(ad)
-				d.usage[p] = u
-			}
-		}
-		if len(hist) >= s.o.HistoryLimit {
-			for p, u := range d.usage {
-				u.Truncated = true
-				d.usage[p] = u
-			}
+			note(ad)
 		}
 		return d, nil
-	})
-}
-
-// projectUsage is every user's usage of project.
-func (s *Source) projectUsage(ctx context.Context, project string) (usage, error) {
-	return memo(s, "project\x00"+strings.ToLower(project), func() (usage, error) {
-		cons := fmt.Sprintf("%s == %s && IriTask =!= true", s.o.Attribute, classad.Quote(project))
-		hist, err := s.o.Mirror.Query(ctx, TableHistory, cons, []string{"RemoteWallClockTime", "RequestCpus"}, s.o.HistoryLimit)
-		if err != nil {
-			return usage{}, s.mirrorErr(err)
-		}
-		var u usage
-		for _, ad := range hist {
-			u.add(ad)
-		}
-		u.Truncated = len(hist) >= s.o.HistoryLimit
-		return u, nil
 	})
 }
 
@@ -385,30 +316,46 @@ func (s *Source) project(ctx context.Context, p principal.Principal, projectID s
 	return names[i], nil
 }
 
-func (s *Source) allocation(project string) float64 {
-	if a, ok := s.o.Allocations[project]; ok {
-		return a
+// AllocationChecker is the submit-time allocation check over the same
+// tables, policy and default allocation.
+func (s *Source) AllocationChecker() *allocation.Checker {
+	return &allocation.Checker{Store: s.o.Allocations, Policy: s.o.Policy, DefaultAmount: s.o.DefaultAllocation, Actor: "htcondor-iri"}
+}
+
+// allocation is project's allocation in force now, if any.
+func (s *Source) allocation(ctx context.Context, project string) (allocation.Allocation, bool, error) {
+	a, ok, err := s.o.Allocations.ActiveOrDefault(ctx, project, s.o.DefaultAllocation, "htcondor-iri")
+	if err != nil {
+		return a, false, s.mirrorErr(err)
 	}
-	return s.o.DefaultAllocation
+	return a, ok, nil
 }
 
-func (s *Source) allocationID(project string) string {
-	return s.derive("allocation", project, "compute")
-}
-
-func (s *Source) entry(alloc float64, u usage) api.AllocationEntry {
+func (s *Source) entry(ctx context.Context, a allocation.Allocation, u allocation.Usage) api.AllocationEntry {
+	limit := s.o.Policy.Limit(a)
 	attrs := map[string]any{
-		"basis":      s.basis(),
-		"core_hours": round(u.CoreHours),
-		"job_hours":  round(u.JobHours),
-		"jobs":       u.Jobs,
+		"basis":              s.o.Policy.Rule.Basis(),
+		"core_hours":         allocation.Round(u.CoreHours),
+		"job_hours":          allocation.Round(u.JobHours),
+		"jobs":               u.Jobs,
+		"running_jobs":       u.RunningJobs,
+		"running_node_hours": allocation.Round(u.RunningNodeHours),
+		"valid_from":         a.ValidFrom.Format(time.RFC3339),
+		"limit":              allocation.Round(limit),
+		"remaining":          allocation.Round(limit - u.NodeHours),
 	}
-	if u.Truncated {
-		attrs["truncated"] = true
+	if u.Adjustments != 0 {
+		attrs["adjustments"] = allocation.Round(u.Adjustments)
+	}
+	if a.ValidUntil != nil {
+		attrs["valid_until"] = a.ValidUntil.Format(time.RFC3339)
+	}
+	if cp, err := s.o.Allocations.Checkpoint(ctx); err == nil && !cp.LastPass.IsZero() {
+		attrs["as_of"] = cp.LastPass.Format(time.RFC3339)
 	}
 	return api.AllocationEntry{
-		Allocation: alloc,
-		Usage:      s.nodeHours(u),
+		Allocation: a.Amount,
+		Usage:      allocation.Round(u.NodeHours),
 		Unit:       UnitNodeHours,
 		Attributes: &attrs,
 	}
@@ -420,18 +367,18 @@ func (s *Source) ProjectAllocations(ctx context.Context, p principal.Principal, 
 	if err != nil {
 		return nil, err
 	}
-	alloc := s.allocation(projectID)
-	if alloc <= 0 {
-		return []iri.ProjectAllocation{}, nil
+	a, ok, err := s.allocation(ctx, projectID)
+	if err != nil || !ok {
+		return []iri.ProjectAllocation{}, err
 	}
-	u, err := s.projectUsage(ctx, projectID)
+	u, err := s.o.Allocations.AllocationUsage(ctx, a, "")
 	if err != nil {
-		return nil, err
+		return nil, s.mirrorErr(err)
 	}
 	return []iri.ProjectAllocation{{
 		Allocation: api.ProjectAllocation{
-			Id:      s.allocationID(projectID),
-			Entries: []api.AllocationEntry{s.entry(alloc, u)},
+			Id:      a.ID,
+			Entries: []api.AllocationEntry{s.entry(ctx, a, u)},
 		},
 		CapabilityID: s.capID,
 	}}, nil
@@ -443,17 +390,20 @@ func (s *Source) UserAllocations(ctx context.Context, p principal.Principal, pro
 	if err != nil {
 		return nil, err
 	}
-	alloc := s.allocation(projectID)
-	if alloc <= 0 || projectAllocationID != s.allocationID(projectID) {
-		return nil, iri.NotFound("No project allocation %q.", projectAllocationID)
-	}
-	d, err := s.user(ctx, p.LocalUser)
+	a, ok, err := s.allocation(ctx, projectID)
 	if err != nil {
 		return nil, err
+	}
+	if !ok || projectAllocationID != a.ID {
+		return nil, iri.NotFound("No project allocation %q.", projectAllocationID)
+	}
+	u, err := s.o.Allocations.AllocationUsage(ctx, a, p.LocalUser)
+	if err != nil {
+		return nil, s.mirrorErr(err)
 	}
 	return []api.UserAllocation{{
 		Id:      s.derive("user-allocation", projectID, "compute", p.LocalUser),
 		UserId:  p.LocalUser,
-		Entries: []api.AllocationEntry{s.entry(alloc, d.usage[strings.ToLower(projectID)])},
+		Entries: []api.AllocationEntry{s.entry(ctx, a, u)},
 	}}, nil
 }

@@ -6,6 +6,7 @@
 # SUITE                 what runs
 #   firsttests          test/firsttests/ap/run.sh (env.sh up/down around it)
 #   status-account      test/env/ap/status-account-test.sh (env.sh up/down around it)
+#   allocation          test/env/ap/allocation-test.sh (env.sh up/down around it)
 #   compute             test/integration/compute/run.sh
 #   tasks               test/integration/tasks/run.sh
 #   offhost             test/offhost/ap/run.sh
@@ -76,6 +77,15 @@ status-account)
 	"$apenv" up || rc=$?
 	if ((rc == 0)); then
 		"$root/test/env/ap/status-account-test.sh" 2>&1 | tee "$out/status-account.txt"
+		rc=${PIPESTATUS[0]}
+	fi
+	ap_logs iri-ap-ap
+	"$apenv" down >/dev/null 2>&1 || true
+	;;
+allocation)
+	"$apenv" up || rc=$?
+	if ((rc == 0)); then
+		"$root/test/env/ap/allocation-test.sh" 2>&1 | tee "$out/allocation.txt"
 		rc=${PIPESTATUS[0]}
 	fi
 	ap_logs iri-ap-ap

@@ -481,3 +481,19 @@ func TestAccountProjectMap(t *testing.T) {
 		t.Error("a relative path was accepted")
 	}
 }
+
+// TestMappingURLReplacesMapFiles: a provider with MAPPING_URL needs no
+// mapfile or project map.
+func TestMappingURLReplacesMapFiles(t *testing.T) {
+	c, err := FromParams(with(minimal(), "IRI_AUTH_PROVIDERS", "ci kc",
+		"IRI_AUTH_ci_TYPE", "oidc", "IRI_AUTH_ci_ISSUER", "https://cilogon.org", "IRI_AUTH_ci_AUDIENCE", "a",
+		"IRI_AUTH_ci_MAPPING_URL", "https://mapper.example.com/map",
+		"IRI_AUTH_kc_TYPE", "amsc_keycard", "IRI_AUTH_kc_ISSUER", "https://keycard.example.com", "IRI_AUTH_kc_AUDIENCE", "a",
+		"IRI_AUTH_kc_MAPPING_URL", "https://mapper.example.com/map"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.AuthProviders) != 2 || c.AuthProviders[0].MappingURL == "" || c.AuthProviders[1].MappingURL == "" {
+		t.Fatalf("%+v", c.AuthProviders)
+	}
+}

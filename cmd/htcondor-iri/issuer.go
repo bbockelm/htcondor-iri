@@ -387,6 +387,9 @@ func printCEConfig(w io.Writer, cfg *config.Config, mapfileOnly bool) {
 `, tableOwners(cfg), ceStartLocalUniverse(cfg.Tasks.Executable), line, cfg.Issuer.URL, cfg.Tasks.Executable)
 }
 
+// ownedTables are htcondordb's tables only the server's identity writes.
+var ownedTables = []string{"iri_incidents", "iri_events", "iri_allocations", "iri_allocation_changes", "iri_usage_ledger", "iri_usage_running"}
+
 // packagedServiceUser is the account the package's 60-htcondor-iri.conf
 // gives htcondordb's iri_* tables to.
 const packagedServiceUser = "htcondor-iri"
@@ -398,6 +401,9 @@ func tableOwners(cfg *config.Config) string {
 	if cfg.Issuer.ServiceUser == packagedServiceUser {
 		return ""
 	}
-	return fmt.Sprintf("HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = %[1]s@$(UID_DOMAIN)\n"+
-		"HTCONDORDB_TABLE_IRI_EVENTS_OWNER = %[1]s@$(UID_DOMAIN)\n", cfg.Issuer.ServiceUser)
+	var b strings.Builder
+	for _, t := range ownedTables {
+		fmt.Fprintf(&b, "HTCONDORDB_TABLE_%s_OWNER = %s@$(UID_DOMAIN)\n", strings.ToUpper(t), cfg.Issuer.ServiceUser)
+	}
+	return b.String()
 }

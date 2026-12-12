@@ -137,17 +137,26 @@ func buildAccount(cfg *config.Config, conn *conditionalConn, log *slog.Logger) (
 			}
 			pm = m
 		}
-		return htcacct.New(htcacct.Options{
+		st, mirror := allocationTables(cfg, conn.c)
+		st.Seed = cfg.AccountAllocations
+		src, err := htcacct.New(htcacct.Options{
 			Mirror:             htcacct.LocatorMirror{Locator: conn.c.Mirror()},
 			ProjectMap:         pm,
 			Attribute:          cfg.AccountAttribute,
 			IDNamespace:        cfg.Facility.ID,
 			ComputeDescription: computeDescription(cfg),
-			CoresPerNode:       cfg.AccountCoresPerNode,
-			Allocations:        cfg.AccountAllocations,
+			Allocations:        st,
+			Policy:             cfg.Policy(),
 			DefaultAllocation:  cfg.AccountDefaultAllocation,
 			HistoryLimit:       cfg.AccountHistoryLimit,
 		})
+		if err != nil {
+			return nil, err
+		}
+		if err := startReconciler(cfg, conn.c, st, mirror, log); err != nil {
+			return nil, err
+		}
+		return src, nil
 	case config.AccountSlurm:
 		src := slurmacct.New(slurmacct.Options{IDNamespace: cfg.Facility.ID, ComputeDescription: computeDescription(cfg)})
 		if err := src.Check(); err != nil {
