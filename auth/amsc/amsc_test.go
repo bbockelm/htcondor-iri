@@ -125,6 +125,7 @@ func TestKeycardRefused(t *testing.T) {
 		{"alg none", kc(func(t *tokenissuer.Token) { t.Bad = tokenissuer.AlgNone }), jwtauth.ErrAlgorithm},
 		{"HS256 keyed with the public key", kc(func(t *tokenissuer.Token) { t.Bad = tokenissuer.HS256PublicKey }), jwtauth.ErrAlgorithm},
 		{"unknown kid", kc(func(t *tokenissuer.Token) { t.Bad = tokenissuer.UnknownKid }), jwtauth.ErrUnknownKey},
+		{"known kid, wrong key", kc(func(t *tokenissuer.Token) { t.Bad = tokenissuer.WrongKey }), jwtauth.ErrSignature},
 		{"no sub", kc(func(t *tokenissuer.Token) { t.Subject = "" }), amsc.ErrMissingClaim},
 		{"no project", kc(func(t *tokenissuer.Token) { t.Project = "" }), amsc.ErrMissingClaim},
 		{"project not a string", kc(func(t *tokenissuer.Token) {

@@ -4,7 +4,7 @@
 //	iri-test-issuer serve -listen 127.0.0.1:8900 -keys keys.json [-tls-self-signed -tls-ca-out ca.pem]
 //	                      [-dns-listen 127.0.0.1:8953 -zone revoked.test] [-issuer-url URL]
 //	iri-test-issuer mint  -keys keys.json -iss URL -aud AUD -sub SUB [-project P] [-jti J]
-//	                      [-ttl 10m] [-claim k=v ...] [-bad expired|not-yet-valid|alg-none|hs256-pubkey|unknown-kid|no-exp]
+//	                      [-ttl 10m] [-claim k=v ...] [-bad expired|not-yet-valid|alg-none|hs256-pubkey|unknown-kid|wrong-key|no-exp]
 //	iri-test-issuer dnsname -iss URL -jti J [-zone revoked.test]
 //
 // serve creates the key file if it does not exist, so mint run separately

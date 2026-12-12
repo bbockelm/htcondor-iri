@@ -220,10 +220,13 @@ const (
 	UnknownKid Bad = "unknown-kid"
 	// NoExpiry omits exp.
 	NoExpiry Bad = "no-exp"
+	// WrongKey is signed by a key the JWKS never publishes but carries the
+	// active key's kid.
+	WrongKey Bad = "wrong-key"
 )
 
 // BadKinds lists every Bad except Good.
-var BadKinds = []Bad{Expired, NotYetValid, AlgNone, HS256PublicKey, UnknownKid, NoExpiry}
+var BadKinds = []Bad{Expired, NotYetValid, AlgNone, HS256PublicKey, UnknownKid, WrongKey, NoExpiry}
 
 // Token describes a token to mint.
 type Token struct {
@@ -351,12 +354,16 @@ func (i *Issuer) Sign(claims map[string]any, bad Bad) (string, error) {
 		}
 		pemBytes := pemEncode("PUBLIC KEY", der)
 		return sign(claims, jose.SigningKey{Algorithm: jose.HS256, Key: pemBytes}, key.KeyID)
-	case UnknownKid:
+	case UnknownKid, WrongKey:
 		stray, err := GenerateKey(key.Algorithm)
 		if err != nil {
 			return "", err
 		}
-		return sign(claims, jose.SigningKey{Algorithm: jose.SignatureAlgorithm(stray.Algorithm), Key: stray.Key}, stray.KeyID)
+		kid := stray.KeyID
+		if bad == WrongKey {
+			kid = key.KeyID
+		}
+		return sign(claims, jose.SigningKey{Algorithm: jose.SignatureAlgorithm(stray.Algorithm), Key: stray.Key}, kid)
 	}
 	return sign(claims, jose.SigningKey{Algorithm: jose.SignatureAlgorithm(key.Algorithm), Key: key.Key}, key.KeyID)
 }

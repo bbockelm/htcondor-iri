@@ -114,6 +114,7 @@ func TestRefused(t *testing.T) {
 		{"alg none", "literal-sub", func(t *tokenissuer.Token) { t.Bad = tokenissuer.AlgNone }, jwtauth.ErrAlgorithm},
 		{"HS256 with the public key", "literal-sub", func(t *tokenissuer.Token) { t.Bad = tokenissuer.HS256PublicKey }, jwtauth.ErrAlgorithm},
 		{"unknown kid", "literal-sub", func(t *tokenissuer.Token) { t.Bad = tokenissuer.UnknownKid }, jwtauth.ErrUnknownKey},
+		{"known kid, wrong key", "literal-sub", func(t *tokenissuer.Token) { t.Bad = tokenissuer.WrongKey }, jwtauth.ErrSignature},
 	}
 	ran := 0
 	for _, c := range cases {

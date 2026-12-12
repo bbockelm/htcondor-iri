@@ -309,6 +309,7 @@ func TestBadTokensRefused(t *testing.T) {
 		tokenissuer.AlgNone:        ErrAlgorithm,
 		tokenissuer.HS256PublicKey: ErrAlgorithm,
 		tokenissuer.UnknownKid:     ErrUnknownKey,
+		tokenissuer.WrongKey:       ErrSignature,
 		tokenissuer.NoExpiry:       ErrNoExpiry,
 	}
 	for _, bad := range tokenissuer.BadKinds {
