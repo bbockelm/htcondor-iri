@@ -96,13 +96,13 @@ def model_summary(data):
     return {"type": type(data).__name__}
 
 
-def call(op_id: str, fn, *fargs, record=True, **fkw):
+def call(op_id: str, fn, *fargs, record=True, step=None, **fkw):
     """Call one generated method (its *_with_http_info form); return the parsed data or None."""
     client.last = None
     rec = {"operationId": op_id}
     data = None
     try:
-        resp = fn(*fargs, _headers={"X-Harness-Step": op_id}, **fkw)
+        resp = fn(*fargs, _headers={"X-Harness-Step": step or op_id}, **fkw)
         data = resp.data
         rec.update(outcome="ok", status=resp.status_code, model=model_summary(data))
     except ApiException as exc:
@@ -158,7 +158,7 @@ def wait_task(op_id: str, submit):
     deadline = time.monotonic() + args.task_timeout
     task, interval = None, 0.2
     while time.monotonic() < deadline:
-        task = call("getTask", apis["Task"].get_task_with_http_info, task_id)
+        task = call("getTask", apis["Task"].get_task_with_http_info, task_id, step=f"getTask:{op_id}")
         if task is None:
             break
         status = task.status.value if hasattr(task.status, "value") else task.status

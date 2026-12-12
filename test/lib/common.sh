@@ -74,10 +74,16 @@ ensure_venv() {
 	echo "$venv"
 }
 
-# new_run_dir KIND -> a fresh, timestamped output directory under $HCACHE/runs.
+# new_run_dir KIND -> a fresh, timestamped output directory under $HCACHE/runs,
+# or $IRI_HARNESS_RUN_DIR when set (it must not exist yet, or be empty).
 new_run_dir() {
 	local d
-	d="$HCACHE/runs/$1-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+	if [ -n "${IRI_HARNESS_RUN_DIR:-}" ]; then
+		d=$IRI_HARNESS_RUN_DIR
+		[ ! -e "$d" ] || [ -z "$(ls -A "$d")" ] || die "run dir $d is not empty"
+	else
+		d="$HCACHE/runs/$1-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+	fi
 	mkdir -p "$d"
 	echo "$d"
 }
