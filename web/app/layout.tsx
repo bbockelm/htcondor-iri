@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 
 import { Nav } from '@/components/Nav';
+import { ServiceBanner } from '@/components/ServiceBanner';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -14,6 +15,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     <html lang="en">
       <body>
         <Nav />
+        <ServiceBanner />
         <main>{children}</main>
       </body>
     </html>

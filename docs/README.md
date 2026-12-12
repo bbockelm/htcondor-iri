@@ -28,6 +28,7 @@ For the administrators of an AP or CE.
 - [Accounts and projects](operating/accounts.md): projects, allocations and usage.
 - [Allocations](operating/allocations.md): allocation and usage tables, the reconciler, enforcement, the `htcondor-iri allocation` commands.
 - [Incidents and events](operating/incidents.md): the `htcondor-iri incident` and `event` commands.
+- [Admin actions](operating/admin-actions.md): read-only and maintenance modes, incidents, events and resource status from the API, the CLI and the web interface.
 - [Web interface](operating/web-interface.md): browser login, users' activity, the admin views.
 - [Monitoring](operating/monitoring.md): Prometheus metrics at `/metrics`, their persistence in htcondordb, and the dashboards.
 - [Configuration reference](operating/configuration.md): every `IRI_*` knob.
@@ -42,6 +43,7 @@ The design notes are in the repository on GitHub.
 - [Design](https://github.com/bbockelm/htcondor-iri/blob/main/docs/design_notes/DESIGN.md): architecture, behavior and the test plan.
 - [Allocations in htcondordb](https://github.com/bbockelm/htcondor-iri/blob/main/docs/design_notes/allocations.md): the ledger, the reconciler and the policy.
 - [The web interface and the API](https://github.com/bbockelm/htcondor-iri/blob/main/docs/design_notes/web-interface.md): session tokens, live updates, test jobs, submit and files.
+- [Admin actions](https://github.com/bbockelm/htcondor-iri/blob/main/docs/design_notes/admin-actions.md): one operation layer for the API, the CLI and the web interface; the service mode.
 
 ## Example values
 

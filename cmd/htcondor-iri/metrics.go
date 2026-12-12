@@ -129,7 +129,7 @@ func metricsRoute(next, protected http.Handler) http.Handler {
 
 // metricsAccess is who reads /metrics on the API's listener.
 func (s *server) metricsAccess(cfg *config.Config, auths []principal.Authenticator) metrics.Access {
-	return metrics.Access{Token: s.rp.metricsToken, Authenticators: auths, Admins: cfg.Web.Admins}
+	return metrics.Access{Token: s.rp.metricsToken, Authenticators: auths, Admins: cfg.Admins}
 }
 
 // probeAll probes the schedd and htcondordb, for the daemon ad and the

@@ -267,6 +267,10 @@ type Config struct {
 	TestTokensLocalOnly bool
 	// Web configures the browser interface (IRI_WEB_*).
 	Web Web
+	// Admins (IRI_ADMINS) are the local accounts allowed the admin
+	// operations: the API's under /api/v2/x-htcondor/admin, with any
+	// accepted token, and the web interface's admin pages.
+	Admins []string
 	// Metrics configures the Prometheus metrics (IRI_METRICS_*).
 	Metrics Metrics
 
@@ -536,6 +540,7 @@ func FromParams(p Params) (*Config, error) {
 	c.Tasks = r.tasks()
 	c.Issuer = readIssuer(&r, c)
 	c.Web = r.web(c)
+	c.Admins = r.admins(c)
 	c.Metrics = r.metrics()
 
 	if len(r.errs) > 0 {

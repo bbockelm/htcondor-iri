@@ -55,3 +55,12 @@ pre:where(:not(.swagger-ui *)) { background: var(--panel); padding: 0.75rem; ove
 .form-row label { min-width: 8rem; }
 .drop { border-style: dashed; }
 .drop.over { border-color: var(--accent); background: #eef4fc; }
+.banner { padding: 0.6rem 1.5rem; background: #fdf3e1; border-bottom: 1px solid var(--warn); color: var(--fg); }
+.banner[data-mode='maintenance'] { background: #fbe9e7; border-bottom-color: var(--bad); }
+.state-read-only, .state-maintenance { color: var(--warn); border-color: var(--warn); }
+.state-normal { color: var(--ok); border-color: var(--ok); }
+button.secondary:where(:not(.swagger-ui *)) { background: #fff; color: var(--accent); }
+.modal { position: fixed; inset: 0; background: rgba(29, 35, 48, 0.4); display: flex; align-items: center; justify-content: center; z-index: 10; }
+.modal .panel { max-width: 32rem; background: var(--bg); box-shadow: 0 4px 24px rgba(0, 0, 0, 0.2); }
+.check { margin-right: 1rem; white-space: nowrap; }
+details.panel summary { cursor: pointer; font-weight: 600; padding: 0.25rem 0; }

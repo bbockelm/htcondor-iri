@@ -16,7 +16,8 @@ Names in the list knobs (`IRI_COMPUTE_RESOURCES`, `IRI_FILESYSTEMS`, `IRI_AUTH_P
 | `IRI_SERVICE_USER` | co-located: `condor`; off-host: `htcondor-iri` | The server's own local account: started as root, it runs with this account's user and group as its effective ids and root as its saved user id, as HTCondor's daemons do; and its identity toward htcondordb, which owns the iri_* tables. *Restart.* |
 | `IRI_DROP_PRIVILEGES` | `true` | Started as root on Linux, the server reads what needs root and then runs as `IRI_SERVICE_USER` with root saved. `false` keeps root. *Restart.* |
 | `IRI_STATE_DIR` | co-located: `$(SPOOL)/iri`; off-host: `/var/lib/htcondor-iri` | The web interface's sessions and, off-host, the issuer's keystore, `issuer.json`. *Restart.* |
-| `IRI_STATUS_STORE` | `htcondordb` | Where incidents and events are kept: `htcondordb`, or `memory` (lost on restart; for development). *Restart.* |
+| `IRI_STATUS_STORE` | `htcondordb` | Where incidents, events, the service mode and resource status overrides are kept: `htcondordb`, or `memory` (lost on restart, out of the CLI's reach; for development). *Restart.* |
+| `IRI_ADMINS` | | Local accounts allowed the admin operations: the API's under `/api/v2/x-htcondor/admin/`, with any accepted token, and the web interface's admin pages ([Admin actions](admin-actions.md)). |
 
 ## Daemon
 
@@ -238,7 +239,7 @@ Read only with `IRI_WEB_ENABLE = true` ([Web interface](web-interface.md)).
 | `IRI_WEB_CLIENT_ID` | required | The OAuth2 client registered with that issuer, with redirect URI `IRI_PUBLIC_URL` + `/login/callback`. |
 | `IRI_WEB_CLIENT_SECRET_FILE` | | Absolute path of a file holding the client's secret. Read as root at start. Empty: a public client. *Restart.* |
 | `IRI_WEB_SCOPES` | `openid` | Scopes requested at login, a list; must include `openid`. |
-| `IRI_WEB_ADMINS` | | Local accounts that see the admin views. |
+| `IRI_WEB_ADMINS` | | Former name of `IRI_ADMINS`, read when `IRI_ADMINS` is not set. |
 | `IRI_WEB_SESSION_LIFETIME` | `28800` | How long a login lasts. |
 | `IRI_WEB_ACTIVITY_WINDOW` | `1209600` | How far back the activity pages read history: the jobs that left the queue within it. |
 
@@ -275,7 +276,7 @@ The package's `60-htcondor-iri.conf` sets `IRI` and `IRI_ARGS`.
 | `AUTH_SSL_SERVER_CERTFILE`, `AUTH_SSL_SERVER_KEYFILE` | server's host | The host's certificate, served when `IRI_TLS_CERTIFICATE_FILE` and `IRI_TLS_KEY_FILE` are unset. |
 | `COLLECTOR_HOST` | server's host | Where the schedd and htcondordb are located. |
 | `SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY` | schedd's host | Optional: `1` brings job states to htcondordb within a second ([htcondordb](htcondordb.md)). |
-| `HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER`, `HTCONDORDB_TABLE_IRI_EVENTS_OWNER`, `HTCONDORDB_TABLE_IRI_ALLOCATIONS_OWNER`, `HTCONDORDB_TABLE_IRI_ALLOCATION_CHANGES_OWNER`, `HTCONDORDB_TABLE_IRI_USAGE_LEDGER_OWNER`, `HTCONDORDB_TABLE_IRI_USAGE_RUNNING_OWNER`, `HTCONDORDB_TABLE_IRI_METRICS_OWNER` | schedd's host | `htcondor-iri@$(UID_DOMAIN)`, set by the package's `60-htcondor-iri.conf` ([htcondordb](htcondordb.md), [Allocations](allocations.md#tables)). |
+| `HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER`, `HTCONDORDB_TABLE_IRI_EVENTS_OWNER`, `HTCONDORDB_TABLE_IRI_SERVICE_OWNER`, `HTCONDORDB_TABLE_IRI_ALLOCATIONS_OWNER`, `HTCONDORDB_TABLE_IRI_ALLOCATION_CHANGES_OWNER`, `HTCONDORDB_TABLE_IRI_USAGE_LEDGER_OWNER`, `HTCONDORDB_TABLE_IRI_USAGE_RUNNING_OWNER`, `HTCONDORDB_TABLE_IRI_METRICS_OWNER` | schedd's host | `htcondor-iri@$(UID_DOMAIN)`, set by the package's `60-htcondor-iri.conf` ([htcondordb](htcondordb.md), [Allocations](allocations.md#tables)). |
 | `START_LOCAL_UNIVERSE` | CE | Admits the task jobs ([HTCondor-CE](ce.md#let-task-jobs-run-in-the-local-universe)), and off-host the route-check jobs ([Off-host](offhost.md#on-the-ce)). |
 | `CERTIFICATE_MAPFILE`, `SCITOKENS_SERVER_AUDIENCE` | AP, off-host | Trust the issuer ([Off-host](offhost.md#on-the-ap)). |
 | `SCITOKENS_SERVER_AUDIENCE`, `HTCONDORDB.SEC_DEFAULT_AUTHENTICATION_METHODS` | CE, off-host | Trust the issuer; the mapfile line goes in `/etc/condor-ce/mapfiles.d/` ([Off-host](offhost.md#on-the-ce)). |

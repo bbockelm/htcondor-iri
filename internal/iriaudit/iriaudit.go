@@ -1,7 +1,8 @@
 // Package iriaudit records the server's state-changing actions as
 // application events in the daemon's audit journal (golang-htcondor's
 // audit package): job and task changes, refused tokens, minted tokens,
-// issuer keys, incident and event changes, and the privilege drop.
+// issuer keys, incident, event, resource status and service mode changes,
+// and the privilege drop.
 //
 // No event carries a token, a key or a request body. An event names the
 // mapped local user (Actor and Target), the token's issuer and subject and
@@ -38,6 +39,8 @@ const (
 	IssuerKey         = "app.iri.issuer.key"
 	Incident          = "app.iri.incident"
 	StatusEvent       = "app.iri.event"
+	Mode              = "app.iri.mode"
+	ResourceStatus    = "app.iri.resource.status"
 	Allocation        = "app.iri.allocation"
 	PrivilegesDropped = "app.iri.privileges.dropped"
 	TestKey           = "app.iri.testkey"

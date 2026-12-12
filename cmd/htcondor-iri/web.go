@@ -114,7 +114,7 @@ func buildWeb(cfg *config.Config, chain *auth.Chain, conn *conditionalConn, st i
 	if webui.DistFS() == nil {
 		log.Warn("IRI_WEB_ENABLE: this binary carries no web pages (build it with make build); only login and /web/api are served")
 	}
-	log.Info("web interface", "provider", cfg.Web.Provider, "client_id", cfg.Web.ClientID, "admins", cfg.Web.Admins)
+	log.Info("web interface", "provider", cfg.Web.Provider, "client_id", cfg.Web.ClientID, "admins", cfg.Admins)
 	return s, nil
 }
 
@@ -123,6 +123,7 @@ func buildWeb(cfg *config.Config, chain *auth.Chain, conn *conditionalConn, st i
 // the chain and the status backend alone keeps the running interface.
 type webKey struct {
 	Web       config.Web
+	Admins    []string
 	PublicURL string
 	Facility  string
 	Resources []config.ResourceSummary
@@ -135,7 +136,7 @@ type webKey struct {
 
 func webKeyOf(cfg *config.Config) webKey {
 	return webKey{
-		Web: cfg.Web, PublicURL: cfg.PublicURL, Facility: cfg.Facility.Name, Resources: cfg.Resources(), Docs: webui.DocsValues(cfg),
+		Web: cfg.Web, Admins: cfg.Admins, PublicURL: cfg.PublicURL, Facility: cfg.Facility.Name, Resources: cfg.Resources(), Docs: webui.DocsValues(cfg),
 		Limits:    webui.Limits{Upload: cfg.Tasks.UploadLimit, Download: cfg.Tasks.DownloadLimit, View: cfg.Tasks.ViewLimit},
 		MultiNode: cfg.CE.MultiNode, Backend: cfg.Backend,
 	}

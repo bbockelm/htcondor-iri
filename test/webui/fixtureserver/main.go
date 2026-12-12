@@ -29,7 +29,8 @@ import (
 
 	"github.com/bbockelm/htcondor-iri/api"
 	"github.com/bbockelm/htcondor-iri/auth"
-	"github.com/bbockelm/htcondor-iri/backend/memstatus"
+	"github.com/bbockelm/htcondor-iri/backend/status"
+	"github.com/bbockelm/htcondor-iri/internal/admin"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/metrics"
 	"github.com/bbockelm/htcondor-iri/iri"
@@ -89,14 +90,29 @@ func run(cfgFile, fixFile string) error {
 	if err != nil {
 		return err
 	}
-	st := memstatus.New()
-	start := time.Now().Add(-2 * time.Hour)
-	end := time.Now().Add(-time.Hour)
-	name, desc := "Scheduled maintenance", "The schedd was restarted."
-	st.PutIncident(iri.Incident{Incident: api.Incident{
-		Id: "fixture-incident", Name: &name, Description: &desc, Start: start, End: &end,
+	// Incidents, events, the mode and the overrides in memory, as
+	// IRI_STATUS_STORE = memory keeps them, with the admin operations.
+	db := store.New(store.NewMemory())
+	start := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	end := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := db.PutIncident(context.Background(), store.Incident{
+		ID: "fixture-incident", Name: "Scheduled maintenance", Description: "The schedd was restarted.", Start: start, End: &end,
 		Status: api.Down, Type: api.Planned, Resolution: api.ResolutionCompleted, LastModified: end,
-	}})
+	}); err != nil {
+		return err
+	}
+	st, err := status.New(status.Options{Store: db, Logger: log})
+	if err != nil {
+		return err
+	}
+	var resources []admin.Resource
+	for _, r := range cfg.Resources() {
+		resources = append(resources, admin.Resource{ID: r.ID, Name: r.Name, Kind: r.Kind})
+	}
+	adm, err := admin.New(admin.Options{Store: db, Resources: resources, OnChange: st.Invalidate, Logger: log})
+	if err != nil {
+		return err
+	}
 
 	o, err := webui.FromConfig(cfg, chain)
 	if err != nil {
@@ -131,6 +147,9 @@ func run(cfgFile, fixFile string) error {
 		Status:         st,
 		Compute:        compute,
 		Account:        fakecompute.Account{},
+		Extensions:     adm.Extensions(),
+		Admins:         func(p principal.Principal) bool { return admin.IsAdmin(cfg.Admins, p) },
+		WriteGate:      adm.WriteGate,
 		Logger:         log,
 	})
 	m.SetWebGauges(web.ActiveSessions, web.ActiveStreams)

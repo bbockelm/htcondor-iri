@@ -62,7 +62,7 @@ func FromConfig(cfg *config.Config, chain *auth.Chain) (Options, error) {
 			Scopes:       w.Scopes,
 			RedirectURL:  w.RedirectURL(cfg.PublicURL),
 		},
-		Admins:          w.Admins,
+		Admins:          cfg.Admins,
 		SessionLifetime: w.SessionLifetime,
 		SessionFile:     filepath.Join(cfg.StateDir, SessionFileName),
 		Limits:          Limits{Upload: cfg.Tasks.UploadLimit, Download: cfg.Tasks.DownloadLimit, View: cfg.Tasks.ViewLimit},

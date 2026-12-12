@@ -172,7 +172,7 @@ IRI_STATE_DIR = /var/lib/htcondor-iri   # off-host only: the issuer keystore
 
 Resource ids are UUIDv5 values derived from the facility short name and the resource's configured name, so they survive restarts and reinstalls. `htcondor-iri config check` prints them.
 
-Static facts come from configuration. Facts that operators change while the service runs (incidents and events) live in htcondordb and are managed with the CLI.
+Static facts come from configuration. Facts that operators change while the service runs (incidents, events, the service mode and resource status overrides) live in htcondordb and are managed with the CLI, the API's admin operations or the web interface ([admin actions](admin-actions.md)).
 
 ### 3.5 State
 
@@ -184,6 +184,7 @@ Static facts come from configuration. Facts that operators change while the serv
 | Idempotency keys | `IdempotencyKey` job attribute; the live queue, and history from htcondordb | The guard golang-htcondor already ships (section 4.10). |
 | Job and task reads (status, history, listings, usage) | htcondordb mirror | No schedd load from polling clients. |
 | Incidents, events | htcondordb tables `iri_incidents`, `iri_events` | Changed at runtime by operators. |
+| Service mode, resource status overrides | htcondordb table `iri_service` ([admin actions](admin-actions.md)) | Changed at runtime by operators; shared by every server process. |
 | Allocations, usage ledger | htcondordb tables `iri_allocations`, `iri_allocation_changes`, `iri_usage_ledger`, `iri_usage_running` ([allocations](allocations.md)) | Changed by operators; usage folded in from history by the server. |
 | SciTokens issuer keys (off-host) | Local keystore on the IRI host, sealed | A secret that must survive restarts and must not be readable through htcondordb. |
 
@@ -191,7 +192,7 @@ Static facts come from configuration. Facts that operators change while the serv
 
 - The mirror lags the schedd by seconds. Client polling tolerates that; the idempotency guard does not, so it reads the live queue from the schedd and only history from the mirror.
 - htcondordb follows the schedd's job queue log. A submit is a durable commit and appears within a fraction of a second, but a status change is not: the schedd writes it out within `SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY` seconds (default 5). Every deployment's schedd should set `SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY = 1`, so a job's or task's new state reaches the mirror within about a second. The tasks backend still reads an unfinished task from the schedd.
-- The `iri_*` tables are owned by the server's identity (`condor` co-located, `htcondor-iri` off-host) with htcondordb's per-table owner knobs, `HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = condor@<domain>` and `HTCONDORDB_TABLE_IRI_EVENTS_OWNER = condor@<domain>`. Every other session is refused writes; reads are unchanged. Ownership only restricts: the server's identity still needs `WRITE` through `ALLOW_WRITE`. Without the owner knobs, any peer at `WRITE` could create, write or drop these tables, including the incidents shown on the public status page.
+- The `iri_*` tables are owned by the server's identity (`condor` co-located, `htcondor-iri` off-host) with htcondordb's per-table owner knobs, `HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = condor@<domain>`, `HTCONDORDB_TABLE_IRI_EVENTS_OWNER = condor@<domain>` and likewise for the others. Every other session is refused writes; reads are unchanged. Ownership only restricts: the server's identity still needs `WRITE` through `ALLOW_WRITE`. Without the owner knobs, any peer at `WRITE` could create, write or drop these tables, including the incidents shown on the public status page.
 - Secrets never go in htcondordb. Its encryption at rest covers stored data; a peer with `READ` access to a table gets its values back decrypted.
 
 **Encryption.** The only secrets htcondor-iri keeps are the SciTokens issuer's private keys, which exist only off-host (section 3.7). They live in a small JSON file, `issuer.json` in `IRI_STATE_DIR`, on the IRI host, sealed with the envelope scheme golang-htcondor already uses:
@@ -216,11 +217,13 @@ htcondor-iri serve                      # the HTTP service
 htcondor-iri config check               # validate IRI_* knobs, print resources and their ids
 htcondor-iri incident open|update|resolve|list
 htcondor-iri event add|list
+htcondor-iri mode show|normal|read-only|maintenance
+htcondor-iri resource list|status|clear
 htcondor-iri issuer list|rotate         # off-host: issuer keys, published in the JWKS
 htcondor-iri fsop <op>                  # run by task jobs; not for interactive use
 ```
 
-The incident and event subcommands write the htcondordb tables over dbrpc, authenticated as the `htcondor-iri` identity that owns them. `issuer` writes the local keystore. `config check` also warns about filesystem roots that `os.Root` cannot confine (section 4.9).
+The incident, event, mode and resource subcommands run the admin operations (`internal/admin`) against the htcondordb tables over dbrpc, authenticated as the `htcondor-iri` identity that owns them. `issuer` writes the local keystore. `config check` also warns about filesystem roots that `os.Root` cannot confine (section 4.9).
 
 ### 3.7 Deployment topologies
 

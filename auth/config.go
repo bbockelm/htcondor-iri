@@ -147,8 +147,10 @@ var ErrUnknownIssuer = errors.New("auth: no provider is configured for the token
 var ErrTestKeyPrivileged = errors.New("auth: a test token may not act as a privileged account")
 
 // privilegedAccounts are the accounts test tokens may not act as: root,
-// condor, the server's own account (IRI_SERVICE_USER) and the schedd's
-// queue super-users (QUEUE_SUPER_USERS), without their @domain.
+// condor, the server's own account (IRI_SERVICE_USER), the schedd's queue
+// super-users (QUEUE_SUPER_USERS), without their @domain, and the
+// server's administrators (IRI_ADMINS, or IRI_WEB_ADMINS when it is not
+// set).
 func privilegedAccounts(lookup Lookup) map[string]bool {
 	out := map[string]bool{"root": true, "condor": true}
 	svc := get(lookup, "IRI_SERVICE_USER")
@@ -161,6 +163,13 @@ func privilegedAccounts(lookup Lookup) map[string]bool {
 		if local != "" {
 			out[local] = true
 		}
+	}
+	admins, ok := lookup("IRI_ADMINS")
+	if !ok {
+		admins = get(lookup, "IRI_WEB_ADMINS")
+	}
+	for _, u := range splitList(admins) {
+		out[u] = true
 	}
 	return out
 }

@@ -10,11 +10,7 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/google/uuid"
-	"github.com/htcondor/golang-htcondor/audit"
-
-	"github.com/bbockelm/htcondor-iri/internal/daemoncmd"
-	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
+	"github.com/bbockelm/htcondor-iri/internal/admin"
 	"github.com/bbockelm/htcondor-iri/store"
 )
 
@@ -66,36 +62,14 @@ func eventAdd(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	ev := store.Event{ID: uuid.NewString(), Name: *name, Description: *desc, LastModified: e.now, IncidentID: *incident}
-	if ev.ResourceID, err = e.resourceID(*resource); err != nil {
+	in := admin.EventInput{Resource: *resource, Status: *st, Incident: *incident, Name: *name, Description: *desc}
+	if in.At, err = e.optTime(*at); err != nil {
 		return err
 	}
-	if ev.Status, err = oneOf("status", *st, store.Statuses); err != nil {
-		return err
+	ev, err := e.admin.AddEvent(e.ctx, e.caller(), in)
+	if err != nil {
+		return cliError(err)
 	}
-	if ev.OccurredAt, err = parseTime(*at, e.now); err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), cliTimeout)
-	defer cancel()
-	if ev.IncidentID != "" {
-		in, err := e.store.Incident(ctx, ev.IncidentID)
-		if err != nil {
-			return err
-		}
-		if ev.Name == "" {
-			ev.Name = in.Name
-		}
-	}
-	rep := daemoncmd.Event{Type: iriaudit.StatusEvent, Subject: ev.ID, Details: map[string]any{
-		"Action": "add", "Resource": ev.ResourceID, "Status": string(ev.Status), "Incident": ev.IncidentID,
-	}}
-	if err := e.store.PutEvents(ctx, ev); err != nil {
-		rep.Outcome, rep.Reason = audit.OutcomeFailure, "store_failed"
-		report(stderr, e.cfg, rep)
-		return err
-	}
-	report(stderr, e.cfg, rep)
 	fmt.Fprintln(stdout, ev.ID)
 	return nil
 }

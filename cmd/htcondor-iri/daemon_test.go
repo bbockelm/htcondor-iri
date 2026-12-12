@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,10 +27,12 @@ import (
 	htcconfig "github.com/htcondor/golang-htcondor/config"
 
 	"github.com/bbockelm/htcondor-iri/auth"
+	"github.com/bbockelm/htcondor-iri/internal/admin"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
 	"github.com/bbockelm/htcondor-iri/internal/metrics"
 	"github.com/bbockelm/htcondor-iri/iri"
+	"github.com/bbockelm/htcondor-iri/store"
 )
 
 // TestMain runs the command itself when a test starts the test binary as
@@ -404,14 +407,14 @@ func TestBuildKeepsWeb(t *testing.T) {
 	if second.web != first.web {
 		t.Error("a reconfig that changed nothing of the web interface rebuilt it")
 	}
-	knobs["IRI_WEB_ADMINS"] = "alice"
+	knobs["IRI_ADMINS"] = "alice"
 	_, third, err := s.build(load(), second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer third.web.Close()
 	if third.web == second.web || third.web == nil {
-		t.Error("a changed IRI_WEB_ADMINS kept the old web interface")
+		t.Error("a changed IRI_ADMINS kept the old web interface")
 	}
 	started := load()
 	knobs["IRI_WEB_ENABLE"] = "false"
@@ -444,6 +447,31 @@ func TestAugment(t *testing.T) {
 	for attr, want := range map[string]string{
 		"IriPublicURL": `"https://iri.example.org"`, "IriRequests": "3", "IriScheddReachable": "false",
 		"IriRestartNeeded": `"IRI_LISTEN"`, "IriRequestsThrottled": "0", "IriScheddCalls": "0",
+	} {
+		e, ok := ad.Lookup(attr)
+		if !ok || e.String() != want {
+			t.Errorf("%s = %v, want %s", attr, e, want)
+		}
+	}
+	if _, ok := ad.Lookup("IriServiceMode"); ok {
+		t.Error("IriServiceMode without admin operations")
+	}
+
+	// The service mode, its message and its until-time.
+	adm, err := admin.New(admin.Options{Store: store.New(store.NewMemory()), Logger: quiet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	until := time.Now().Add(time.Hour).Truncate(time.Second)
+	if _, err := adm.SetMode(context.Background(), admin.Caller{Surface: admin.SurfaceCLI, User: "root"},
+		admin.ModeInput{Mode: "read-only", Message: "Moving\n the   spool", Until: &until}); err != nil {
+		t.Fatal(err)
+	}
+	s.admin.Store(adm)
+	ad = classad.New()
+	s.augment(ad)
+	for attr, want := range map[string]string{
+		"IriServiceMode": `"read-only"`, "IriServiceMessage": `"Moving the spool"`, "IriServiceUntil": fmt.Sprint(until.Unix()),
 	} {
 		e, ok := ad.Lookup(attr)
 		if !ok || e.String() != want {

@@ -377,8 +377,8 @@ func TestIssuerScheddConfigCE(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("schedd-config with IRI_SERVICE_USER = iri: %d %s", code, errs)
 	}
-	if len(ownedTables) != 7 {
-		t.Errorf("%d owned tables, want 7", len(ownedTables))
+	if len(ownedTables) != 8 {
+		t.Errorf("%d owned tables, want 8", len(ownedTables))
 	}
 	for _, table := range ownedTables {
 		knob := "HTCONDORDB_TABLE_" + strings.ToUpper(table) + "_OWNER = "

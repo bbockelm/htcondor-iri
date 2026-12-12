@@ -1,20 +1,22 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
+	"github.com/htcondor/golang-htcondor/audit"
 	htcconfig "github.com/htcondor/golang-htcondor/config"
 
 	htcacct "github.com/bbockelm/htcondor-iri/account/htcondor"
 	"github.com/bbockelm/htcondor-iri/account/none"
 	"github.com/bbockelm/htcondor-iri/account/projectmap"
 	slurmacct "github.com/bbockelm/htcondor-iri/account/slurm"
-	"github.com/bbockelm/htcondor-iri/backend/memstatus"
 	"github.com/bbockelm/htcondor-iri/backend/status"
 	"github.com/bbockelm/htcondor-iri/condor"
+	"github.com/bbockelm/htcondor-iri/internal/admin"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/metrics"
 	"github.com/bbockelm/htcondor-iri/internal/privdrop"
@@ -77,50 +79,109 @@ func incidentStore(conn *condor.Conn) (*store.Store, error) {
 	return store.New(store.Mirror{Locator: conn.Mirror(), Gate: conn.MirrorGate()}), nil
 }
 
-// buildStatus returns the Status backend. With IRI_STATUS_STORE = memory,
-// or when htcondordb cannot be reached, it is the in-memory store with no
-// live probes (incidents are then lost on restart and the CLI cannot
-// reach them).
-func buildStatus(cfg *config.Config, conn *conditionalConn, log *slog.Logger) iri.Status {
-	if cfg.StatusStore == config.StatusStoreMemory {
-		log.Warn("IRI_STATUS_STORE = memory: incidents and events are kept in memory only")
-		return memstatus.New()
+// statusStore opens the htcondordb store of incidents, events, the mode
+// and the overrides; replaced in tests.
+var statusStore = func(conn *conditionalConn) (*store.Store, error) {
+	if conn.err != nil {
+		return nil, conn.err
 	}
-	st, err := incidentStore(conn.c)
-	if err == nil && conn.err != nil {
-		err = conn.err
+	return incidentStore(conn.c)
+}
+
+// statusParts are the status backend and the admin operations over the
+// same store.
+type statusParts struct {
+	status *status.Service
+	admin  *admin.Service
+	store  *store.Store
+	// memory: the store is in this process (IRI_STATUS_STORE = memory, or
+	// htcondordb unavailable at start), kept across reconfigs.
+	memory bool
+}
+
+// adminResources are cfg's resources for the admin operations.
+func adminResources(cfg *config.Config) []admin.Resource {
+	var out []admin.Resource
+	for _, r := range cfg.Resources() {
+		out = append(out, admin.Resource{ID: r.ID, Name: r.Name, Kind: r.Kind})
 	}
+	return out
+}
+
+// modeLoadTimeout bounds the first read of the service mode at start.
+const modeLoadTimeout = 5 * time.Second
+
+// buildStatus returns the Status backend and the admin operations. With
+// IRI_STATUS_STORE = memory, or when htcondordb cannot be reached, the
+// incidents, events, mode and overrides are kept in memory, with no live
+// probes (lost on restart; the CLI cannot reach them).
+//
+// prev is the running backend on a reconfig, zero at start: an in-memory
+// store is kept, with what it holds, and the mode prev knows stands until
+// the new backend reads the table.
+func buildStatus(cfg *config.Config, conn *conditionalConn, record func(context.Context, audit.AppEvent), log *slog.Logger, prev statusParts) statusParts {
+	var st *store.Store
+	memory := cfg.StatusStore == config.StatusStoreMemory || prev.memory
+	switch {
+	case prev.memory && prev.store != nil:
+		st = prev.store
+	case memory:
+		log.Warn("IRI_STATUS_STORE = memory: incidents, events and the service mode are kept in memory only")
+	default:
+		var err error
+		if st, err = statusStore(conn); err != nil {
+			log.Warn("htcondordb unavailable for incidents, events and the service mode; keeping them in memory", "error", err)
+			memory = true
+		}
+	}
+	opts := status.Options{IDNamespace: cfg.Facility.ID, Logger: log}
+	if memory {
+		if st == nil {
+			st = store.New(store.NewMemory())
+		}
+	} else {
+		for _, c := range cfg.Compute {
+			opts.Resources = append(opts.Resources, status.Resource{ID: c.ID, Kind: status.Compute})
+		}
+		for _, f := range cfg.Filesystems {
+			opts.Resources = append(opts.Resources, status.Resource{ID: f.ID, Kind: status.Filesystem, Root: f.Root})
+		}
+		if cfg.PelicanFederation != "" {
+			opts.Resources = append(opts.Resources, status.Resource{ID: cfg.PelicanResourceID(), Kind: status.Other})
+		}
+		if conn.c != nil {
+			opts.Compute = status.ScheddProbe(conn.c, cfg.Backend == config.BackendAP)
+		}
+		// Off-host, the server has no view of the roots.
+		if cfg.Topology == config.TopologyColocated {
+			opts.Filesystem = status.RootProbe()
+		}
+	}
+	opts.Store = st
+	svc, err := status.New(opts)
 	if err != nil {
-		log.Warn("htcondordb unavailable for incidents and events; keeping them in memory", "error", err)
-		return memstatus.New()
+		// Store is set: New cannot fail.
+		panic(err)
 	}
-	var resources []status.Resource
-	for _, c := range cfg.Compute {
-		resources = append(resources, status.Resource{ID: c.ID, Kind: status.Compute})
-	}
-	for _, f := range cfg.Filesystems {
-		resources = append(resources, status.Resource{ID: f.ID, Kind: status.Filesystem, Root: f.Root})
-	}
-	if cfg.PelicanFederation != "" {
-		resources = append(resources, status.Resource{ID: cfg.PelicanResourceID(), Kind: status.Other})
-	}
-	opts := status.Options{
-		Store:       st,
-		Resources:   resources,
-		Compute:     status.ScheddProbe(conn.c, cfg.Backend == config.BackendAP),
-		IDNamespace: cfg.Facility.ID,
-		Logger:      log,
-	}
-	// Off-host, the server has no view of the roots.
-	if cfg.Topology == config.TopologyColocated {
-		opts.Filesystem = status.RootProbe()
-	}
-	s, err := status.New(opts)
+	adm, err := admin.New(admin.Options{Store: st, Resources: adminResources(cfg), Record: record, OnChange: svc.Invalidate, Logger: log})
 	if err != nil {
-		log.Warn("status backend refused; keeping incidents in memory", "error", err)
-		return memstatus.New()
+		panic(err)
 	}
-	return s
+	ctx, cancel := context.WithTimeout(context.Background(), modeLoadTimeout)
+	defer cancel()
+	if prev.admin != nil {
+		adm.Seed(prev.admin)
+	}
+	if err := adm.Load(ctx); err != nil {
+		if prev.admin != nil {
+			log.Warn("the service mode cannot be read; keeping the one read before the reconfig", "error", err, "mode", adm.Mode().Mode)
+		} else {
+			log.Warn("the service mode cannot be read at start; serving as normal until it can", "error", err)
+		}
+	} else if m := adm.Mode(); m.Mode != store.ModeNormal {
+		log.Warn("service mode", "mode", m.Mode, "message", m.Message, "set_by", m.SetBy)
+	}
+	return statusParts{status: svc, admin: adm, store: st, memory: memory}
 }
 
 // buildAccount returns the Account backend for IRI_ACCOUNT_SOURCE, or nil

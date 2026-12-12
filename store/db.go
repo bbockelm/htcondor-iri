@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -11,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/PelicanPlatform/classad/classad"
+	"github.com/PelicanPlatform/classad/db"
 	"github.com/PelicanPlatform/classad/dbrpc"
 	"github.com/htcondor/golang-htcondor/webapi/dbmirror"
 
@@ -25,7 +27,11 @@ type Mirror struct {
 	Gate *ratelimit.Gate
 }
 
-var _ DB = Mirror{}
+var (
+	_ DB      = Mirror{}
+	_ Swapper = Mirror{}
+	_ Swapper = (*Memory)(nil)
+)
 
 // Query implements DB.
 func (m Mirror) Query(ctx context.Context, table, constraint string, limit int) ([]string, error) {
@@ -112,6 +118,63 @@ func (m Mirror) Write(ctx context.Context, table string, puts map[string]string,
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+// ReplaceIf implements Swapper, creating the table if it does not exist:
+// htcondordb's transactions are optimistic,
+// so of two transactions that both replace key, the second to commit gets
+// a conflict and writes nothing.
+func (m Mirror) ReplaceIf(ctx context.Context, table, key string, match func(old string, exists bool) bool, text string) (bool, error) {
+	done, err := m.Gate.Enter(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer done()
+	dbc, release, _, err := m.Locator.Client(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	names, err := dbc.Tables(ctx)
+	if err != nil {
+		return false, err
+	}
+	if !slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, table) }) {
+		if err := dbc.CreateTable(ctx, table); err != nil {
+			return false, fmt.Errorf("creating table %s: %w", table, err)
+		}
+	}
+	tx, err := dbc.BeginTable(ctx, table)
+	if err != nil {
+		return false, err
+	}
+	old, exists, err := tx.LookupClassAd(ctx, key)
+	if err != nil {
+		_ = tx.Abort(ctx)
+		return false, err
+	}
+	if !match(old, exists) {
+		_ = tx.Abort(ctx)
+		return false, nil
+	}
+	if exists {
+		if err := tx.DestroyClassAd(ctx, key); err != nil {
+			_ = tx.Abort(ctx)
+			return false, err
+		}
+	}
+	if err := tx.NewClassAd(ctx, key, text); err != nil {
+		_ = tx.Abort(ctx)
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		var conflict *db.ConflictError
+		if errors.As(err, &conflict) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 // Sum returns the number of ads of table matching constraint and the sum
@@ -261,6 +324,30 @@ func (m *Memory) Sum(ctx context.Context, table, constraint string, attrs []stri
 		}
 	}
 	return sums, len(rows), nil
+}
+
+// ReplaceIf implements Swapper in memory.
+func (m *Memory) ReplaceIf(_ context.Context, table, key string, match func(old string, exists bool) bool, text string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.Fail != nil {
+		return false, m.Fail
+	}
+	if _, err := parseAd(text); err != nil {
+		return false, err
+	}
+	old, exists := m.tables[table][key]
+	if !match(old, exists) {
+		return false, nil
+	}
+	if m.tables == nil {
+		m.tables = map[string]map[string]string{}
+	}
+	if m.tables[table] == nil {
+		m.tables[table] = map[string]string{}
+	}
+	m.tables[table][key] = text
+	return true, nil
 }
 
 // Keys returns the keys of table, sorted.
