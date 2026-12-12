@@ -11,6 +11,7 @@ test.beforeAll(setup);
 test.describe.configure({ timeout: 240_000 });
 
 interface Row {
+  path?: string;
   kind: string;
   id: string;
   owner: string;
@@ -61,7 +62,7 @@ test('a user sees her jobs and tasks from htcondordb, current and finished', asy
   await expect(page.locator('#detail-title')).toContainText('failed');
   await shot(page, 'live-02-job-detail');
 
-  const view = rows.find((r) => r.kind === 'task' && r.operation === 'view')!;
+  const view = rows.find((r) => r.kind === 'task' && r.operation === 'view' && r.path === '/home/alice/hello.txt')!;
   await page.goto('/activity/task/' + view.id);
   await expect(page.locator('#task-output')).toContainText('hello from alice');
   await shot(page, 'live-03-task-detail');

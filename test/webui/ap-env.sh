@@ -6,7 +6,9 @@
 # through the IRI API; then Playwright runs e2e/webui.spec.ts (login,
 # logout, admin, docs, API reference; not the tests tagged @fixture, which
 # need fixture.json), e2e/live.spec.ts (activity from htcondordb) and
-# e2e/tryit.spec.ts (every API operation's try-it-out defaults, as alice).
+# e2e/tryit.spec.ts (every API operation's try-it-out defaults, as alice)
+# and e2e/files.spec.ts (submit with inputs, the file browser, live updates
+# across a server restart).
 #
 #   test/webui/ap-env.sh        set up, run, tear down (KEEP=1 keeps it up)
 #
@@ -79,7 +81,8 @@ IRI_COMPUTE_RESOURCES = pool
 IRI_FILESYSTEMS = home
 IRI_FILESYSTEM_home_ROOT = /home
 IRI_STATUS_STORE = memory
-IRI_STATE_DIR = /var/lib/htcondor-iri
+# Co-located, the server runs as condor: its state under condor's directory.
+IRI_STATE_DIR = /var/lib/condor/iri-state
 # Short, so finished tasks reach history while the tests run.
 IRI_TASK_LINGER = 10
 IRI_AUTH_PROVIDERS = stub
@@ -122,6 +125,22 @@ printf 'hello from alice\n' > /home/alice/hello.txt; chown alice: /home/alice/he
 printf \"bob's private notes\n\" > /home/bob/notes.txt; chown bob: /home/bob/notes.txt; chmod 600 /home/bob/notes.txt"
 docker exec -d "$ctr" bash -c "exec /opt/htcondor-iri/iri-test-issuer serve -listen 0.0.0.0:$WEBUI_ISSUER_PORT -issuer-url $iss \
     -client-secret iri-web=web-secret -keys /var/lib/iri-test-issuer.json >/var/log/condor/IssuerLog 2>&1"
+# The server, and a command that restarts it (the live updates' restart test).
+docker exec -i -u 0 "$ctr" bash -c 'cat > /usr/local/bin/iri-restart; chmod 755 /usr/local/bin/iri-restart' <<'SH'
+#!/bin/bash
+# Restarts htcondor-iri serve and waits for it to answer again.
+set -u
+pkill -TERM -x htcondor-iri || true
+for _ in $(seq 1 100); do pgrep -x htcondor-iri >/dev/null || break; sleep 0.1; done
+setsid bash -c 'exec /usr/sbin/htcondor-iri serve >>/var/log/condor/IriLog 2>&1' </dev/null >/dev/null 2>&1 &
+for _ in $(seq 1 300); do
+    port=$(condor_config_val IRI_LISTEN | sed 's/.*://')
+    curl -fsS "http://127.0.0.1:$port/api/v2/openapi.json" >/dev/null 2>&1 && exit 0
+    sleep 0.2
+done
+echo "htcondor-iri did not come back" >&2
+exit 1
+SH
 docker exec -d "$ctr" bash -c 'exec /usr/sbin/htcondor-iri serve >>/var/log/condor/IriLog 2>&1'
 deadline=$((SECONDS + 60))
 until curl -fsS "$base/api/v2/openapi.json" >/dev/null 2>&1 && curl -fsS "$iss/.well-known/openid-configuration" >/dev/null 2>&1; do
@@ -177,4 +196,5 @@ export BASE_URL=$base ISSUER_URL=$iss EXPECT_ACTIVITY=1
 SCHEDD_HOST=$(docker exec "$ctr" condor_config_val FULL_HOSTNAME)
 export SCHEDD_HOST
 export SCREENSHOT_DIR=${SCREENSHOT_DIR:-$repo/.cache/webui-screenshots/ap}
-"$here/run.sh" e2e/webui.spec.ts e2e/live.spec.ts e2e/tryit.spec.ts --grep-invert @fixture "$@"
+export RESTART_CMD="docker exec -u 0 $ctr /usr/local/bin/iri-restart"
+"$here/run.sh" e2e/webui.spec.ts e2e/live.spec.ts e2e/tryit.spec.ts e2e/files.spec.ts --grep-invert @fixture "$@"
