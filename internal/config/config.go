@@ -191,6 +191,9 @@ type Config struct {
 
 	StateDir string // IRI_STATE_DIR, default /var/lib/htcondor-iri
 
+	// Tasks configures filesystem task jobs (IRI_TASK_*).
+	Tasks Tasks
+
 	// Issuer is the off-host SciTokens issuer (IRI_ISSUER_*); validated
 	// only in the REMOTE topology.
 	Issuer Issuer
@@ -422,6 +425,7 @@ func FromParams(p Params) (*Config, error) {
 		r.errf("IRI_STATE_DIR", "%q is not an absolute path", c.StateDir)
 	}
 
+	c.Tasks = r.tasks()
 	c.Issuer = readIssuer(&r, c)
 
 	if len(r.errs) > 0 {
