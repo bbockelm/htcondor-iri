@@ -34,7 +34,7 @@ RUN --mount=type=cache,id=iri-ap-gomod,target=/go/pkg/mod \
 
 # --- the AP --------------------------------------------------------------------
 # Named here, not through a build argument, so Dependabot can update it.
-FROM htcondor/mini:25.0-el9
+FROM htcondor/mini:26.0-el9
 
 # Test users. Fixed uids, so assertions and the remote container agree.
 # htcondor-iri is the service account the co-located server runs as.
