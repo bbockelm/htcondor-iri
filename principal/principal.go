@@ -1,0 +1,40 @@
+// Package principal defines the authenticated caller shared by the
+// authenticators and the API handlers.
+package principal
+
+import "context"
+
+// Principal is a caller whose bearer token has been verified and mapped to
+// a local account.
+type Principal struct {
+	// LocalUser is the local account the caller acts as. Never empty.
+	LocalUser string
+	// Provider is the configured name of the authenticator that accepted
+	// the token (an IRI_AUTH_PROVIDERS entry).
+	Provider string
+	// Issuer and Subject are the token's iss and sub claims.
+	Issuer  string
+	Subject string
+	// Project is the AmSC project context, when the token carried one.
+	Project string
+}
+
+// Authenticator verifies a bearer token and maps it to a local account.
+// It returns an error for any token it does not accept; callers answer
+// that with 401.
+type Authenticator interface {
+	Authenticate(ctx context.Context, bearer string) (Principal, error)
+}
+
+type ctxKey struct{}
+
+// With returns a context carrying p.
+func With(ctx context.Context, p Principal) context.Context {
+	return context.WithValue(ctx, ctxKey{}, p)
+}
+
+// From returns the Principal carried by ctx, if any.
+func From(ctx context.Context) (Principal, bool) {
+	p, ok := ctx.Value(ctxKey{}).(Principal)
+	return p, ok
+}
