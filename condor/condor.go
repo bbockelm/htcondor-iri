@@ -1,0 +1,263 @@
+// Package condor is how backends reach HTCondor: the schedd, acting as a
+// local user, and the htcondordb mirror of the schedd's queue and history.
+//
+// Every call the server makes on a user's behalf carries that user's token
+// and nothing that identifies the server process itself, so the schedd
+// authorizes and records the user, never the service account.
+package condor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/htcondor/cedar/security"
+	htcondor "github.com/htcondor/golang-htcondor"
+	"github.com/htcondor/golang-htcondor/config"
+	"github.com/htcondor/golang-htcondor/webapi/dbmirror"
+)
+
+// Credentials produces the tokens the server presents to HTCondor.
+type Credentials interface {
+	// UserToken returns a token that the schedd maps to localUser.
+	UserToken(ctx context.Context, localUser string) (string, error)
+	// ServiceToken returns a token for the server's own account, used only
+	// for reads that are not on behalf of a user (htcondordb, status).
+	ServiceToken(ctx context.Context) (string, error)
+}
+
+// Conn is a backend's handle on one schedd and its htcondordb mirror.
+// It is safe for concurrent use.
+type Conn struct {
+	cfg    *config.Config
+	creds  Credentials
+	schedd *htcondor.Schedd
+	coll   *htcondor.Collector
+	mirror *dbmirror.Locator
+
+	scheddName string
+
+	mu sync.Mutex
+}
+
+// Options configures New.
+type Options struct {
+	// Config is the HTCondor configuration; SEC_* client settings come
+	// from it.
+	Config *config.Config
+	// Credentials mints user and service tokens.
+	Credentials Credentials
+	// ScheddName and ScheddAddress pick the schedd. With an address the
+	// collector is not asked. With neither, the collector's only (or
+	// local) schedd is used.
+	ScheddName    string
+	ScheddAddress string
+	// Collector is the collector to locate the schedd and htcondordb
+	// through; nil means COLLECTOR_HOST.
+	Collector *htcondor.Collector
+	// HTCondorDBAddress, when set, is htcondordb's address; otherwise it
+	// is located through the collector.
+	HTCondorDBAddress string
+}
+
+// New returns a Conn. It does not contact anything; the schedd is located
+// on first use.
+func New(o Options) (*Conn, error) {
+	if o.Credentials == nil {
+		return nil, errors.New("condor: Credentials is required")
+	}
+	if o.Config == nil {
+		return nil, errors.New("condor: Config is required")
+	}
+	c := &Conn{cfg: o.Config, creds: o.Credentials, coll: o.Collector}
+	if c.coll == nil {
+		host, _ := o.Config.Get("COLLECTOR_HOST")
+		if host == "" && o.ScheddAddress == "" {
+			return nil, errors.New("condor: COLLECTOR_HOST is not set and no schedd address was given")
+		}
+		if host != "" {
+			c.coll = htcondor.NewCollector(host)
+		}
+	}
+	if o.ScheddAddress != "" {
+		c.schedd = htcondor.NewSchedd(o.ScheddName, o.ScheddAddress)
+	} else {
+		c.scheddName = o.ScheddName
+	}
+	mopts := dbmirror.Options{TokenSource: o.Credentials.ServiceToken}
+	if o.HTCondorDBAddress != "" {
+		mopts.Address = o.HTCondorDBAddress
+	}
+	if c.coll != nil || o.HTCondorDBAddress != "" {
+		c.mirror = dbmirror.NewLocatorWithOptions(c.coll, o.Config, mopts)
+	}
+	return c, nil
+}
+
+// Schedd returns the schedd, locating it through the collector the first
+// time. A failed lookup is not cached.
+func (c *Conn) Schedd(ctx context.Context) (*htcondor.Schedd, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.schedd != nil {
+		return c.schedd, nil
+	}
+	if c.coll == nil {
+		return nil, errors.New("condor: no collector to locate the schedd through")
+	}
+	sctx, err := c.AsService(ctx)
+	if err != nil {
+		return nil, err
+	}
+	loc, err := c.coll.LocateDaemon(sctx, htcondor.DaemonSchedd, c.scheddName)
+	if err != nil {
+		return nil, fmt.Errorf("locating schedd %q: %w", c.scheddName, err)
+	}
+	c.schedd = htcondor.NewSchedd(loc.Name, loc.Address)
+	return c.schedd, nil
+}
+
+// Mirror returns the htcondordb locator, or nil when none is configured.
+func (c *Conn) Mirror() *dbmirror.Locator { return c.mirror }
+
+// AsUser returns ctx carrying a client security configuration that
+// presents localUser's token. FS is never offered: if it were offered
+// first, the schedd would map the connection to the server's own uid.
+func (c *Conn) AsUser(ctx context.Context, localUser string) (context.Context, error) {
+	if localUser == "" {
+		return nil, errors.New("condor: no local user")
+	}
+	tok, err := c.creds.UserToken(ctx, localUser)
+	if err != nil {
+		return nil, fmt.Errorf("token for %s: %w", localUser, err)
+	}
+	return c.withToken(ctx, tok)
+}
+
+// AsService is AsUser for the server's own account.
+func (c *Conn) AsService(ctx context.Context) (context.Context, error) {
+	tok, err := c.creds.ServiceToken(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("service token: %w", err)
+	}
+	return c.withToken(ctx, tok)
+}
+
+func (c *Conn) withToken(ctx context.Context, tok string) (context.Context, error) {
+	sec, err := htcondor.NewClientSecurityConfigWithConfig(ctx, c.cfg, tok, "", 0, "CLIENT", nil)
+	if err != nil {
+		return nil, err
+	}
+	sec.AuthMethods = TokenOnly(sec.AuthMethods)
+	if len(sec.AuthMethods) == 0 {
+		return nil, errors.New("condor: no token authentication method left to offer")
+	}
+	sec.Authentication = security.SecurityRequired
+	return htcondor.WithSecurityConfig(ctx, sec), nil
+}
+
+// TokenOnly returns ms without the methods that identify the calling
+// process rather than the presented token (FS, and CLAIMTOBE/NONE).
+func TokenOnly(ms []security.AuthMethod) []security.AuthMethod {
+	out := make([]security.AuthMethod, 0, len(ms))
+	for _, m := range ms {
+		switch m {
+		case security.AuthFS, security.AuthClaimToBe, security.AuthNone:
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// IDTokens mints IDTOKENs signed with the pool's signing key, for the
+// co-located topology. The server must be able to read the key.
+type IDTokens struct {
+	// KeyDir is SEC_TOKEN_POOL_SIGNING_KEY's directory (SEC_PASSWORD_DIRECTORY).
+	KeyDir string
+	// KeyID is the key's name in KeyDir, normally POOL.
+	KeyID string
+	// Issuer is TRUST_DOMAIN.
+	Issuer string
+	// UIDDomain is appended to the local user to form the subject.
+	UIDDomain string
+	// ServiceUser is the server's own local account.
+	ServiceUser string
+	// Lifetime of each token; a cached token is reused until less than a
+	// fifth of it remains. Default 20 minutes.
+	Lifetime time.Duration
+	// Now is the clock; nil means time.Now.
+	Now func() time.Time
+
+	mu    sync.Mutex
+	cache map[string]cachedToken
+}
+
+type cachedToken struct {
+	tok string
+	exp time.Time
+}
+
+// UserToken implements Credentials.
+func (t *IDTokens) UserToken(_ context.Context, localUser string) (string, error) {
+	return t.mint(localUser)
+}
+
+// ServiceToken implements Credentials.
+func (t *IDTokens) ServiceToken(_ context.Context) (string, error) {
+	if t.ServiceUser == "" {
+		return "", errors.New("condor: IDTokens.ServiceUser is not set")
+	}
+	return t.mint(t.ServiceUser)
+}
+
+func (t *IDTokens) mint(localUser string) (string, error) {
+	now := time.Now
+	if t.Now != nil {
+		now = t.Now
+	}
+	life := t.Lifetime
+	if life <= 0 {
+		life = 20 * time.Minute
+	}
+	n := now()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if c, ok := t.cache[localUser]; ok && c.exp.Sub(n) > life/5 {
+		return c.tok, nil
+	}
+	keyID := t.KeyID
+	if keyID == "" {
+		keyID = "POOL"
+	}
+	sub := localUser + "@" + t.UIDDomain
+	exp := n.Add(life)
+	tok, err := security.GenerateJWT(t.KeyDir, keyID, sub, t.Issuer, n.Unix(), exp.Unix(), nil)
+	if err != nil {
+		return "", fmt.Errorf("minting IDTOKEN for %s: %w", sub, err)
+	}
+	if t.cache == nil {
+		t.cache = map[string]cachedToken{}
+	}
+	t.cache[localUser] = cachedToken{tok: tok, exp: exp}
+	return tok, nil
+}
+
+// IDTokensFromConfig fills an IDTokens from SEC_PASSWORD_DIRECTORY,
+// TRUST_DOMAIN and UID_DOMAIN.
+func IDTokensFromConfig(cfg *config.Config, serviceUser string) (*IDTokens, error) {
+	get := func(k string) string { v, _ := cfg.Get(k); return v }
+	t := &IDTokens{
+		KeyDir:      get("SEC_PASSWORD_DIRECTORY"),
+		Issuer:      get("TRUST_DOMAIN"),
+		UIDDomain:   get("UID_DOMAIN"),
+		ServiceUser: serviceUser,
+	}
+	if t.KeyDir == "" || t.Issuer == "" || t.UIDDomain == "" {
+		return nil, fmt.Errorf("condor: SEC_PASSWORD_DIRECTORY=%q TRUST_DOMAIN=%q UID_DOMAIN=%q: all three are needed to mint IDTOKENs",
+			t.KeyDir, t.Issuer, t.UIDDomain)
+	}
+	return t, nil
+}

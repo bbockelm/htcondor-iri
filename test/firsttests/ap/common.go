@@ -183,8 +183,8 @@ type jobState struct {
 var errGone = errors.New("job is no longer in the queue")
 
 func queryJob(ctx context.Context, schedd *htcondor.Schedd, cluster int) (jobState, error) {
-	ads, err := schedd.Query(ctx, fmt.Sprintf("ClusterId == %d && ProcId == 0", cluster),
-		[]string{"ClusterId", "ProcId", "JobStatus", "Owner", "User", "HoldReason", "HoldReasonCode", "ExitCode"})
+	ads, _, err := schedd.QueryWithOptions(ctx, fmt.Sprintf("ClusterId == %d && ProcId == 0", cluster),
+		&htcondor.QueryOptions{Projection: []string{"ClusterId", "ProcId", "JobStatus", "Owner", "User", "HoldReason", "HoldReasonCode", "ExitCode"}})
 	if err != nil {
 		return jobState{}, err
 	}

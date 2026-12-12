@@ -62,8 +62,8 @@ func probeStageOut(ctx context.Context, schedd *htcondor.Schedd, cluster int) ma
 	deadline := time.Now().Add(10 * time.Second)
 	out := map[string]any{}
 	for {
-		ads, err := schedd.Query(ctx, fmt.Sprintf("ClusterId == %d && ProcId == 0", cluster),
-			[]string{"StageOutStart", "StageOutFinish", "LeaveJobInQueue"})
+		ads, _, err := schedd.QueryWithOptions(ctx, fmt.Sprintf("ClusterId == %d && ProcId == 0", cluster),
+			&htcondor.QueryOptions{Projection: []string{"StageOutStart", "StageOutFinish", "LeaveJobInQueue"}})
 		if err != nil || len(ads) == 0 {
 			out["error"] = fmt.Sprintf("query: %v (ads %d)", err, len(ads))
 			return out

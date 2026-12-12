@@ -74,8 +74,8 @@ queue
 	_ = schedd.RescheduleWithOptions(ctx, &htcondor.RescheduleOptions{Force: true})
 
 	// Read the queued ad back: what the schedd recorded as Iwd and Owner.
-	ads, qerr := schedd.Query(ctx, fmt.Sprintf("ClusterId == %d && ProcId == 0", cluster),
-		[]string{"Owner", "User", "Iwd", "Out", "Err", "UserLog", "ShouldTransferFiles", "JobUniverse"})
+	ads, _, qerr := schedd.QueryWithOptions(ctx, fmt.Sprintf("ClusterId == %d && ProcId == 0", cluster),
+		&htcondor.QueryOptions{Projection: []string{"Owner", "User", "Iwd", "Out", "Err", "UserLog", "ShouldTransferFiles", "JobUniverse"}})
 	queued := map[string]string{}
 	if qerr == nil && len(ads) == 1 {
 		for _, a := range []string{"Owner", "User", "Iwd", "Out", "Err", "UserLog", "ShouldTransferFiles"} {
