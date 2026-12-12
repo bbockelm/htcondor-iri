@@ -170,7 +170,7 @@ func TestServeStandalone(t *testing.T) {
 		t.Errorf("address file left behind: %q", b)
 	}
 
-	journal := filepath.Join(logDir, "IriAuditLog")
+	journal := filepath.Join(logDir, "iri", "IriAuditLog")
 	if rep := audit.Verify(journal); !rep.OK() || rep.Records == 0 {
 		t.Errorf("audit journal: %d records, breaks %v", rep.Records, rep.Breaks)
 	}

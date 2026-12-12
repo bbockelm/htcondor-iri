@@ -96,8 +96,11 @@ func runDaemon(ctx context.Context, d *daemon.Daemon, cfg *config.Config, rp *ro
 		// the HTTP shutdown all finish before the journal closes.
 		wg.Go(func() { rec.Run(ctx) })
 		if cfg.Advertise {
-			wg.Go(func() { s.probeLoop(ctx) })
 			wg.Go(func() {
+				// The first ad already says whether the schedd answers.
+				probe := s.probeSchedd()
+				probe(ctx)
+				wg.Go(func() { s.probeLoop(ctx, probe) })
 				d.Advertise(ctx, daemon.AdvertiseConfig{MyType: AdType, Augment: s.augment, Logger: d.Logger().Slog(logging.DestinationCollector)})
 			})
 		}
@@ -372,21 +375,29 @@ func removeAddressFile(path string) {
 	}
 }
 
-// probeLoop probes the schedd for the daemon ad until ctx ends.
-func (s *server) probeLoop(ctx context.Context) {
+// probeSchedd returns a function that probes the schedd and keeps the
+// result for the daemon ad; it does nothing without a schedd connection.
+func (s *server) probeSchedd() func(context.Context) {
 	if s.rp.conn.c == nil {
-		return
+		return func(context.Context) {}
 	}
 	probe := status.ScheddProbe(s.rp.conn.c, false)
+	return func(ctx context.Context) {
+		p := probe(ctx)
+		s.scheddProbe.Store(&p)
+	}
+}
+
+// probeLoop runs probe every healthInterval until ctx ends.
+func (s *server) probeLoop(ctx context.Context, probe func(context.Context)) {
 	t := time.NewTicker(healthInterval)
 	defer t.Stop()
 	for {
-		p := probe(ctx)
-		s.scheddProbe.Store(&p)
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			probe(ctx)
 		}
 	}
 }

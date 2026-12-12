@@ -53,6 +53,7 @@ func report(w io.Writer, cfg *config.Config, e daemoncmd.Event) {
 	if e.Outcome == "" {
 		e.Outcome = audit.OutcomeSuccess
 	}
+	quietLibraries()
 	if err := reportEvent(cfg, e); err != nil {
 		fmt.Fprintf(w, "htcondor-iri: not recorded in the server's audit journal: %v\n", err)
 	}

@@ -21,7 +21,7 @@ echo "$lines" | sed 's/^/privdrop: pid '"$pid"' /'
 [[ $(awk '/^Uid:/{print $2,$3,$4,$5}' <<<"$lines") == "$want $want $want $want" ]] || fail "uids are not all $want (htcondor-iri)"
 [[ $(awk '/^Gid:/{print $2,$3,$4,$5}' <<<"$lines") == "$wantg $wantg $wantg $wantg" ]] || fail "gids are not all $wantg"
 [[ $(awk '/^Groups:/{print $2}' <<<"$lines") == "$wantg" ]] || fail "supplementary groups are not just $wantg"
-docker exec "$AP" grep -q 'gave up root' /var/log/condor/IriLog || fail "IriLog does not record the drop"
+docker exec "$AP" grep -q 'gave up root' /var/log/condor/iri/IriLog || fail "IriLog does not record the drop"
 ports=$("$(dirname "$0")/../../lib/listen_ports.sh" "$AP" "$pid" | tr '\n' ' ')
 echo "privdrop: pid $pid listens on: $ports"
 [[ " $ports" == *" 443 "* ]] || fail "the server does not listen on 443 (IRI_LISTEN)"
@@ -41,7 +41,7 @@ echo "privdrop: job $job owner $owner"
 # condor_reconfig sends SIGHUP; the server must survive it.
 docker exec "$AP" condor_reconfig >/dev/null
 deadline=$((SECONDS + 30))
-until docker exec "$AP" grep -q 'SIGHUP received' /var/log/condor/IriLog; do
+until docker exec "$AP" grep -q 'received SIGHUP; reloading configuration' /var/log/condor/iri/IriLog; do
 	((SECONDS < deadline)) || fail "no SIGHUP reached the server"
 	sleep 1
 done
