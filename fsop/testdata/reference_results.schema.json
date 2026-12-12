@@ -1,0 +1,1270 @@
+{
+ "$comment": "Response models of the IRI reference implementation (github.com/doe-iri/iri at ca51684a159f59a97fd9659240bb543002d547fc, app/routers/filesystem/models.py), exported with pydantic model_json_schema(mode='serialization'). The pinned specification types a task result only as an object; these are the per-operation shapes.",
+ "ops": {
+  "checksum": {
+   "$defs": {
+    "FileChecksum": {
+     "description": "Represents the checksum information of a file.",
+     "properties": {
+      "algorithm": {
+       "default": "SHA-256",
+       "description": "Checksum algorithm",
+       "example": "SHA-256",
+       "title": "Algorithm",
+       "type": "string"
+      },
+      "checksum": {
+       "description": "Checksum value",
+       "example": "3a7bd3e2360a3d...",
+       "title": "Checksum",
+       "type": "string"
+      }
+     },
+     "required": [
+      "checksum"
+     ],
+     "title": "FileChecksum",
+     "type": "object"
+    }
+   },
+   "description": "Represents the response for getting file checksum information.",
+   "properties": {
+    "output": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/FileChecksum"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "File checksum information"
+    }
+   },
+   "title": "GetFileChecksumResponse",
+   "type": "object"
+  },
+  "chmod": {
+   "$defs": {
+    "File": {
+     "description": "Represents a file or directory in the filesystem.",
+     "properties": {
+      "group": {
+       "description": "Owner group",
+       "example": "users",
+       "title": "Group",
+       "type": "string"
+      },
+      "last_modified": {
+       "description": "Last modification timestamp",
+       "example": "2026-02-21T12:00:00Z",
+       "title": "Last Modified",
+       "type": "string"
+      },
+      "link_target": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "description": "Target path if the file is a symbolic link",
+       "example": "/data/file.txt",
+       "title": "Link Target"
+      },
+      "name": {
+       "description": "File name",
+       "example": "file.txt",
+       "title": "Name",
+       "type": "string"
+      },
+      "permissions": {
+       "description": "POSIX permission string",
+       "example": "rwxr-xr-x",
+       "title": "Permissions",
+       "type": "string"
+      },
+      "size": {
+       "description": "File size in bytes as string",
+       "example": "1024",
+       "title": "Size",
+       "type": "string"
+      },
+      "type": {
+       "description": "File type",
+       "example": "file",
+       "title": "Type",
+       "type": "string"
+      },
+      "user": {
+       "description": "Owner username",
+       "example": "user",
+       "title": "User",
+       "type": "string"
+      }
+     },
+     "required": [
+      "name",
+      "type",
+      "user",
+      "group",
+      "permissions",
+      "last_modified",
+      "size"
+     ],
+     "title": "File",
+     "type": "object"
+    }
+   },
+   "description": "Represents the response for changing file permissions.",
+   "properties": {
+    "output": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/File"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Updated file metadata"
+    }
+   },
+   "title": "PutFileChmodResponse",
+   "type": "object"
+  },
+  "chown": {
+   "$defs": {
+    "File": {
+     "description": "Represents a file or directory in the filesystem.",
+     "properties": {
+      "group": {
+       "description": "Owner group",
+       "example": "users",
+       "title": "Group",
+       "type": "string"
+      },
+      "last_modified": {
+       "description": "Last modification timestamp",
+       "example": "2026-02-21T12:00:00Z",
+       "title": "Last Modified",
+       "type": "string"
+      },
+      "link_target": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "description": "Target path if the file is a symbolic link",
+       "example": "/data/file.txt",
+       "title": "Link Target"
+      },
+      "name": {
+       "description": "File name",
+       "example": "file.txt",
+       "title": "Name",
+       "type": "string"
+      },
+      "permissions": {
+       "description": "POSIX permission string",
+       "example": "rwxr-xr-x",
+       "title": "Permissions",
+       "type": "string"
+      },
+      "size": {
+       "description": "File size in bytes as string",
+       "example": "1024",
+       "title": "Size",
+       "type": "string"
+      },
+      "type": {
+       "description": "File type",
+       "example": "file",
+       "title": "Type",
+       "type": "string"
+      },
+      "user": {
+       "description": "Owner username",
+       "example": "user",
+       "title": "User",
+       "type": "string"
+      }
+     },
+     "required": [
+      "name",
+      "type",
+      "user",
+      "group",
+      "permissions",
+      "last_modified",
+      "size"
+     ],
+     "title": "File",
+     "type": "object"
+    }
+   },
+   "description": "Represents the response for changing file ownership.",
+   "properties": {
+    "output": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/File"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Updated file metadata"
+    }
+   },
+   "title": "PutFileChownResponse",
+   "type": "object"
+  },
+  "compress": {
+   "$defs": {
+    "File": {
+     "description": "Represents a file or directory in the filesystem.",
+     "properties": {
+      "group": {
+       "description": "Owner group",
+       "example": "users",
+       "title": "Group",
+       "type": "string"
+      },
+      "last_modified": {
+       "description": "Last modification timestamp",
+       "example": "2026-02-21T12:00:00Z",
+       "title": "Last Modified",
+       "type": "string"
+      },
+      "link_target": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "description": "Target path if the file is a symbolic link",
+       "example": "/data/file.txt",
+       "title": "Link Target"
+      },
+      "name": {
+       "description": "File name",
+       "example": "file.txt",
+       "title": "Name",
+       "type": "string"
+      },
+      "permissions": {
+       "description": "POSIX permission string",
+       "example": "rwxr-xr-x",
+       "title": "Permissions",
+       "type": "string"
+      },
+      "size": {
+       "description": "File size in bytes as string",
+       "example": "1024",
+       "title": "Size",
+       "type": "string"
+      },
+      "type": {
+       "description": "File type",
+       "example": "file",
+       "title": "Type",
+       "type": "string"
+      },
+      "user": {
+       "description": "Owner username",
+       "example": "user",
+       "title": "User",
+       "type": "string"
+      }
+     },
+     "required": [
+      "name",
+      "type",
+      "user",
+      "group",
+      "permissions",
+      "last_modified",
+      "size"
+     ],
+     "title": "File",
+     "type": "object"
+    }
+   },
+   "description": "Represents the response for compressing a file.",
+   "properties": {
+    "output": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/File"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Compressed file metadata"
+    }
+   },
+   "title": "PostCompressResponse",
+   "type": "object"
+  },
+  "cp": {
+   "$defs": {
+    "File": {
+     "description": "Represents a file or directory in the filesystem.",
+     "properties": {
+      "group": {
+       "description": "Owner group",
+       "example": "users",
+       "title": "Group",
+       "type": "string"
+      },
+      "last_modified": {
+       "description": "Last modification timestamp",
+       "example": "2026-02-21T12:00:00Z",
+       "title": "Last Modified",
+       "type": "string"
+      },
+      "link_target": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "description": "Target path if the file is a symbolic link",
+       "example": "/data/file.txt",
+       "title": "Link Target"
+      },
+      "name": {
+       "description": "File name",
+       "example": "file.txt",
+       "title": "Name",
+       "type": "string"
+      },
+      "permissions": {
+       "description": "POSIX permission string",
+       "example": "rwxr-xr-x",
+       "title": "Permissions",
+       "type": "string"
+      },
+      "size": {
+       "description": "File size in bytes as string",
+       "example": "1024",
+       "title": "Size",
+       "type": "string"
+      },
+      "type": {
+       "description": "File type",
+       "example": "file",
+       "title": "Type",
+       "type": "string"
+      },
+      "user": {
+       "description": "Owner username",
+       "example": "user",
+       "title": "User",
+       "type": "string"
+      }
+     },
+     "required": [
+      "name",
+      "type",
+      "user",
+      "group",
+      "permissions",
+      "last_modified",
+      "size"
+     ],
+     "title": "File",
+     "type": "object"
+    }
+   },
+   "description": "Represents the response for copying a file.",
+   "properties": {
+    "output": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/File"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Copied file metadata"
+    }
+   },
+   "title": "PostCopyResponse",
+   "type": "object"
+  },
+  "download": {
+   "description": "Represents the response for downloading a file.",
+   "properties": {
+    "output": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Download URL or identifier",
+     "example": "https://example.com/download/file",
+     "title": "Output"
+    }
+   },
+   "title": "GetFileDownloadResponse",
+   "type": "object"
+  },
+  "extract": {
+   "$defs": {
+    "File": {
+     "description": "Represents a file or directory in the filesystem.",
+     "properties": {
+      "group": {
+       "description": "Owner group",
+       "example": "users",
+       "title": "Group",
+       "type": "string"
+      },
+      "last_modified": {
+       "description": "Last modification timestamp",
+       "example": "2026-02-21T12:00:00Z",
+       "title": "Last Modified",
+       "type": "string"
+      },
+      "link_target": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "description": "Target path if the file is a symbolic link",
+       "example": "/data/file.txt",
+       "title": "Link Target"
+      },
+      "name": {
+       "description": "File name",
+       "example": "file.txt",
+       "title": "Name",
+       "type": "string"
+      },
+      "permissions": {
+       "description": "POSIX permission string",
+       "example": "rwxr-xr-x",
+       "title": "Permissions",
+       "type": "string"
+      },
+      "size": {
+       "description": "File size in bytes as string",
+       "example": "1024",
+       "title": "Size",
+       "type": "string"
+      },
+      "type": {
+       "description": "File type",
+       "example": "file",
+       "title": "Type",
+       "type": "string"
+      },
+      "user": {
+       "description": "Owner username",
+       "example": "user",
+       "title": "User",
+       "type": "string"
+      }
+     },
+     "required": [
+      "name",
+      "type",
+      "user",
+      "group",
+      "permissions",
+      "last_modified",
+      "size"
+     ],
+     "title": "File",
+     "type": "object"
+    }
+   },
+   "description": "Represents the response for extracting a compressed file.",
+   "properties": {
+    "output": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/File"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Extracted file metadata"
+    }
+   },
+   "title": "PostExtractResponse",
+   "type": "object"
+  },
+  "file": {
+   "description": "Represents the response for getting the type of a file.",
+   "properties": {
+    "output": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Type of the file",
+     "example": "directory",
+     "title": "Output"
+    }
+   },
+   "title": "GetFileTypeResponse",
+   "type": "object"
+  },
+  "head": {
+   "$defs": {
+    "ContentUnit": {
+     "description": "Defines the unit of content for file operations.",
+     "enum": [
+      "lines",
+      "bytes"
+     ],
+     "title": "ContentUnit",
+     "type": "string"
+    },
+    "FileContent": {
+     "description": "Represents the content of a file, along with metadata about the content.",
+     "properties": {
+      "content": {
+       "description": "File content segment",
+       "example": "Hello world",
+       "title": "Content",
+       "type": "string"
+      },
+      "content_type": {
+       "$ref": "#/$defs/ContentUnit",
+       "description": "Unit used for content slicing",
+       "example": "lines"
+      },
+      "end_position": {
+       "description": "End position of the returned content",
+       "example": 10,
+       "title": "End Position",
+       "type": "integer"
+      },
+      "start_position": {
+       "description": "Start position of the returned content",
+       "example": 0,
+       "title": "Start Position",
+       "type": "integer"
+      }
+     },
+     "required": [
+      "content",
+      "content_type",
+      "start_position",
+      "end_position"
+     ],
+     "title": "FileContent",
+     "type": "object"
+    }
+   },
+   "description": "Represents the response for reading the beginning of a file.",
+   "properties": {
+    "output": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/FileContent"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "File content from the beginning"
+    }
+   },
+   "title": "GetFileHeadResponse",
+   "type": "object"
+  },
+  "ls": {
+   "$defs": {
+    "File": {
+     "description": "Represents a file or directory in the filesystem.",
+     "properties": {
+      "group": {
+       "description": "Owner group",
+       "example": "users",
+       "title": "Group",
+       "type": "string"
+      },
+      "last_modified": {
+       "description": "Last modification timestamp",
+       "example": "2026-02-21T12:00:00Z",
+       "title": "Last Modified",
+       "type": "string"
+      },
+      "link_target": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "description": "Target path if the file is a symbolic link",
+       "example": "/data/file.txt",
+       "title": "Link Target"
+      },
+      "name": {
+       "description": "File name",
+       "example": "file.txt",
+       "title": "Name",
+       "type": "string"
+      },
+      "permissions": {
+       "description": "POSIX permission string",
+       "example": "rwxr-xr-x",
+       "title": "Permissions",
+       "type": "string"
+      },
+      "size": {
+       "description": "File size in bytes as string",
+       "example": "1024",
+       "title": "Size",
+       "type": "string"
+      },
+      "type": {
+       "description": "File type",
+       "example": "file",
+       "title": "Type",
+       "type": "string"
+      },
+      "user": {
+       "description": "Owner username",
+       "example": "user",
+       "title": "User",
+       "type": "string"
+      }
+     },
+     "required": [
+      "name",
+      "type",
+      "user",
+      "group",
+      "permissions",
+      "last_modified",
+      "size"
+     ],
+     "title": "File",
+     "type": "object"
+    }
+   },
+   "description": "Represents the response for a directory listing.",
+   "properties": {
+    "output": {
+     "anyOf": [
+      {
+       "items": {
+        "$ref": "#/$defs/File"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Directory listing",
+     "title": "Output"
+    }
+   },
+   "title": "GetDirectoryLsResponse",
+   "type": "object"
+  },
+  "mkdir": {
+   "$defs": {
+    "File": {
+     "description": "Represents a file or directory in the filesystem.",
+     "properties": {
+      "group": {
+       "description": "Owner group",
+       "example": "users",
+       "title": "Group",
+       "type": "string"
+      },
+      "last_modified": {
+       "description": "Last modification timestamp",
+       "example": "2026-02-21T12:00:00Z",
+       "title": "Last Modified",
+       "type": "string"
+      },
+      "link_target": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "description": "Target path if the file is a symbolic link",
+       "example": "/data/file.txt",
+       "title": "Link Target"
+      },
+      "name": {
+       "description": "File name",
+       "example": "file.txt",
+       "title": "Name",
+       "type": "string"
+      },
+      "permissions": {
+       "description": "POSIX permission string",
+       "example": "rwxr-xr-x",
+       "title": "Permissions",
+       "type": "string"
+      },
+      "size": {
+       "description": "File size in bytes as string",
+       "example": "1024",
+       "title": "Size",
+       "type": "string"
+      },
+      "type": {
+       "description": "File type",
+       "example": "file",
+       "title": "Type",
+       "type": "string"
+      },
+      "user": {
+       "description": "Owner username",
+       "example": "user",
+       "title": "User",
+       "type": "string"
+      }
+     },
+     "required": [
+      "name",
+      "type",
+      "user",
+      "group",
+      "permissions",
+      "last_modified",
+      "size"
+     ],
+     "title": "File",
+     "type": "object"
+    }
+   },
+   "description": "Represents the response for creating a directory.",
+   "properties": {
+    "output": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/File"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Created directory metadata"
+    }
+   },
+   "title": "PostMkdirResponse",
+   "type": "object"
+  },
+  "mv": {
+   "$defs": {
+    "File": {
+     "description": "Represents a file or directory in the filesystem.",
+     "properties": {
+      "group": {
+       "description": "Owner group",
+       "example": "users",
+       "title": "Group",
+       "type": "string"
+      },
+      "last_modified": {
+       "description": "Last modification timestamp",
+       "example": "2026-02-21T12:00:00Z",
+       "title": "Last Modified",
+       "type": "string"
+      },
+      "link_target": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "description": "Target path if the file is a symbolic link",
+       "example": "/data/file.txt",
+       "title": "Link Target"
+      },
+      "name": {
+       "description": "File name",
+       "example": "file.txt",
+       "title": "Name",
+       "type": "string"
+      },
+      "permissions": {
+       "description": "POSIX permission string",
+       "example": "rwxr-xr-x",
+       "title": "Permissions",
+       "type": "string"
+      },
+      "size": {
+       "description": "File size in bytes as string",
+       "example": "1024",
+       "title": "Size",
+       "type": "string"
+      },
+      "type": {
+       "description": "File type",
+       "example": "file",
+       "title": "Type",
+       "type": "string"
+      },
+      "user": {
+       "description": "Owner username",
+       "example": "user",
+       "title": "User",
+       "type": "string"
+      }
+     },
+     "required": [
+      "name",
+      "type",
+      "user",
+      "group",
+      "permissions",
+      "last_modified",
+      "size"
+     ],
+     "title": "File",
+     "type": "object"
+    }
+   },
+   "description": "Represents the response for moving a file.",
+   "properties": {
+    "output": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/File"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Moved file metadata"
+    }
+   },
+   "title": "PostMoveResponse",
+   "type": "object"
+  },
+  "rm": {
+   "description": "Represents the response for removing a file or directory.",
+   "properties": {
+    "output": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Removal result message",
+     "title": "Output"
+    }
+   },
+   "title": "RemoveResponse",
+   "type": "object"
+  },
+  "stat": {
+   "$defs": {
+    "FileStat": {
+     "description": "Represents the metadata information of a file.",
+     "properties": {
+      "atime": {
+       "description": "Last access time (epoch seconds)",
+       "example": 1708531200,
+       "title": "Atime",
+       "type": "integer"
+      },
+      "ctime": {
+       "description": "Last metadata change time (epoch seconds)",
+       "example": 1708531200,
+       "title": "Ctime",
+       "type": "integer"
+      },
+      "dev": {
+       "description": "Device ID",
+       "example": 2049,
+       "title": "Dev",
+       "type": "integer"
+      },
+      "gid": {
+       "description": "Group ID of owner",
+       "example": 1000,
+       "title": "Gid",
+       "type": "integer"
+      },
+      "ino": {
+       "description": "Inode number",
+       "example": 123456,
+       "title": "Ino",
+       "type": "integer"
+      },
+      "mode": {
+       "description": "File mode",
+       "example": 33188,
+       "title": "Mode",
+       "type": "integer"
+      },
+      "mtime": {
+       "description": "Last modification time (epoch seconds)",
+       "example": 1708531200,
+       "title": "Mtime",
+       "type": "integer"
+      },
+      "nlink": {
+       "description": "Number of hard links",
+       "example": 1,
+       "title": "Nlink",
+       "type": "integer"
+      },
+      "size": {
+       "description": "File size in bytes",
+       "example": 1024,
+       "title": "Size",
+       "type": "integer"
+      },
+      "uid": {
+       "description": "User ID of owner",
+       "example": 1000,
+       "title": "Uid",
+       "type": "integer"
+      }
+     },
+     "required": [
+      "mode",
+      "ino",
+      "dev",
+      "nlink",
+      "uid",
+      "gid",
+      "size",
+      "atime",
+      "ctime",
+      "mtime"
+     ],
+     "title": "FileStat",
+     "type": "object"
+    }
+   },
+   "description": "Represents the response for getting file metadata information.",
+   "properties": {
+    "output": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/FileStat"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "File stat information"
+    }
+   },
+   "title": "GetFileStatResponse",
+   "type": "object"
+  },
+  "symlink": {
+   "$defs": {
+    "File": {
+     "description": "Represents a file or directory in the filesystem.",
+     "properties": {
+      "group": {
+       "description": "Owner group",
+       "example": "users",
+       "title": "Group",
+       "type": "string"
+      },
+      "last_modified": {
+       "description": "Last modification timestamp",
+       "example": "2026-02-21T12:00:00Z",
+       "title": "Last Modified",
+       "type": "string"
+      },
+      "link_target": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "description": "Target path if the file is a symbolic link",
+       "example": "/data/file.txt",
+       "title": "Link Target"
+      },
+      "name": {
+       "description": "File name",
+       "example": "file.txt",
+       "title": "Name",
+       "type": "string"
+      },
+      "permissions": {
+       "description": "POSIX permission string",
+       "example": "rwxr-xr-x",
+       "title": "Permissions",
+       "type": "string"
+      },
+      "size": {
+       "description": "File size in bytes as string",
+       "example": "1024",
+       "title": "Size",
+       "type": "string"
+      },
+      "type": {
+       "description": "File type",
+       "example": "file",
+       "title": "Type",
+       "type": "string"
+      },
+      "user": {
+       "description": "Owner username",
+       "example": "user",
+       "title": "User",
+       "type": "string"
+      }
+     },
+     "required": [
+      "name",
+      "type",
+      "user",
+      "group",
+      "permissions",
+      "last_modified",
+      "size"
+     ],
+     "title": "File",
+     "type": "object"
+    }
+   },
+   "description": "Represents the response for creating a symbolic link.",
+   "properties": {
+    "output": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/File"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Created symlink metadata"
+    }
+   },
+   "title": "PostFileSymlinkResponse",
+   "type": "object"
+  },
+  "tail": {
+   "$defs": {
+    "ContentUnit": {
+     "description": "Defines the unit of content for file operations.",
+     "enum": [
+      "lines",
+      "bytes"
+     ],
+     "title": "ContentUnit",
+     "type": "string"
+    },
+    "FileContent": {
+     "description": "Represents the content of a file, along with metadata about the content.",
+     "properties": {
+      "content": {
+       "description": "File content segment",
+       "example": "Hello world",
+       "title": "Content",
+       "type": "string"
+      },
+      "content_type": {
+       "$ref": "#/$defs/ContentUnit",
+       "description": "Unit used for content slicing",
+       "example": "lines"
+      },
+      "end_position": {
+       "description": "End position of the returned content",
+       "example": 10,
+       "title": "End Position",
+       "type": "integer"
+      },
+      "start_position": {
+       "description": "Start position of the returned content",
+       "example": 0,
+       "title": "Start Position",
+       "type": "integer"
+      }
+     },
+     "required": [
+      "content",
+      "content_type",
+      "start_position",
+      "end_position"
+     ],
+     "title": "FileContent",
+     "type": "object"
+    }
+   },
+   "description": "Represents the response for reading the end of a file.",
+   "properties": {
+    "output": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/FileContent"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "File content from the end"
+    }
+   },
+   "title": "GetFileTailResponse",
+   "type": "object"
+  },
+  "upload": {
+   "description": "Represents the response for uploading a file.",
+   "properties": {
+    "output": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Upload result or identifier",
+     "title": "Output"
+    }
+   },
+   "title": "PutFileUploadResponse",
+   "type": "object"
+  },
+  "view": {
+   "$defs": {
+    "ContentUnit": {
+     "description": "Defines the unit of content for file operations.",
+     "enum": [
+      "lines",
+      "bytes"
+     ],
+     "title": "ContentUnit",
+     "type": "string"
+    },
+    "FileContent": {
+     "description": "Represents the content of a file, along with metadata about the content.",
+     "properties": {
+      "content": {
+       "description": "File content segment",
+       "example": "Hello world",
+       "title": "Content",
+       "type": "string"
+      },
+      "content_type": {
+       "$ref": "#/$defs/ContentUnit",
+       "description": "Unit used for content slicing",
+       "example": "lines"
+      },
+      "end_position": {
+       "description": "End position of the returned content",
+       "example": 10,
+       "title": "End Position",
+       "type": "integer"
+      },
+      "start_position": {
+       "description": "Start position of the returned content",
+       "example": 0,
+       "title": "Start Position",
+       "type": "integer"
+      }
+     },
+     "required": [
+      "content",
+      "content_type",
+      "start_position",
+      "end_position"
+     ],
+     "title": "FileContent",
+     "type": "object"
+    }
+   },
+   "description": "Represents the response for viewing a file.",
+   "properties": {
+    "output": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/FileContent"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "File content"
+    }
+   },
+   "title": "GetViewFileResponse",
+   "type": "object"
+  }
+ }
+}
