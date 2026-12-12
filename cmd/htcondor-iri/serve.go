@@ -55,7 +55,7 @@ func runServe(args []string, _, stderr io.Writer) int {
 		cfg.Listen = *listen
 	}
 
-	auths, err := buildAuthenticators(cfg, log)
+	auths, chain, err := buildAuthenticators(cfg, log)
 	if err != nil {
 		log.Error("authentication setup failed", "error", err)
 		return 1
@@ -97,6 +97,13 @@ func runServe(args []string, _, stderr io.Writer) int {
 		return 1
 	}
 
+	st := buildStatus(cfg, conn, log)
+	web, err := buildWeb(cfg, chain, conn, st, log)
+	if err != nil {
+		log.Error("web interface setup failed", "error", err)
+		return 1
+	}
+
 	deps := iri.Deps{
 		Catalog:        cfg.Catalog(time.Now()),
 		PublicURL:      cfg.PublicURL,
@@ -104,7 +111,7 @@ func runServe(args []string, _, stderr io.Writer) int {
 		// An upload's body is bounded by the task backend's own limit.
 		MaxRequestBytes: cfg.HTTP.MaxRequestBytes,
 		MaxUploadBytes:  cfg.Tasks.UploadLimit,
-		Status:          buildStatus(cfg, conn, log),
+		Status:          st,
 		Account:         account,
 		Storage:         buildStorage(cfg),
 		Compute:         compute,
@@ -112,12 +119,16 @@ func runServe(args []string, _, stderr io.Writer) int {
 		Logger:          log,
 	}
 	handler := iri.New(deps)
+	if web != nil {
+		handler = web.Mount(handler)
+	}
 	if iss != nil {
 		handler = iss.Mount(handler)
 	}
 
 	// Everything that needs root has been read: the signing key (into
-	// conn's minter), the TLS key pair and IRI_LOG (opened). The
+	// conn's minter), the web client secret, the TLS key pair and IRI_LOG
+	// (opened). The
 	// listener is bound now too, in case IRI_LISTEN is a privileged port.
 	ln, tlsCfg, err := bindListener(cfg)
 	if err != nil {
@@ -250,17 +261,17 @@ func serve(ctx context.Context, cfg *config.Config, ln net.Listener, tlsCfg *tls
 }
 
 // buildAuthenticators turns IRI_AUTH_PROVIDERS into one chained
-// authenticator. With no provider configured every secured operation
-// answers 401.
-func buildAuthenticators(cfg *config.Config, log *slog.Logger) ([]principal.Authenticator, error) {
+// authenticator, returned also as the chain itself. With no provider
+// configured every secured operation answers 401.
+func buildAuthenticators(cfg *config.Config, log *slog.Logger) ([]principal.Authenticator, *auth.Chain, error) {
 	chain, err := auth.FromConfig(cfg.Param, auth.WithLogger(log))
 	if errors.Is(err, auth.ErrNoProviders) {
 		log.Warn("no authentication provider configured; secured operations answer 401")
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	log.Info("authentication providers", "providers", chain.Providers())
-	return []principal.Authenticator{chain}, nil
+	return []principal.Authenticator{chain}, chain, nil
 }

@@ -4,6 +4,7 @@ GO            ?= go
 GOLANGCI_LINT ?= $(shell command -v golangci-lint 2>/dev/null || echo $(HOME)/go/bin/golangci-lint)
 NFPM          ?= nfpm
 PYTHON        ?= python3
+NPM           ?= npm
 
 BIN     := bin/htcondor-iri
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -17,18 +18,43 @@ SPEC_FILE       := $(SPEC_DIR)/all_spec_v2.yaml
 CACHE_DIR       := .cache
 IRI_DOCS_DIR    := $(CACHE_DIR)/iri-facility-api-docs
 
+# The web interface: a Next.js static export (web/out), copied into
+# webui/dist and embedded with the embed_web tag. The export is built,
+# never committed.
+WEB_DIR  := web
+WEB_DIST := webui/dist
+GOTAGS   := embed_web
+
 # Server to validate with `make conformance`.
 IRI_BASE_URL ?= http://localhost:8443
 
-.PHONY: all help build test test-race lint fmt vet spec generate conformance packages clean
+.PHONY: all help build build-noweb web web-install test-web test test-race lint fmt vet spec generate conformance packages clean
 
 all: build
 
 help: ## List targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-14s %s\n", $$1, $$2}'
 
-build: ## Build bin/htcondor-iri
+build: web ## Build bin/htcondor-iri with the web interface embedded
+	$(GO) build -trimpath -tags '$(GOTAGS)' -ldflags '$(LDFLAGS)' -o $(BIN) ./cmd/htcondor-iri
+
+build-noweb: ## Build bin/htcondor-iri without the web pages (no Node.js needed)
 	$(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN) ./cmd/htcondor-iri
+
+web-install: $(WEB_DIR)/node_modules/.package-lock.json ## Install the web interface's npm dependencies
+
+$(WEB_DIR)/node_modules/.package-lock.json: $(WEB_DIR)/package.json $(WEB_DIR)/package-lock.json
+	cd $(WEB_DIR) && $(NPM) ci --no-audit --no-fund
+
+# A clean build each time: an incremental one can leave stale chunks.
+web: web-install ## Build the web interface's static export into webui/dist
+	rm -rf $(WEB_DIR)/.next $(WEB_DIR)/out
+	cd $(WEB_DIR) && $(NPM) run build
+	find $(WEB_DIST) -mindepth 1 ! -name .keep -delete
+	cp -R $(WEB_DIR)/out/. $(WEB_DIST)/
+
+test-web: web ## Browser tests of the web interface (Playwright, headless Chromium; stub OIDC issuer)
+	test/webui/run.sh
 
 test: ## Unit tests
 	$(GO) test ./...
@@ -73,4 +99,5 @@ packages: build ## Build RPM and deb packages with nfpm
 	VERSION=$(VERSION) $(NFPM) package --packager deb --target dist/
 
 clean: ## Remove build outputs and caches
-	rm -rf bin dist $(CACHE_DIR)
+	rm -rf bin dist $(CACHE_DIR) $(WEB_DIR)/.next $(WEB_DIR)/out
+	find $(WEB_DIST) -mindepth 1 ! -name .keep -delete

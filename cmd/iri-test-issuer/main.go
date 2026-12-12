@@ -3,6 +3,7 @@
 //
 //	iri-test-issuer serve -listen 127.0.0.1:8900 -keys keys.json [-tls-self-signed -tls-ca-out ca.pem]
 //	                      [-dns-listen 127.0.0.1:8953 -zone revoked.test] [-issuer-url URL]
+//	                      [-client-secret client-id=secret]
 //	iri-test-issuer mint  -keys keys.json -iss URL -aud AUD -sub SUB [-project P] [-jti J]
 //	                      [-ttl 10m] [-claim k=v ...] [-bad expired|not-yet-valid|alg-none|hs256-pubkey|unknown-kid|wrong-key|no-exp]
 //	iri-test-issuer dnsname -iss URL -jti J [-zone revoked.test]
@@ -13,6 +14,8 @@
 // it is ready. While serving, POST /test/mint (JSON body, see
 // tokenissuer.MintRequest) returns a token, and POST /test/revoke with
 // form values jti (and optionally iss) lists the token in the DNSBL.
+// /authorize and /token run the authorization code flow with PKCE; the
+// sign-in page asks only for the subject.
 package main
 
 import (
@@ -95,6 +98,7 @@ func serve(args []string) error {
 	dnsListen := fs.String("dns-listen", "", "serve the revocation DNSBL over UDP here (e.g. 127.0.0.1:8953)")
 	zone := fs.String("zone", tokenissuer.DefaultZone, "DNSBL zone")
 	revoked := fs.String("revoke", "", "comma-separated jti values to list in the DNSBL at startup (for the issuer URL)")
+	clientSecret := fs.String("client-secret", "", "client-id=secret: the token endpoint requires this secret from that client")
 	_ = fs.Parse(args)
 
 	iss, err := loadOrCreate(*keys, *alg)
@@ -135,6 +139,13 @@ func serve(args []string) error {
 		u = scheme + "://" + ln.Addr().String()
 	}
 	iss.SetURL(u)
+	if *clientSecret != "" {
+		id, secret, ok := strings.Cut(*clientSecret, "=")
+		if !ok || id == "" {
+			return fmt.Errorf("-client-secret: want client-id=secret")
+		}
+		iss.SetClientSecret(id, secret)
+	}
 
 	var dnsAddr string
 	if *dnsListen != "" {

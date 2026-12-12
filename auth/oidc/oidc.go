@@ -17,6 +17,7 @@ package oidc
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -72,6 +73,7 @@ type Config struct {
 // Authenticator verifies OIDC bearer JWTs.
 type Authenticator struct {
 	cfg      Config
+	keys     *jwtauth.KeySource
 	verifier *jwtauth.Verifier
 	mapfile  *reload.File[*mapfile.MapFile]
 }
@@ -127,7 +129,7 @@ func New(cfg Config) (*Authenticator, error) {
 	if err != nil {
 		return nil, fmt.Errorf("oidc: mapfile: %w", err)
 	}
-	return &Authenticator{cfg: cfg, verifier: v, mapfile: mf}, nil
+	return &Authenticator{cfg: cfg, keys: keys, verifier: v, mapfile: mf}, nil
 }
 
 // Issuer returns the configured issuer.
@@ -139,6 +141,11 @@ func (a *Authenticator) Authenticate(ctx context.Context, bearer string) (princi
 	if err != nil {
 		return principal.Principal{}, err
 	}
+	return a.mapClaims(claims)
+}
+
+// mapClaims maps verified claims to a local user with the mapfile.
+func (a *Authenticator) mapClaims(claims jwtauth.Claims) (principal.Principal, error) {
 	sub, _ := claims.String("sub")
 	if sub == "" {
 		return principal.Principal{}, ErrMissingSubject
@@ -158,4 +165,64 @@ func (a *Authenticator) Authenticate(ctx context.Context, bearer string) (princi
 		Issuer:    claims.Issuer,
 		Subject:   sub,
 	}, nil
+}
+
+// Discovery returns the issuer's discovery document (empty when the
+// provider is configured with a JWKS URL and no discovery URL).
+func (a *Authenticator) Discovery(ctx context.Context) (jwtauth.Discovery, error) {
+	return a.keys.Discovery(ctx)
+}
+
+// HTTPClient returns the client the provider reaches its issuer with.
+func (a *Authenticator) HTTPClient() *http.Client { return a.cfg.HTTPClient }
+
+// IDTokens verifies OpenID Connect ID tokens issued to one client of the
+// provider's issuer, and maps them like bearer tokens.
+type IDTokens struct {
+	a        *Authenticator
+	clientID string
+	verifier *jwtauth.Verifier
+}
+
+// ErrNonce is returned for an ID token whose nonce is not the one the
+// login sent.
+var ErrNonce = errors.New("ID token nonce does not match the login")
+
+// IDTokens returns a verifier of ID tokens whose audience is clientID. It
+// shares the provider's keys, algorithms and mapfile; only the accepted
+// audience differs.
+func (a *Authenticator) IDTokens(clientID string) (*IDTokens, error) {
+	if clientID == "" {
+		return nil, errors.New("oidc: a client id is required")
+	}
+	v, err := jwtauth.New(jwtauth.Config{
+		Issuer:     a.cfg.Issuer,
+		Audiences:  []string{clientID},
+		Algorithms: a.cfg.Algorithms,
+		Leeway:     a.cfg.Leeway,
+		Keys:       a.keys,
+		Now:        a.cfg.Now,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("oidc: %w", err)
+	}
+	return &IDTokens{a: a, clientID: clientID, verifier: v}, nil
+}
+
+// Verify checks an ID token: signature, iss, aud (exactly the client id),
+// exp, nbf and iat as for bearer tokens, azp when present, and that its
+// nonce is nonce. It then maps the identity to a local user.
+func (t *IDTokens) Verify(ctx context.Context, raw, nonce string) (principal.Principal, error) {
+	claims, err := t.verifier.Verify(ctx, raw)
+	if err != nil {
+		return principal.Principal{}, err
+	}
+	if azp, ok := claims.String("azp"); ok && azp != t.clientID {
+		return principal.Principal{}, fmt.Errorf("%w: azp %q", jwtauth.ErrAudience, azp)
+	}
+	got, _ := claims.String("nonce")
+	if nonce == "" || subtle.ConstantTimeCompare([]byte(got), []byte(nonce)) != 1 {
+		return principal.Principal{}, ErrNonce
+	}
+	return t.a.mapClaims(claims)
 }
