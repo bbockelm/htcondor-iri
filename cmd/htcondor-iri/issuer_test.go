@@ -42,7 +42,7 @@ func remoteConfig(t *testing.T, extra string) string {
 	return path
 }
 
-const wantMapfileLine = `SCITOKENS /^https:\/\/iri\.example\.org:8443\/issuer,([A-Za-z_][A-Za-z0-9_.-]*)$/ \1`
+const wantMapfileLine = `SCITOKENS ^https://iri\.example\.org:8443/issuer,([A-Za-z_][A-Za-z0-9_.-]*)$ \1`
 
 func TestIssuerCLI(t *testing.T) {
 	conf := remoteConfig(t, "")

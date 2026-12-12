@@ -429,30 +429,43 @@ func TestNewRefusals(t *testing.T) {
 func TestMapfileLine(t *testing.T) {
 	const iss = "https://iri.example.org:8443/issuer"
 	line := MapfileLine(iss + "/")
-	want := `SCITOKENS /^https:\/\/iri\.example\.org:8443\/issuer,([A-Za-z_][A-Za-z0-9_.-]*)$/ \1`
+	want := `SCITOKENS ^https://iri\.example\.org:8443/issuer,([A-Za-z_][A-Za-z0-9_.-]*)$ \1`
 	if line != want {
 		t.Fatalf("line =\n%s\nwant\n%s", line, want)
 	}
-	// The pattern as the schedd reads it (the "/" delimiters' escapes
-	// removed) maps exactly this issuer's plain user names.
-	pat := strings.TrimSuffix(strings.TrimPrefix(line, "SCITOKENS /"), `/ \1`)
-	re := regexp.MustCompile(strings.ReplaceAll(pat, `\/`, "/"))
-	for name, ok := range map[string]bool{
-		iss + ",alice":             true,
-		iss + ",first.last":        true,
-		iss + ",alice@example.org": false,
-		iss + ",":                  false,
-		iss + "x,alice":            false,
-		"https://iri.example.org:8443/issuer/x,alice": false,
-		"https://iriXexample.org:8443/issuer,alice":   false,
-		"https://evil.example.org/" + iss + ",alice":  false,
-	} {
-		if re.MatchString(name) != ok {
-			t.Errorf("%q matched = %v", name, !ok)
-		}
+	hashLine := MapfileLineHashKeys(iss)
+	wantHash := `SCITOKENS /^https:\/\/iri\.example\.org:8443\/issuer,([A-Za-z_][A-Za-z0-9_.-]*)$/ \1`
+	if hashLine != wantHash {
+		t.Fatalf("hash-keys line =\n%s\nwant\n%s", hashLine, wantHash)
 	}
-	if m := re.FindStringSubmatch(iss + ",alice"); m[1] != "alice" {
-		t.Errorf("captured %q", m[1])
+	// The schedd reads three whitespace-separated fields; by default the
+	// second is the regular expression as written. With hash keys it is
+	// what lies between the slashes, with \/ read as /.
+	fields := strings.Fields(line)
+	if len(fields) != 3 || fields[0] != "SCITOKENS" || fields[2] != `\1` {
+		t.Fatalf("fields = %q", fields)
+	}
+	hashFields := strings.Fields(hashLine)
+	hashRE := strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(hashFields[1], "/"), "/"), `\/`, "/")
+	for _, pat := range []string{fields[1], hashRE} {
+		re := regexp.MustCompile(pat)
+		for name, ok := range map[string]bool{
+			iss + ",alice":             true,
+			iss + ",first.last":        true,
+			iss + ",alice@example.org": false,
+			iss + ",":                  false,
+			iss + "x,alice":            false,
+			"https://iri.example.org:8443/issuer/x,alice": false,
+			"https://iriXexample.org:8443/issuer,alice":   false,
+			"https://evil.example.org/" + iss + ",alice":  false,
+		} {
+			if re.MatchString(name) != ok {
+				t.Errorf("%s: %q matched = %v", pat, name, !ok)
+			}
+		}
+		if m := re.FindStringSubmatch(iss + ",alice"); m[1] != "alice" {
+			t.Errorf("captured %q", m[1])
+		}
 	}
 }
 

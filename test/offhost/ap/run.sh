@@ -1,0 +1,223 @@
+#!/bin/bash
+# REMOTE-topology integration test against the `ap` environment.
+#
+#   test/offhost/ap/run.sh        set up, run, tear down (KEEP=1 keeps it up)
+#   test/offhost/ap/run.sh down   tear down
+#
+# Runs its own copy of test/env/ap (compose project iri-offhost, containers
+# iri-offhost-ap and iri-offhost-remote, network iri-offhost), beside any
+# other user of the shared environment. In iri-offhost-remote, with its own
+# HTCondor configuration and signing key, `htcondor-iri serve` runs in the
+# REMOTE topology and serves the SciTokens issuer over HTTPS. The AP gets
+# only what `htcondor-iri issuer schedd-config` prints (plus a host
+# certificate and the test CA in its trust store). Then, from the remote
+# host, iri-offhost-client submits through condor.Conn.AsUser with the
+# issuer's tokens and the AP's side is checked: Owner, output file, the
+# schedd's log. Last, the mapfile line is removed and a submit must fail.
+#
+# Results, one JSON object per line: .cache/offhost/ap/results.jsonl. Exits
+# non-zero unless every expected result is present and PASS.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../../.." && pwd)
+envdir="$root/test/env/ap"
+out="$root/.cache/offhost/ap"
+export COMPOSE_PROJECT_NAME=iri-offhost
+export OFFHOST_DIR="$out/build"
+export IRI_SLOT_DIR="$out/slot"
+export FIRSTTESTS_BIN_DIR="$out/firsttests"
+export IRI_ENABLE=false
+AP=iri-offhost-ap
+REMOTE=iri-offhost-remote
+ISSUER=https://remote.iri-ap.test:8443/issuer
+
+compose() { docker compose -f "$envdir/compose.yaml" -f "$here/compose.offhost.yaml" "$@"; }
+
+if [[ "${1:-}" == "down" ]]; then
+    compose down -v --remove-orphans
+    exit 0
+fi
+
+mkdir -p "$out" "$OFFHOST_DIR/certs" "$IRI_SLOT_DIR/config.d" "$FIRSTTESTS_BIN_DIR"
+: > "$out/results.jsonl"
+record() { echo "$1" | tee -a "$out/results.jsonl"; }
+result() { # test status summary
+    record "{\"test\":\"$1\",\"status\":\"$2\",\"summary\":\"$3\"}"
+}
+
+# Poll a command until it succeeds or the deadline passes.
+poll() { # seconds description command...
+    local secs=$1 what=$2; shift 2
+    local deadline=$((SECONDS + secs))
+    until "$@" >/dev/null 2>&1; do
+        if (( SECONDS >= deadline )); then
+            echo "timed out after ${secs}s: $what" >&2
+            return 1
+        fi
+        sleep 1
+    done
+}
+
+echo "== building htcondor-iri and iri-offhost-client (linux/arm64)"
+export PATH="$HOME/sdk/go1.26.8/bin:$PATH"
+(cd "$root" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$IRI_SLOT_DIR/htcondor-iri" ./cmd/htcondor-iri)
+(cd "$root" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$OFFHOST_DIR/iri-offhost-client" ./test/offhost/ap/client)
+cp "$here/ap.conf" "$IRI_SLOT_DIR/config.d/offhost.conf"
+cp "$here/remote.conf" "$OFFHOST_DIR/remote.conf"
+
+if ! docker image inspect iri-ap:dev >/dev/null 2>&1; then
+    "$envdir/env.sh" build
+fi
+
+echo "== test CA and host certificates"
+# Throwaway test material, made with the image's OpenSSL 3.
+docker run --rm -v "$OFFHOST_DIR/certs:/certs" --entrypoint bash iri-ap:dev -ec '
+cd /certs
+rm -f ./*.crt ./*.key ./*.csr ./*.srl
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 \
+    -subj "/CN=htcondor-iri offhost test CA" -keyout ca.key -out ca.crt 2>/dev/null
+for h in ap remote; do
+    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$h.iri-ap.test" \
+        -keyout $h.key -out $h.csr 2>/dev/null
+    openssl x509 -req -in $h.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 \
+        -extfile <(printf "subjectAltName=DNS:%s.iri-ap.test,DNS:%s\nextendedKeyUsage=serverAuth,clientAuth\n" $h $h) \
+        -out $h.crt 2>/dev/null
+done
+chmod 0644 ./*.key
+rm -f ./*.csr ./*.srl'
+
+echo "== starting $AP and $REMOTE"
+compose up -d --no-build
+# The AP: host certificate (key 0600, root), the test CA in the system
+# trust store (the SciTokens library fetches the issuer's keys with it),
+# and an empty mapfile.
+docker exec -u 0 $AP bash -ec '
+install -d -m 0755 /etc/condor/offhost
+install -m 0644 /opt/offhost/certs/ap.crt /etc/condor/offhost/ap.crt
+install -m 0600 /opt/offhost/certs/ap.key /etc/condor/offhost/ap.key
+: > /etc/condor/offhost/condor_mapfile
+cp /opt/offhost/certs/ca.crt /etc/pki/ca-trust/source/anchors/iri-offhost-test-ca.crt
+update-ca-trust
+install -d -o alice -g alice -m 0755 /home/alice/iri-offhost'
+poll 180 "AP ready" docker exec $AP bash -c \
+    '[[ -n "$(condor_status -schedd -af Name)" && -n "$(condor_status -af Name)" ]]'
+
+# The remote: its own signing key (the keystore's key-encryption key).
+docker exec -u 0 $REMOTE bash -ec '
+install -d -o htcondor-iri -g htcondor-iri -m 0700 /var/lib/condor-remote/passwords.d
+test -s /var/lib/condor-remote/passwords.d/POOL || head -c 48 /dev/urandom > /var/lib/condor-remote/passwords.d/POOL
+chown htcondor-iri: /var/lib/condor-remote/passwords.d/POOL
+chmod 0600 /var/lib/condor-remote/passwords.d/POOL'
+
+echo "== htcondor-iri issuer init (remote)"
+docker exec -u htcondor-iri $REMOTE /usr/sbin/htcondor-iri issuer init | tee "$out/schedd-config.txt"
+line=$(docker exec -u htcondor-iri $REMOTE /usr/sbin/htcondor-iri issuer schedd-config -mapfile-line)
+echo "mapfile line: $line"
+grep -qF -- "$line" "$out/schedd-config.txt"
+
+# reconfig_ap: condor_reconfig the AP and wait for the schedd to finish it.
+reconfig_ap() {
+    local before
+    before=$(docker exec $AP condor_status -schedd -af DaemonLastReconfigTime)
+    docker exec $AP condor_reconfig >/dev/null
+    poll 60 "schedd reconfig" docker exec $AP bash -c \
+        "t=\$(condor_status -schedd -af DaemonLastReconfigTime); [[ \$t != undefined && \$t -gt $before ]]"
+}
+
+echo "== the AP's administrator adds the mapfile line"
+docker exec -u 0 -i $AP bash -c 'cat > /etc/condor/offhost/condor_mapfile' <<<"$line"
+reconfig_ap
+
+echo "== htcondor-iri serve (remote, REMOTE topology)"
+docker exec -u 0 $REMOTE pkill -x htcondor-iri || true
+docker exec -d -u htcondor-iri $REMOTE bash -c 'exec /usr/sbin/htcondor-iri serve > /tmp/iri-serve.log 2>&1'
+# The AP fetches the issuer metadata and JWKS over HTTPS with its own
+# trust store: the same path its SciTokens library takes.
+poll 30 "issuer metadata reachable from the AP" docker exec $AP \
+    curl -sf "$ISSUER/.well-known/openid-configuration"
+meta=$(docker exec $AP curl -sf "$ISSUER/.well-known/openid-configuration")
+jwks=$(docker exec $AP curl -sf "$ISSUER/jwks")
+echo "$meta" > "$out/metadata.json"
+echo "$jwks" > "$out/jwks.json"
+if python3 -c 'import json,sys; m=json.loads(sys.argv[1]); k=json.loads(sys.argv[2])
+assert m["issuer"]==sys.argv[3] and m["jwks_uri"]==sys.argv[3]+"/jwks"
+assert len(k["keys"])==1 and k["keys"][0]["alg"]=="ES256" and "d" not in k["keys"][0]' "$meta" "$jwks" "$ISSUER"; then
+    result issuer-https PASS "the AP fetches the issuer metadata and JWKS over HTTPS"
+else
+    result issuer-https FAIL "issuer metadata or JWKS wrong: $out/metadata.json $out/jwks.json"
+fi
+
+echo "== submit through condor.Conn.AsUser from the remote host"
+mark=$(docker exec $AP bash -c 'wc -l < /var/log/condor/SchedLog')
+marker="iri-offhost-$(date +%s)-$RANDOM"
+docker exec -u htcondor-iri $REMOTE /opt/offhost/iri-offhost-client submit -marker "$marker" \
+    >"$out/submit.out" 2>"$out/submit.log" || true
+grep '^RESULT ' "$out/submit.out" | sed 's/^RESULT //' | tee -a "$out/results.jsonl" || true
+cluster=$(python3 -c 'import json,sys
+for l in open(sys.argv[1]):
+    d=json.loads(l)
+    if d["test"]=="submit": print(d.get("details",{}).get("cluster","")); break' "$out/results.jsonl")
+
+echo "== the AP's side"
+if [[ -n "$cluster" ]] && docker exec $AP bash -c "
+    f=/home/alice/iri-offhost/out.txt
+    [[ \$(stat -c %U \$f) == alice ]] && grep -qx 2001 \$f && grep -qx alice \$f && grep -qx '$marker' \$f"; then
+    result output-file PASS "the job's output on the AP is owned by and was written as alice"
+else
+    result output-file FAIL "out.txt missing, not alice's, or lacks the marker"
+fi
+docker exec $AP bash -c "tail -n +$((mark + 1)) /var/log/condor/SchedLog" > "$out/SchedLog.part"
+# Every command from the remote host's connections names alice, bob or the
+# service account, and the submit's QMGMT commands name alice.
+if grep -E 'Calling HandleReq .* from alice@iri-ap\.test ' "$out/SchedLog.part" | grep -q 'QMGMT_WRITE_CMD'; then
+    result schedd-log PASS "the schedd's D_COMMAND log names alice@iri-ap.test for the submit"
+else
+    result schedd-log FAIL "no QMGMT_WRITE_CMD from alice@iri-ap.test in $out/SchedLog.part"
+fi
+# Every command the schedd ran for the remote host's connections names
+# alice, bob or the service account, and no write ran as the service
+# account (its token carries condor:/READ only).
+rip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $REMOTE)
+ids=$(grep -E "Calling HandleReq .* from [^ ]+ <$rip:" "$out/SchedLog.part" | sed -E 's/.* from ([^ ]+) <.*/\1/' | sort -u | tr '\n' ' ')
+if [[ -n "$ids" ]] && ! grep -qE "QMGMT_WRITE_CMD\) from htcondor-iri@" "$out/SchedLog.part" &&
+    [[ -z "$(tr ' ' '\n' <<<"$ids" | grep -vE '^((alice|bob|htcondor-iri)@iri-ap\.test)?$')" ]]; then
+    result no-fallback PASS "commands from the remote host ran as: $ids; none as the service account wrote"
+else
+    result no-fallback FAIL "unexpected identities from the remote host: $ids"
+fi
+
+echo "== the AP's administrator removes the mapfile line"
+docker exec -u 0 $AP bash -c ': > /etc/condor/offhost/condor_mapfile'
+reconfig_ap
+addr=$(docker exec $AP condor_status -schedd -af MyAddress)
+rmarker="$marker-refused"
+docker exec -u htcondor-iri -e SCHEDD_ADDRESS="$addr" $REMOTE /opt/offhost/iri-offhost-client refused -marker "$rmarker" \
+    >"$out/refused.out" 2>"$out/refused.log" || true
+grep '^RESULT ' "$out/refused.out" | sed 's/^RESULT //' | tee -a "$out/results.jsonl" || true
+n=$(docker exec $AP condor_q -allusers -const "IriOffhostMarker == \"$rmarker\"" -af ClusterId | wc -l)
+if (( n == 0 )); then
+    result refused-nothing-queued PASS "no job was queued without the mapfile line"
+else
+    result refused-nothing-queued FAIL "$n jobs queued without the mapfile line"
+fi
+docker exec $REMOTE cat /tmp/iri-serve.log > "$out/serve.log" || true
+
+# Verdict: every expected result present and PASS.
+expected=(issuer-https locate submit cross-user service-scope complete output-file schedd-log no-fallback refused refused-nothing-queued)
+rc=0
+for t in "${expected[@]}"; do
+    s=$(python3 -c 'import json,sys
+for l in open(sys.argv[1]):
+    d=json.loads(l)
+    if d["test"]==sys.argv[2]: print(d["status"]); break' "$out/results.jsonl" "$t")
+    if [[ "$s" != PASS ]]; then
+        echo "MISSING or FAILED: $t ($s)" >&2
+        rc=1
+    fi
+done
+echo "== ${#expected[@]} expected results; exit $rc; results in $out/results.jsonl"
+if [[ "${KEEP:-0}" != 1 ]]; then
+    compose down -v --remove-orphans >/dev/null 2>&1 || true
+fi
+exit $rc

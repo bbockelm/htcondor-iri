@@ -237,7 +237,10 @@ CERTIFICATE_MAPFILE = /etc/condor/condor_mapfile
 	}
 	fmt.Fprintf(w, `#
 # 2. The CERTIFICATE_MAPFILE line: tokens from this issuer map to the
-#    local account their subject names.
+#    local account their subject names. The name field is a regular
+#    expression written without delimiters; if the schedd sets
+#    CERTIFICATE_MAPFILE_ASSUME_HASH_KEYS = true, use this form instead:
+#    %s
 %s
 #
 # 3. The schedd accepts SCITOKENS for READ and WRITE (the default with
@@ -249,5 +252,5 @@ CERTIFICATE_MAPFILE = /etc/condor/condor_mapfile
 #    certificate: its SciTokens library fetches, over HTTPS only,
 #      %s/.well-known/openid-configuration
 #      %s/jwks
-`, line, cfg.Issuer.URL, cfg.Issuer.URL)
+`, issuer.MapfileLineHashKeys(cfg.Issuer.URL), line, cfg.Issuer.URL, cfg.Issuer.URL)
 }

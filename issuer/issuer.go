@@ -301,13 +301,22 @@ func PublicSet(keys []keystore.Key, t time.Time) jose.JSONWebKeySet {
 }
 
 // MapfileLine is the CERTIFICATE_MAPFILE line that makes a schedd map this
-// issuer's tokens to the local account named by their subject.
+// issuer's tokens to the local account named by their subject. It uses the
+// map file's default syntax (CERTIFICATE_MAPFILE_ASSUME_HASH_KEYS false), in
+// which the authenticated-name field is always a regular expression and is
+// written without delimiters: a field written /.../ would require literal
+// slashes around the name and never match.
 func MapfileLine(issuerURL string) string {
-	return `SCITOKENS /^` + mapfileEscape(regexp.QuoteMeta(strings.TrimRight(issuerURL, "/"))) +
-		`,(` + userPattern + `)$/ \1`
+	return `SCITOKENS ` + mapfilePattern(issuerURL) + ` \1`
 }
 
-// mapfileEscape escapes the "/" that delimits the mapfile's regex.
-func mapfileEscape(re string) string {
-	return strings.ReplaceAll(re, "/", `\/`)
+// MapfileLineHashKeys is MapfileLine for a map file read with
+// CERTIFICATE_MAPFILE_ASSUME_HASH_KEYS = true, where a regular expression
+// is written between / delimiters and a / inside it as \/.
+func MapfileLineHashKeys(issuerURL string) string {
+	return `SCITOKENS /` + strings.ReplaceAll(mapfilePattern(issuerURL), "/", `\/`) + `/ \1`
+}
+
+func mapfilePattern(issuerURL string) string {
+	return `^` + regexp.QuoteMeta(strings.TrimRight(issuerURL, "/")) + `,(` + userPattern + `)$`
 }
