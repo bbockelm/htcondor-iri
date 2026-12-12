@@ -38,6 +38,10 @@ func runConfig(args []string, stdout, stderr io.Writer) int {
 	for _, w := range cfg.Warnings {
 		fmt.Fprintf(stderr, "warning: %s\n", w)
 	}
+	if err := cfg.TLSError(); err != nil {
+		fmt.Fprintf(stderr, "htcondor-iri config check: %v\n", err)
+		return 1
+	}
 	return 0
 }
 
@@ -48,10 +52,12 @@ func printConfig(w io.Writer, cfg *config.Config) {
 		fmt.Fprintf(w, "schedd:    %s\n", s)
 	}
 	fmt.Fprintf(w, "listen:    %s", cfg.Listen)
-	if cfg.TLSCertFile != "" {
-		fmt.Fprint(w, " (TLS)")
-	}
 	fmt.Fprintln(w)
+	if cfg.TLSCertFile != "" {
+		fmt.Fprintf(w, "tls:       %s %s (%s)\n", cfg.TLSCertFile, cfg.TLSKeyFile, cfg.TLSSource)
+	} else {
+		fmt.Fprintln(w, "tls:       none (plain HTTP)")
+	}
 	if cfg.PublicURL != "" {
 		fmt.Fprintf(w, "public:    %s\n", cfg.PublicURL)
 	}

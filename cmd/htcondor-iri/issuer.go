@@ -54,6 +54,13 @@ func newIssuer(cfg *config.Config, keys issuer.Keys) (*issuer.Issuer, error) {
 // issuer (the condor.Credentials for this topology) and a function that
 // closes the keystore.
 func remoteIssuer(ctx context.Context, cfg *config.Config, log *slog.Logger) (*issuer.Issuer, func(), error) {
+	hostKey, err := ensureHostSigningKey(ctx, cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	if hostKey != "" {
+		log.Warn("generated this host's signing key, which seals the issuer's keys; back it up", "path", hostKey)
+	}
 	ks, err := openKeystore(ctx, cfg)
 	if err != nil {
 		return nil, nil, err
@@ -111,8 +118,9 @@ const issuerUsage = `usage: htcondor-iri issuer <command> [-config FILE] [flags]
 
 The off-host (IRI_TOPOLOGY = REMOTE) SciTokens issuer.
 
-  init            create the keystore and its first key (serve also does this),
-                  then print the schedd host's configuration
+  init            create the keystore and its first keys (serve also does this),
+                  and this host's signing key if it has none; then print the
+                  schedd host's configuration
   list            list the keys and their state (pending, active, retiring)
   rotate [-now]   add a key; it is published at once and starts signing after
                   IRI_ISSUER_KEY_LEAD (default 15 minutes), so every schedd has
@@ -165,6 +173,15 @@ func runIssuer(args []string, stdout, stderr io.Writer) int {
 	}
 
 	ctx := context.Background()
+	if sub == "init" {
+		hostKey, err := ensureHostSigningKey(ctx, cfg)
+		if err != nil {
+			return fail(err)
+		}
+		if hostKey != "" {
+			fmt.Fprintf(stdout, "# generated this host's signing key %s; back it up\n", hostKey)
+		}
+	}
 	ks, err := openKeystore(ctx, cfg)
 	if err != nil {
 		return fail(err)

@@ -136,6 +136,28 @@ func TestLogFile(t *testing.T) {
 	if c.LogFile != "/var/log/condor/IriLog" {
 		t.Errorf("log file = %q", c.LogFile)
 	}
+
+	// Unset, a co-located server logs beside the other daemons; an
+	// off-host one to standard error (the journal); set to nothing, to
+	// standard error.
+	for _, tc := range []struct {
+		name string
+		p    params
+		want string
+	}{
+		{"co-located", with(minimal(), "LOG", "/var/log/condor"), "/var/log/condor/IriLog"},
+		{"co-located, set to nothing", with(minimal(), "LOG", "/var/log/condor", "IRI_LOG", ""), ""},
+		{"off-host", with(minimal(), "LOG", "/var/log/condor", "IRI_TOPOLOGY", "REMOTE", "IRI_SCHEDD_NAME", "ap.example.org",
+			"IRI_PUBLIC_URL", "https://iri.example.org"), ""},
+	} {
+		c, err := FromParams(tc.p)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if c.LogFile != tc.want {
+			t.Errorf("%s: log file = %q, want %q", tc.name, c.LogFile, tc.want)
+		}
+	}
 }
 
 func TestAccountAndStorageKnobs(t *testing.T) {
