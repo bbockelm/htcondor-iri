@@ -66,6 +66,7 @@ type KeySource struct {
 	lastAttempt time.Time // when a key fetch was last attempted
 	disc        *Discovery
 	discAt      time.Time
+	discAttempt time.Time // when a discovery fetch was last attempted
 }
 
 // NewKeySource returns a KeySource. It does not fetch anything.
@@ -101,11 +102,15 @@ func (s *KeySource) Discovery(ctx context.Context) (Discovery, error) {
 	}
 	now := s.cfg.Now()
 	s.mu.Lock()
-	if s.disc != nil && now.Sub(s.discAt) < s.cfg.CacheTTL {
+	if s.disc != nil && (now.Sub(s.discAt) < s.cfg.CacheTTL ||
+		(!s.discAttempt.IsZero() && now.Sub(s.discAttempt) < s.cfg.MinRefreshInterval)) {
+		// Fresh, or stale with a refetch attempted too recently: a
+		// failing issuer is not asked again on every request.
 		d := *s.disc
 		s.mu.Unlock()
 		return d, nil
 	}
+	s.discAttempt = now
 	s.mu.Unlock()
 
 	var d Discovery
