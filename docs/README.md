@@ -45,6 +45,7 @@ The design notes are in the repository on GitHub.
 - [Allocations in htcondordb](https://github.com/bbockelm/htcondor-iri/blob/main/docs/design_notes/allocations.md): the ledger, the reconciler and the policy.
 - [The web interface and the API](https://github.com/bbockelm/htcondor-iri/blob/main/docs/design_notes/web-interface.md): session tokens, live updates, test jobs, submit and files.
 - [Admin actions](https://github.com/bbockelm/htcondor-iri/blob/main/docs/design_notes/admin-actions.md): one operation layer for the API, the CLI and the web interface; the service mode.
+- [Identity without mapfiles, and suspended users](https://github.com/bbockelm/htcondor-iri/blob/main/docs/design_notes/identity-linking.md): htcondor-api as a provider and a mapping service; the user record check.
 
 ## Example values
 
