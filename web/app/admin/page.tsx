@@ -5,7 +5,10 @@ import { useEffect, useRef, useState } from 'react';
 
 import { ActivityTable, StateBadge } from '@/components/ActivityTable';
 import { AdminDashboard } from '@/components/AdminDashboard';
+import { identitiesPath } from '@/lib/adminOps';
 import { loginHref, useJSON, useSession, type ActivityResponse, type Row } from '@/lib/api';
+import type { Link as IdentityLink } from '@/lib/identities';
+import { apiJSON } from '@/lib/token';
 import { useEvents } from '@/lib/events';
 
 interface UserCounts {
@@ -58,6 +61,22 @@ export default function Admin() {
     true,
   );
   const [user, setUser] = useState<string | null>(null);
+  // Each account's identity links, counted; null until read or when they
+  // cannot be.
+  const [links, setLinks] = useState<Record<string, number> | null>(null);
+  useEffect(() => {
+    if (!session?.admin) return;
+    let live = true;
+    void apiJSON<{ links: IdentityLink[] }>(identitiesPath).then((a) => {
+      if (!live || !a.ok) return;
+      const n: Record<string, number> = {};
+      for (const l of a.data!.links) n[l.user] = (n[l.user] ?? 0) + 1;
+      setLinks(n);
+    });
+    return () => {
+      live = false;
+    };
+  }, [session?.admin, version]);
   if (ov.state === 'loading') return <p>Loading…</p>;
   if (ov.state === 'error') {
     if (ov.error.status === 401)
@@ -81,6 +100,9 @@ export default function Admin() {
       <p>
         <Link className="button" href="/admin/status" id="manage-status">
           Service mode, incidents and resource status
+        </Link>{' '}
+        <Link className="button secondary" href="/admin/identities" id="manage-identities">
+          Identity links
         </Link>
       </p>
       <AdminDashboard version={version} />
@@ -132,6 +154,7 @@ export default function Admin() {
               <th>Failed</th>
               <th>Held</th>
               <th>Canceled</th>
+              <th>Linked identities</th>
               <th />
             </tr>
           </thead>
@@ -147,6 +170,13 @@ export default function Admin() {
                 <td>{u.failed}</td>
                 <td>{u.held}</td>
                 <td>{u.canceled}</td>
+                <td className="links-count">
+                  {links === null ? (
+                    ''
+                  ) : (
+                    <Link href={'/admin/identities?user=' + encodeURIComponent(u.user)}>{links[u.user] ?? 0}</Link>
+                  )}
+                </td>
                 <td>
                   <button onClick={() => setUser(u.user)}>Show</button>
                 </td>

@@ -30,6 +30,8 @@ type grant struct {
 	nonce       string
 	subject     string
 	expires     time.Time
+	// authTime is when the user signed in (the ID token's auth_time).
+	authTime time.Time
 }
 
 // SetClientSecret makes the token endpoint require secret (HTTP Basic or
@@ -131,7 +133,7 @@ func (i *Issuer) authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	i.grants[code] = grant{
 		clientID: clientID, redirectURI: redirectURI, challenge: q.Get("code_challenge"),
-		nonce: q.Get("nonce"), subject: sub, expires: i.clock().Add(codeLifetime),
+		nonce: q.Get("nonce"), subject: sub, expires: i.clock().Add(codeLifetime), authTime: i.clock(),
 	}
 	i.mu.Unlock()
 	back(url.Values{"code": {code}})
@@ -140,8 +142,9 @@ func (i *Issuer) authorize(w http.ResponseWriter, r *http.Request) {
 // token serves the token endpoint for the authorization_code grant: the
 // code is redeemed once, by the client it was issued to, with the same
 // redirect_uri and a code_verifier matching the challenge. The answer
-// carries an ID token (aud = the client id, with the login's nonce) and
-// an access token of the same shape.
+// carries an ID token (aud = the client id, with the login's nonce and
+// auth_time, the time of the sign-in) and
+// an access token of the same shape as the ID token.
 func (i *Issuer) token(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		tokenError(w, "invalid_request", http.StatusBadRequest)
@@ -178,7 +181,7 @@ func (i *Issuer) token(w http.ResponseWriter, r *http.Request) {
 		tokenError(w, "invalid_grant", http.StatusBadRequest)
 		return
 	}
-	extra := map[string]any{"azp": clientID}
+	extra := map[string]any{"azp": clientID, "auth_time": g.authTime.Unix()}
 	i.mu.Lock()
 	for k, v := range i.subjectClaims[g.subject] {
 		extra[k] = v

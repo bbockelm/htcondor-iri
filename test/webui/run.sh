@@ -112,6 +112,12 @@ IRI_AUTH_stub_TYPE = oidc
 IRI_AUTH_stub_ISSUER = $ISSUER_URL
 IRI_AUTH_stub_AUDIENCE = https://iri.test
 IRI_AUTH_stub_MAPFILE = $dir/users.map
+# Identity links: identities of the stub issuer the mapfile does not list
+# map through links; a public link client proves them by a fresh login.
+IRI_AUTH_stub_LINKS = true
+IRI_AUTH_stub_LINK_CLIENT_ID = iri-link
+# No schedd to read user records from.
+IRI_ACCOUNT_DIRECTORY_CHECK = false
 IRI_WEB_ENABLE = true
 IRI_WEB_PROVIDER = stub
 IRI_WEB_CLIENT_ID = iri-web
@@ -145,7 +151,7 @@ for run in ${RUNS:-fixture serve}; do
     echo "=== run: $run"
     start_run "$run"
     if [[ -n "${SCREENSHOT_DIR:-}" ]]; then export SCREENSHOT_DIR_RUN=$SCREENSHOT_DIR/$run; fi
-    if ! SCREENSHOT_DIR=${SCREENSHOT_DIR_RUN:-} playwright e2e/admin.spec.ts e2e/webui.spec.ts e2e/docs.spec.ts e2e/dashboard.spec.ts "$@"; then
+    if ! SCREENSHOT_DIR=${SCREENSHOT_DIR_RUN:-} playwright e2e/admin.spec.ts e2e/webui.spec.ts e2e/docs.spec.ts e2e/dashboard.spec.ts e2e/identities.spec.ts "$@"; then
         status=1
         echo "--- $run server log (tail)" >&2
         tail -30 "$tmp/$run-server.log" >&2 || true

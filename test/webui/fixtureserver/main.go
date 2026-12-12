@@ -30,6 +30,7 @@ import (
 	"github.com/bbockelm/htcondor-iri/api"
 	"github.com/bbockelm/htcondor-iri/auth"
 	"github.com/bbockelm/htcondor-iri/backend/status"
+	"github.com/bbockelm/htcondor-iri/identity"
 	"github.com/bbockelm/htcondor-iri/internal/admin"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/metrics"
@@ -86,7 +87,10 @@ func run(cfgFile, fixFile string) error {
 	if err := json.Unmarshal(raw, &fx); err != nil {
 		return fmt.Errorf("%s: %w", fixFile, err)
 	}
-	chain, err := auth.FromConfig(cfg.Param, auth.WithLogger(log))
+	// Identity links in memory, as with IRI_STATUS_STORE = memory; the
+	// providers with LINKS = true map tokens through them.
+	links := identity.NewStore(store.NewMemory(), -1, nil)
+	chain, err := auth.FromConfig(cfg.Param, auth.WithLogger(log), auth.WithLinks(links))
 	if err != nil {
 		return err
 	}
@@ -109,7 +113,24 @@ func run(cfgFile, fixFile string) error {
 	for _, r := range cfg.Resources() {
 		resources = append(resources, admin.Resource{ID: r.ID, Name: r.Name, Kind: r.Kind})
 	}
-	adm, err := admin.New(admin.Options{Store: db, Resources: resources, OnChange: st.Invalidate, Logger: log})
+	// The linking rules over them; no account directory.
+	linker := identity.NewLinker(identity.LinkerOptions{
+		Store:    links,
+		Reserved: chain.Reserved,
+		Enabled: func(p string) (string, bool) {
+			ls, ok := chain.LinkSettings(p)
+			return ls.Issuer, ok && ls.Enabled
+		},
+	})
+	linkable := func() map[string]string {
+		out := map[string]string{}
+		for _, ls := range chain.Linkable() {
+			out[ls.Provider] = ls.Issuer
+		}
+		return out
+	}
+	adm, err := admin.New(admin.Options{Store: db, Resources: resources, OnChange: st.Invalidate, Logger: log,
+		Identities: &admin.Identities{Linker: linker, Providers: linkable}})
 	if err != nil {
 		return err
 	}
@@ -126,6 +147,16 @@ func run(cfgFile, fixFile string) error {
 		return []webui.Check{{Name: "schedd", Status: "up"}, {Name: "htcondordb", Status: "up", Detail: "fixture"}}
 	}
 	o.Logger = log
+	o.Linking.Linker = linker
+	o.Linking.Providers = func() []webui.LinkProvider {
+		var out []webui.LinkProvider
+		for _, ls := range chain.Linkable() {
+			if p, ok := chain.Prover(ls.Provider); ok {
+				out = append(out, webui.LinkProvider{Settings: ls, Prover: p})
+			}
+		}
+		return out
+	}
 	// Metrics as the server keeps them, with a week of hour counts from
 	// two instances in an in-memory table.
 	m := metrics.New(metrics.BuildInfo{Version: "fixture", Backend: "AP", Topology: "COLOCATED"})

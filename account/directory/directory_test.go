@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	htcondor "github.com/htcondor/golang-htcondor"
 	"github.com/PelicanPlatform/classad/classad"
+	htcondor "github.com/htcondor/golang-htcondor"
 )
 
 var ctx = context.Background()
@@ -281,7 +281,6 @@ func fakeSCIM(t *testing.T, recs *records, multiAP map[string]map[string]bool) *
 	t.Cleanup(srv.Close)
 	return srv
 }
-
 
 // TestDifferential: one set of records read through the schedd directory
 // and through the SCIM directory gives the same answers: active,

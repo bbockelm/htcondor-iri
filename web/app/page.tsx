@@ -17,6 +17,7 @@ const loginErrors: Record<string, string> = {
   unmapped: 'Your identity is not mapped to an account at this facility. Ask the facility to add it.',
   failed: 'The login could not be completed. Please try again.',
   unavailable: 'The identity provider cannot be reached right now.',
+  suspended: 'Your account is suspended on this access point.',
 };
 
 interface ResourceStatus {

@@ -67,7 +67,11 @@ func (s *Server) SetDeny(d bool) { s.mu.Lock(); s.deny = d; s.mu.Unlock() }
 func (s *Server) SetRefresh(r bool) { s.mu.Lock(); s.refresh = r; s.mu.Unlock() }
 
 // Revoked returns the revoked tokens.
-func (s *Server) Revoked() []string { s.mu.Lock(); defer s.mu.Unlock(); return append([]string(nil), s.revoked...) }
+func (s *Server) Revoked() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.revoked...)
+}
 
 // Live returns the access tokens issued and not revoked.
 func (s *Server) Live() int { s.mu.Lock(); defer s.mu.Unlock(); return len(s.tokens) }
@@ -76,7 +80,11 @@ func (s *Server) Live() int { s.mu.Lock(); defer s.mu.Unlock(); return len(s.tok
 func (s *Server) Whoamis() int { s.mu.Lock(); defer s.mu.Unlock(); return s.whoamis }
 
 // Scopes are the scope parameters of the authorization requests.
-func (s *Server) Scopes() []string { s.mu.Lock(); defer s.mu.Unlock(); return append([]string(nil), s.scopes...) }
+func (s *Server) Scopes() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.scopes...)
+}
 
 func (s *Server) metadata(w http.ResponseWriter, _ *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]string{

@@ -12,6 +12,10 @@ export interface Session {
   admin: boolean;
   csrf_token: string;
   expires_at: number;
+  /** When the user logged in (Unix seconds). */
+  created_at?: number;
+  /** The server offers identity linking. */
+  linking?: boolean;
 }
 
 export interface Info {

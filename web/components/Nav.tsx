@@ -52,6 +52,7 @@ export function Nav() {
           {session && link('/activity', 'My activity')}
           {session && link('/submit', 'Submit a job')}
           {session && link('/files', 'Files')}
+          {session?.linking && link('/identities', 'Linked identities')}
           <div className="group">Reference</div>
           {link('/docs', 'Documentation')}
           {link('/api-reference', 'API reference')}
@@ -59,6 +60,7 @@ export function Nav() {
             <>
               <div className="group">Administration</div>
               {link('/admin', 'Admin')}
+              {link('/admin/identities', 'Identity links')}
             </>
           )}
         </nav>
