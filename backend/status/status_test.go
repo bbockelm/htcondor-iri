@@ -391,3 +391,108 @@ func TestNewNeedsStore(t *testing.T) {
 		t.Error("New without a store succeeded")
 	}
 }
+
+func TestOverrideReplacesStatus(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.fsState["/scratch"] = Probe{Status: api.Down}
+	if err := f.st.PutEvents(ctx, store.Event{ID: "e-dtn", Status: api.Degraded, OccurredAt: t0.Add(-time.Hour), ResourceID: dtn}); err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range []store.Override{
+		{ResourceID: pool, Status: api.Down, Reason: "drained", Since: t0},
+		// An override of up hides a failing probe.
+		{ResourceID: scratch, Status: api.Up, Since: t0},
+		{ResourceID: dtn, Status: api.Unknown, Since: t0},
+	} {
+		if err := f.st.PutOverride(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := f.statuses(t)
+	want := map[string]api.Status{pool: api.Down, home: api.Up, scratch: api.Up}
+	if len(got) != len(want) {
+		t.Errorf("statuses %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %q, want %q (all: %v)", k, got[k], v, got)
+		}
+	}
+	// Cleared, the probes and events decide again (after the cache, or at
+	// once after Invalidate).
+	for _, id := range []string{pool, scratch, dtn} {
+		if err := f.st.DeleteOverride(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := f.statuses(t); got[pool] != api.Down {
+		t.Errorf("the cached records changed before their TTL: %v", got)
+	}
+	f.svc.Invalidate()
+	if got := f.statuses(t); got[pool] != api.Up || got[scratch] != api.Down || got[dtn] != api.Degraded {
+		t.Errorf("after clearing: %v", got)
+	}
+}
+
+// tableDown is a store one of whose tables cannot be read.
+type tableDown struct {
+	*store.Memory
+	mu    sync.Mutex
+	table string
+}
+
+func (d *tableDown) set(table string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.table = table
+}
+
+func (d *tableDown) Query(ctx context.Context, table, constraint string, limit int) ([]string, error) {
+	d.mu.Lock()
+	down := table == d.table
+	d.mu.Unlock()
+	if down {
+		return nil, errors.New("this table cannot be read")
+	}
+	return d.Memory.Query(ctx, table, constraint, limit)
+}
+
+// TestOverridesUnreadable: when the service table cannot be read,
+// incidents and events are still served, and the last overrides read
+// stay; after Invalidate, a failed read keeps the last records.
+func TestOverridesUnreadable(t *testing.T) {
+	ctx := context.Background()
+	db := &tableDown{Memory: store.NewMemory()}
+	st := store.New(db)
+	clk := &clock{t: t0}
+	svc, err := New(Options{Store: st, Resources: []Resource{{ID: dtn, Kind: Other}}, Now: clk.now,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutIncident(ctx, store.Incident{ID: "inc", Name: "x", Status: api.Down, Type: api.Unplanned,
+		Resolution: api.ResolutionUnresolved, Start: t0.Add(-time.Hour), ResourceIDs: []string{dtn}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutOverride(ctx, store.Override{ResourceID: dtn, Status: api.Degraded, Since: t0}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := svc.ResourceStatus(ctx, []string{dtn}); got[dtn] != api.Degraded {
+		t.Fatalf("override: %v", got)
+	}
+	db.set(store.ServiceTable)
+	clk.add(time.Minute)
+	if list, err := svc.Incidents(ctx, api.GetIncidentsParams{}); err != nil || len(list) != 1 {
+		t.Errorf("incidents with the service table unreadable: %v %v", list, err)
+	}
+	if got, _ := svc.ResourceStatus(ctx, []string{dtn}); got[dtn] != api.Degraded {
+		t.Errorf("the last override read is gone: %v", got)
+	}
+	// The incidents table down after an Invalidate: the last records.
+	db.set(store.IncidentsTable)
+	svc.Invalidate()
+	if list, err := svc.Incidents(ctx, api.GetIncidentsParams{}); err != nil || len(list) != 1 {
+		t.Errorf("incidents after Invalidate with the table down: %v %v", list, err)
+	}
+}

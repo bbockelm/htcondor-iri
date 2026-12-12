@@ -26,6 +26,29 @@ curl -s -X POST "$API/compute/job/$COMPUTE" \
     }'
 ```
 
+```json
+{
+  "_links": {
+    "self": {
+      "href": "https://iri.example.org/api/v2/compute/status/8f0b46ed-fd21-550d-8412-c5d083384c7d/1234.0",
+      "profile": "https://iri.science/profiles/compute/job",
+      "type": "application/hal+json"
+    }
+  },
+  "id": "1234.0",
+  "status": {
+    "message": "Submitted",
+    "meta_data": {
+      "cluster_id": 1234,
+      "proc_id": 0,
+      "schedd": "ap.example.org"
+    },
+    "state": "queued",
+    "time": 1797101227
+  }
+}
+```
+
 The answer is the job, with its `id` (`<cluster>.<proc>`, such as `1234.0`) and `status.state` `queued`.
 
 - `directory` must lie under a filesystem resource's root. Without it, a deployment on the schedd's host starts the job in your home directory, when that lies under a root.
@@ -37,7 +60,31 @@ The answer is the job, with its `id` (`<cluster>.<proc>`, such as `1234.0`) and 
 ## Status
 
 ```sh
-curl -s -H "$AUTH" "$API/compute/status/$COMPUTE/1234.0" | jq .status
+curl -s -H "$AUTH" "$API/compute/status/$COMPUTE/1234.0"
+```
+
+```json
+{
+  "_links": {
+    "self": {
+      "href": "https://iri.example.org/api/v2/compute/status/8f0b46ed-fd21-550d-8412-c5d083384c7d/1234.0",
+      "profile": "https://iri.science/profiles/compute/job",
+      "type": "application/hal+json"
+    }
+  },
+  "id": "1234.0",
+  "status": {
+    "exit_code": 0,
+    "message": "Exited with code 0",
+    "meta_data": {
+      "cluster_id": 1234,
+      "proc_id": 0,
+      "schedd": "ap.example.org"
+    },
+    "state": "completed",
+    "time": 1797101232
+  }
+}
 ```
 
 | `state` | HTCondor job |
@@ -63,7 +110,33 @@ curl -s -H "$AUTH" "$API/compute/status/$COMPUTE/1234.0?historical=true"
 
 ```sh
 curl -s -X POST -H "$AUTH" -H 'Content-Type: application/json' \
-    "$API/compute/status/$COMPUTE?limit=20" -d '{"state": ["queued", "active"]}' | jq '.[].id'
+    "$API/compute/status/$COMPUTE?limit=20" -d '{"state": ["completed", "failed"]}'
+```
+
+```json
+[
+  {
+    "_links": {
+      "self": {
+        "href": "https://iri.example.org/api/v2/compute/status/8f0b46ed-fd21-550d-8412-c5d083384c7d/1234.0",
+        "profile": "https://iri.science/profiles/compute/job",
+        "type": "application/hal+json"
+      }
+    },
+    "id": "1234.0",
+    "status": {
+      "exit_code": 0,
+      "message": "Exited with code 0",
+      "meta_data": {
+        "cluster_id": 1234,
+        "proc_id": 0,
+        "schedd": "ap.example.org"
+      },
+      "state": "completed",
+      "time": 1797101232
+    }
+  }
+]
 ```
 
 Query parameters: `offset`, `limit`, `historical=true` for jobs that finished more than `IRI_JOB_RECENT_WINDOW` ago, and `include_spec=true` to include each job's JobSpec.

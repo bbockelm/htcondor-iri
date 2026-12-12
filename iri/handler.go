@@ -11,6 +11,7 @@ import (
 	"math"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -63,6 +64,20 @@ type Deps struct {
 	// nil means slog.Default().
 	Logger *slog.Logger
 
+	// Extensions are operations outside the specification, served under
+	// ExtensionPrefix and listed in the OpenAPI document under
+	// ExtensionTag.
+	Extensions []Extension
+
+	// Admins reports whether a caller may use the Admin extensions; nil
+	// accepts nobody.
+	Admins func(p principal.Principal) bool
+
+	// WriteGate, when set, is asked before every operation of the
+	// specification that changes state (see Mutating); an *Error it
+	// returns is the answer instead. The service mode's read-only gate.
+	WriteGate func(ctx context.Context) *Error
+
 	// AuthRefused, when set, is called for every request a secured
 	// operation answers 401: err wraps ErrNoBearerToken when the request
 	// carried no usable Authorization header, otherwise the
@@ -80,6 +95,7 @@ type handler struct {
 	validator  *validator
 	openapi    openAPIDoc
 	api        http.Handler
+	extMux     *http.ServeMux // the extensions
 	maxRequest int64
 	maxUpload  int64
 	sample     *ratelimit.Sampler // the refusal log's
@@ -121,7 +137,17 @@ func newHandler(d Deps) (*handler, error) {
 	for _, o := range ops {
 		h.enabled[o.ID] = h.implemented(o)
 	}
-	h.classifier = newClassifier(ops)
+	if err := validateExtensions(d.Extensions); err != nil {
+		return nil, err
+	}
+	h.deps.Extensions = slices.Clone(d.Extensions)
+	exts := extensionOperations(h.deps.Extensions)
+	h.extMux = http.NewServeMux()
+	for _, o := range exts {
+		h.enabled[o.ID] = true
+		h.extMux.Handle(o.pattern(), h.extensionHandler(o.ext))
+	}
+	h.classifier = newClassifier(append(slices.Clone(ops), exts...))
 	if h.validator, err = newValidator(); err != nil {
 		return nil, err
 	}
@@ -304,8 +330,31 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, slot *principalS
 		h.refuse(w, r, ref)
 		return
 	}
+	if op.ext != nil && op.ext.Admin && !h.isAdmin(slot.p) {
+		if op.ext.Refused != nil {
+			op.ext.Refused(r.Context(), *slot.p)
+		}
+		h.writeProblem(w, r, NewError(http.StatusForbidden, "This operation is for the server's administrators."))
+		return
+	}
 	if tooLarge != nil {
 		h.writeProblem(w, r, tooLarge)
+		return
+	}
+	if gated(op) && h.deps.WriteGate != nil {
+		if e := h.deps.WriteGate(r.Context()); e != nil {
+			h.writeProblem(w, r, e)
+			return
+		}
+	}
+	if op.ext != nil {
+		if op.ext.Write {
+			if ref := ratelimit.AdmitWrite(r.Context()); ref != nil {
+				h.refuse(w, r, ref)
+				return
+			}
+		}
+		h.extMux.ServeHTTP(w, r)
 		return
 	}
 

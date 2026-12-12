@@ -43,9 +43,24 @@ td.details { max-width: 28rem; overflow-wrap: anywhere; color: var(--muted); }
 .panel { border: 1px solid var(--line); border-radius: 6px; padding: 0.5rem 1rem; background: var(--panel); margin-bottom: 1.5rem; }
 .doc pre:where(:not(.swagger-ui *)) { background: var(--panel); padding: 0.75rem; overflow-x: auto; border-radius: 4px; }
 .doc { max-width: 52rem; line-height: 1.55; }
+.doc .code-block { position: relative; }
+.doc .code-block pre { padding-right: 5.5rem; }
+.doc .code-block button.copy { position: absolute; top: 0.4rem; right: 0.4rem; padding: 0.1rem 0.6rem; font-size: 0.8rem; background: var(--bg); color: var(--accent); }
+.doc .code-block button.copy:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 40rem) { .doc .code-block pre { padding-right: 0.75rem; padding-top: 2.2rem; } }
+.visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 pre:where(:not(.swagger-ui *)) { background: var(--panel); padding: 0.75rem; overflow-x: auto; border-radius: 4px; max-height: 32rem; }
 .test-mark { margin-left: 0.4rem; color: var(--accent); border-color: var(--accent); }
 .form-row { display: flex; gap: 0.75rem; align-items: center; margin: 0.5rem 0; }
 .form-row label { min-width: 8rem; }
 .drop { border-style: dashed; }
 .drop.over { border-color: var(--accent); background: #eef4fc; }
+.banner { padding: 0.6rem 1.5rem; background: #fdf3e1; border-bottom: 1px solid var(--warn); color: var(--fg); }
+.banner[data-mode='maintenance'] { background: #fbe9e7; border-bottom-color: var(--bad); }
+.state-read-only, .state-maintenance { color: var(--warn); border-color: var(--warn); }
+.state-normal { color: var(--ok); border-color: var(--ok); }
+button.secondary:where(:not(.swagger-ui *)) { background: #fff; color: var(--accent); }
+.modal { position: fixed; inset: 0; background: rgba(29, 35, 48, 0.4); display: flex; align-items: center; justify-content: center; z-index: 10; }
+.modal .panel { max-width: 32rem; background: var(--bg); box-shadow: 0 4px 24px rgba(0, 0, 0, 0.2); }
+.check { margin-right: 1rem; white-space: nowrap; }
+details.panel summary { cursor: pointer; font-weight: 600; padding: 0.25rem 0; }

@@ -24,8 +24,8 @@ import (
 	"github.com/bbockelm/htcondor-iri/api"
 	"github.com/bbockelm/htcondor-iri/auth"
 	"github.com/bbockelm/htcondor-iri/auth/testtoken"
-	"github.com/bbockelm/htcondor-iri/backend/memstatus"
 	"github.com/bbockelm/htcondor-iri/backend/status"
+	"github.com/bbockelm/htcondor-iri/internal/admin"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/daemoncmd"
 	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
@@ -62,6 +62,10 @@ type server struct {
 	lim      *limits                  // the rate limits, kept across reconfig
 	pending  atomic.Pointer[[]string] // settings that take effect at restart
 
+	// admin is the running admin operations, for the daemon ad and the
+	// mode's periodic read.
+	admin atomic.Pointer[admin.Service]
+
 	requests, serverErrors, authRefused atomic.Int64
 	scheddProbe                         atomic.Pointer[status.Probe]
 }
@@ -90,6 +94,7 @@ func runDaemon(ctx context.Context, d *daemon.Daemon, cfg *config.Config, rp *ro
 	}()
 	s.handler.Store(&h)
 	s.backends = b
+	s.admin.Store(b.status.admin)
 	s.chain.Store(b.chain)
 	s.cfg.Store(cfg)
 	s.pending.Store(&[]string{})
@@ -120,6 +125,7 @@ func runDaemon(ctx context.Context, d *daemon.Daemon, cfg *config.Config, rp *ro
 		// the HTTP shutdown all finish before the journal closes.
 		wg.Go(func() { rec.Run(ctx) })
 		wg.Go(func() { s.lim.report(ctx, s.httpLog) })
+		wg.Go(func() { s.modeLoop(ctx) })
 		// The background work stops, and is waited for, with the rest.
 		bctx := ratelimit.Background(ctx)
 		for _, f := range bg {
@@ -188,7 +194,7 @@ func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 // reconfig carries over when it can.
 type backends struct {
 	cfg    *config.Config
-	status iri.Status
+	status statusParts
 	tasks  iri.Tasks
 	// chain is the authenticator chain (nil: no provider), and authKnobs
 	// the knobs it was built from, with their values.
@@ -271,19 +277,21 @@ func (s *server) build(cfg *config.Config, prev backends) (http.Handler, backend
 			return nil, prev, fmt.Errorf("filesystem task setup: %w", err)
 		}
 	}
-	// The Status backend is kept while its resources are unchanged; an
-	// in-memory one is kept always, with its incidents.
-	st := prev.status
-	_, mem := prev.status.(*memstatus.Store)
-	if prev.cfg == nil || (!mem && !reflect.DeepEqual(statusKeyOf(prev.cfg), statusKeyOf(cfg))) {
-		st = buildStatus(cfg, s.rp.conn, s.log)
+	// The Status backend and the admin operations are kept while their
+	// resources are unchanged, and rebuilt for new ones: over the same
+	// in-memory store, with its incidents and mode, and starting from the
+	// mode the running ones know.
+	sp := prev.status
+	if prev.cfg == nil || !reflect.DeepEqual(statusKeyOf(prev.cfg), statusKeyOf(cfg)) {
+		sp = buildStatus(cfg, s.rp.conn, s.rec.Record, s.log, prev.status)
 	}
-	next.status = st
+	next.status = sp
+	st := iri.Status(sp.status)
 	// The web interface is kept while what it is built from is unchanged;
 	// rebuilt, it reads the sessions from IRI_STATE_DIR, so logins carry
 	// over.
 	next.webKey = webKeyOf(cfg)
-	if prev.web == nil || prev.chain != chain || prev.status != st || !reflect.DeepEqual(prev.webKey, next.webKey) {
+	if prev.web == nil || prev.chain != chain || prev.status.status != sp.status || !reflect.DeepEqual(prev.webKey, next.webKey) {
 		if next.web, err = buildWeb(cfg, chain, s.rp.conn, st, s.rp.webSecret, s.log); err != nil {
 			return nil, prev, fmt.Errorf("web interface setup: %w", err)
 		}
@@ -308,6 +316,9 @@ func (s *server) build(cfg *config.Config, prev backends) (http.Handler, backend
 		Storage:         buildStorage(cfg),
 		Compute:         s.rec.Compute(compute),
 		Tasks:           s.rec.Tasks(next.tasks),
+		Extensions:      sp.admin.Extensions(),
+		Admins:          func(p principal.Principal) bool { return admin.IsAdmin(cfg.Admins, p) },
+		WriteGate:       sp.admin.WriteGate,
 		Logger:          s.httpLog,
 		AuthRefused: func(ctx context.Context, err error) {
 			s.authRefused.Add(1)
@@ -382,6 +393,7 @@ func (s *server) reload(hc *htcconfig.Config) {
 		old.Close()
 	}
 	s.backends = b
+	s.admin.Store(b.status.admin)
 	s.pending.Store(&pending)
 	for _, k := range pending {
 		s.log.Warn("reconfig: setting changed; it takes effect when the server restarts", "setting", k)
@@ -525,8 +537,9 @@ func (s *server) commandServer(cfg *config.Config) (net.Listener, *cedarserver.S
 }
 
 func init() {
-	// The changes the incident, event, issuer, allocation and resource commands make.
-	daemoncmd.AllowReport(iriaudit.Incident, iriaudit.StatusEvent, iriaudit.IssuerKey, iriaudit.Allocation, iriaudit.ResourceRename)
+	// The changes the admin (mode, incident, event, resource), issuer,
+	// allocation and resource rename commands make.
+	daemoncmd.AllowReport(iriaudit.Incident, iriaudit.StatusEvent, iriaudit.Mode, iriaudit.ResourceStatus, iriaudit.IssuerKey, iriaudit.Allocation, iriaudit.ResourceRename)
 	// The test-token key installation (IRI_TEST_TOKENS), on the current
 	// configuration and chain.
 	daemoncmd.Register(func(c *daemoncmd.Context) {
@@ -597,6 +610,27 @@ func (s *server) probeLoop(ctx context.Context, probe func(context.Context)) {
 	}
 }
 
+// modeInterval is how often the server reads the service mode when no
+// request asks for it, so a mode past its until-time is stored as ended.
+const modeInterval = 30 * time.Second
+
+// modeLoop asks for the mode every modeInterval until ctx ends; a copy
+// older than its TTL is then read again (admin.Service.State).
+func (s *server) modeLoop(ctx context.Context) {
+	t := time.NewTicker(modeInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if a := s.admin.Load(); a != nil {
+				a.State()
+			}
+		}
+	}
+}
+
 // adErrorLimit bounds an error in the daemon ad.
 const adErrorLimit = 160
 
@@ -614,6 +648,16 @@ func adError(s string) string {
 	s = adSinful.ReplaceAllString(s, "<address>")
 	s = adAddress.ReplaceAllString(s, "<address>")
 	s = adPath.ReplaceAllString(s, "${1}<path>")
+	s = strings.TrimSpace(adSpace.ReplaceAllString(s, " "))
+	if len(s) > adErrorLimit {
+		s = s[:adErrorLimit-3] + "..."
+	}
+	return s
+}
+
+// clipAd is administrator text as the daemon ad carries it: white space
+// collapsed, at most adErrorLimit bytes.
+func clipAd(s string) string {
 	s = strings.TrimSpace(adSpace.ReplaceAllString(s, " "))
 	if len(s) > adErrorLimit {
 		s = s[:adErrorLimit-3] + "..."
@@ -659,6 +703,16 @@ func (s *server) augment(ad *classad.ClassAd) {
 		}
 		if e := joinNonEmpty("; ", h.LastError, h.LastDialError); e != "" {
 			ad.InsertAttrString("IriHTCondorDBError", adError(e))
+		}
+	}
+	if a := s.admin.Load(); a != nil {
+		m := a.Mode()
+		ad.InsertAttrString("IriServiceMode", m.Mode)
+		if m.Message != "" {
+			ad.InsertAttrString("IriServiceMessage", clipAd(m.Message))
+		}
+		if m.Until != nil {
+			ad.InsertAttr("IriServiceUntil", m.Until.Unix())
 		}
 	}
 	if s.lim != nil {

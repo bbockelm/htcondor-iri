@@ -24,6 +24,8 @@ Back up `IRI_STATE_DIR` (`ids.json`, `issuer.json`) and the host's signing key b
 
 ## After an upgrade
 
+- On htcondordb's host, if its configuration does not come from the package, add the owner of the new table `iri_service`, `HTCONDORDB_TABLE_IRI_SERVICE_OWNER` ([htcondordb](htcondordb.md#settings-on-the-schedds-host)).
+- Rename `IRI_WEB_ADMINS` to `IRI_ADMINS`; the former name is still read, with a warning.
 - Run `htcondor-iri config check`: a release may add knobs, change defaults, or refuse a value an older one accepted. The [configuration reference](configuration.md) is the release's list.
 - The first start of a release that keeps resource IDs in `IRI_STATE_DIR/ids.json` saves the IDs the deployment published before ([Resource IDs](resource-ids.md)).
 - Clients see the OpenAPI document of the IRI specification version the release is built from, at `/api/v2/openapi.json`.

@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 
 import { ActivityTable, StateBadge } from '@/components/ActivityTable';
@@ -75,7 +76,12 @@ export default function Admin() {
   return (
     <section>
       <h1>Admin overview</h1>
-      <p className="muted">IRI jobs and tasks of every user, in the queue or finished in the last {d.window_days} days. Read-only.</p>
+      <p className="muted">IRI jobs and tasks of every user, in the queue or finished in the last {d.window_days} days.</p>
+      <p>
+        <Link className="button" href="/admin/status" id="manage-status">
+          Service mode, incidents and resource status
+        </Link>
+      </p>
       {d.activity?.truncated && (
         <p className="notice" id="truncated">
           More jobs and tasks matched than one read takes: the counts below are of the newest.

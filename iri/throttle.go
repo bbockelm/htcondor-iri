@@ -180,6 +180,56 @@ func costly(o operation) bool {
 	return false
 }
 
+// operationWrites classifies every operation of the specification as a
+// change (true) or a read (false), by operationId. The service mode's
+// read-only gate (Deps.WriteGate) applies to the changes. Filesystem
+// reads run as tasks too, but change nothing. TestOperationsClassified
+// checks that every operation of the pinned specification is here.
+var operationWrites = map[string]bool{
+	// facility, status
+	"getFacility": false, "getSites": false, "getSite": false,
+	"getResources": false, "getResource": false,
+	"getIncidents": false, "getIncident": false, "getEventsByIncident": false, "getEventByIncident": false,
+	// account
+	"whoami": false, "getCapabilities": false, "getCapability": false, "getProjects": false, "getProject": false,
+	"getProjectAllocationsByProject": false, "getProjectAllocationByProject": false,
+	"getUserAllocationsByProjectAllocation": false, "getUserAllocationByProjectAllocation": false,
+	// compute
+	"getComputeResources": false, "getJob": false, "getJobs": false,
+	"launchJob": true, "updateJob": true, "cancelJob": true,
+	// filesystem
+	"getFilesystemResources": false,
+	string(OpFile):           false, string(OpStat): false, string(OpLs): false, string(OpHead): false, string(OpView): false,
+	string(OpTail): false, string(OpChecksum): false, string(OpDownload): false,
+	string(OpChmod): true, string(OpChown): true, string(OpMkdir): true, string(OpSymlink): true, string(OpRm): true,
+	string(OpCompress): true, string(OpExtract): true, string(OpMv): true, string(OpCp): true, string(OpUpload): true,
+	// storage
+	"getStorageLocations": false, "getStorageAccessEndpoints": false,
+	// task
+	"getTask": false, "getTasks": false, "deleteTask": true,
+}
+
+// Mutating reports whether the operation of the specification with this
+// operationId changes state (operationWrites). An operation missing from
+// the table counts as a change.
+func Mutating(id string) bool {
+	w, ok := operationWrites[id]
+	return w || !ok
+}
+
+// gated reports whether the write gate applies to o: an operation of the
+// specification that changes state, or one the table does not classify
+// whose method is not GET or HEAD. Extensions are never gated.
+func gated(o operation) bool {
+	if o.ext != nil {
+		return false
+	}
+	if w, ok := operationWrites[o.ID]; ok {
+		return w
+	}
+	return o.Method != http.MethodGet && o.Method != http.MethodHead
+}
+
 // clientAddr is the address requests are limited by: the request's TCP
 // peer or, when the peer is a trusted proxy, the address X-Forwarded-For
 // gives for the client, read from the nearest hop back past every

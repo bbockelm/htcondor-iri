@@ -94,7 +94,7 @@ func TestCollect(t *testing.T) {
 		store.Event{ID: "e2", Status: api.Up, OccurredAt: now, ResourceID: oldPool}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Put(ctx, ServiceTable, map[string]string{
+	if err := db.Put(ctx, store.ServiceTable, map[string]string{
 		"override:" + lost: `MyType = "IriStatusOverride"` + "\n" + `ResourceId = "` + lost + `"`,
 		"mode":             `MyType = "IriServiceMode"` + "\n" + `Mode = "normal"`,
 	}); err != nil {

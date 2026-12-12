@@ -10,7 +10,7 @@ import (
 
 func TestEventAdRoundTrip(t *testing.T) {
 	AllowReport("app.test.reportable")
-	in := Event{Type: "app.test.reportable", Outcome: audit.OutcomeSuccess, Subject: "id-1", ClaimedUser: "root",
+	in := Event{Type: "app.test.reportable", Outcome: audit.OutcomeFailure, Reason: "invalid", Error: "name: is required", Subject: "id-1", ClaimedUser: "root",
 		Details: map[string]any{"Action": "open", "Events": int64(2), "Flag": true}}
 	ad, err := in.ad()
 	if err != nil {
@@ -20,7 +20,7 @@ func TestEventAdRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.Type != in.Type || out.Subject != "id-1" || out.ClaimedUser != "root" || out.Details["Action"] != "open" ||
+	if out.Type != in.Type || out.Subject != "id-1" || out.ClaimedUser != "root" || out.Details["Action"] != "open" || out.Error != in.Error || out.Reason != "invalid" ||
 		out.Details["Events"] != int64(2) || out.Details["Flag"] != true || len(out.Details) != 3 {
 		t.Errorf("round trip: %+v", out)
 	}

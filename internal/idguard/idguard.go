@@ -20,10 +20,10 @@ import (
 	"github.com/bbockelm/htcondor-iri/store"
 )
 
-// Tables and attributes read. The service table holds the operators'
-// status overrides, one ad of type IriStatusOverride per resource.
+// What is read. The service table (store.ServiceTable) holds the
+// operators' status overrides, one ad of type IriStatusOverride per
+// resource.
 const (
-	ServiceTable     = "iri_service"
 	overrideAdType   = "IriStatusOverride"
 	attrResourceID   = "ResourceId"
 	attrIriResource  = "IriResource"
@@ -159,14 +159,14 @@ func Collect(ctx context.Context, s Sources) (Refs, error) {
 }
 
 func collectOverrides(ctx context.Context, db store.DB, refs Refs) error {
-	rows, err := db.Query(ctx, ServiceTable, `MyType == "`+overrideAdType+`"`, maxOverrideRows)
+	rows, err := db.Query(ctx, store.ServiceTable, `MyType == "`+overrideAdType+`"`, maxOverrideRows)
 	if err != nil {
-		return fmt.Errorf("reading %s: %w", ServiceTable, err)
+		return fmt.Errorf("reading %s: %w", store.ServiceTable, err)
 	}
 	for _, text := range rows {
 		ad, err := parseAd(text)
 		if err != nil {
-			return fmt.Errorf("reading %s: %w", ServiceTable, err)
+			return fmt.Errorf("reading %s: %w", store.ServiceTable, err)
 		}
 		if id, ok := ad.EvaluateAttrString(attrResourceID); ok && id != "" {
 			refs.use(id).Overrides++

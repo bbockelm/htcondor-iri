@@ -29,9 +29,6 @@ type Web struct {
 	ClientSecretFile string
 	// Scopes (IRI_WEB_SCOPES, default openid) are requested at login.
 	Scopes []string
-	// Admins (IRI_WEB_ADMINS) are the local accounts that see every
-	// user's activity.
-	Admins []string
 	// SessionLifetime (IRI_WEB_SESSION_LIFETIME, seconds, default 28800)
 	// is how long a login lasts.
 	SessionLifetime time.Duration
@@ -52,7 +49,6 @@ func (r *reader) web(c *Config) Web {
 		ClientID:         r.str("IRI_WEB_CLIENT_ID", ""),
 		ClientSecretFile: r.str("IRI_WEB_CLIENT_SECRET_FILE", ""),
 		Scopes:           splitList(r.str("IRI_WEB_SCOPES", "openid")),
-		Admins:           splitList(r.str("IRI_WEB_ADMINS", "")),
 		SessionLifetime:  r.seconds("IRI_WEB_SESSION_LIFETIME", 28800),
 		ActivityWindow:   r.seconds("IRI_WEB_ACTIVITY_WINDOW", 1209600),
 	}
@@ -91,11 +87,6 @@ func (r *reader) web(c *Config) Web {
 	if !hasOpenID {
 		r.errf("IRI_WEB_SCOPES", "must include openid")
 	}
-	for _, a := range w.Admins {
-		if !accountRE.MatchString(a) {
-			r.errf("IRI_WEB_ADMINS", "%q is not a local account name", a)
-		}
-	}
 	switch u, err := url.Parse(c.PublicURL); {
 	case c.PublicURL == "":
 		r.errf("IRI_PUBLIC_URL", "is required with IRI_WEB_ENABLE: the login callback is registered with the issuer at <IRI_PUBLIC_URL>/login/callback")
@@ -106,6 +97,32 @@ func (r *reader) web(c *Config) Web {
 		r.errf("IRI_PUBLIC_URL", "%q: with IRI_WEB_ENABLE it must be https (session cookies are Secure); http is accepted only for localhost", c.PublicURL)
 	}
 	return w
+}
+
+// admins reads IRI_ADMINS, the local accounts allowed the admin
+// operations of the API and the web interface's admin pages. IRI_WEB_ADMINS,
+// its former name, is read when IRI_ADMINS is not set.
+func (r *reader) admins(c *Config) []string {
+	if r.p == nil {
+		return nil
+	}
+	knob := "IRI_ADMINS"
+	v, set := r.p.Get(knob)
+	old, oldSet := r.p.Get("IRI_WEB_ADMINS")
+	switch {
+	case set && oldSet:
+		c.Warnings = append(c.Warnings, "IRI_WEB_ADMINS is ignored: IRI_ADMINS is set")
+	case oldSet:
+		knob, v = "IRI_WEB_ADMINS", old
+		c.Warnings = append(c.Warnings, "IRI_WEB_ADMINS is deprecated: rename it IRI_ADMINS")
+	}
+	list := splitList(strings.TrimSpace(v))
+	for _, a := range list {
+		if !accountRE.MatchString(a) {
+			r.errf(knob, "%q is not a local account name", a)
+		}
+	}
+	return list
 }
 
 // accountRE matches a local account name.
