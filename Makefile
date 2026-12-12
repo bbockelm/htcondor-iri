@@ -28,7 +28,7 @@ GOTAGS   := embed_web
 # Server to validate with `make conformance`.
 IRI_BASE_URL ?= http://localhost:8443
 
-.PHONY: all help build build-bin build-noweb web web-install test-web test test-race lint fmt vet spec generate conformance dist-bin tarballs packages checksums release-artifacts clean
+.PHONY: all help build build-bin build-noweb web web-install test-web htcondordb demo test-demo test test-race lint fmt vet spec generate conformance dist-bin tarballs packages checksums release-artifacts clean
 
 all: build
 
@@ -58,6 +58,16 @@ web: web-install ## Build the web interface's static export into webui/dist
 
 test-web: web ## Browser tests of the web interface (Playwright, headless Chromium; stub OIDC issuer)
 	test/webui/run.sh
+
+# htcondordb at the version test/deps/go.mod requires, for `htcondor-iri demo`.
+htcondordb: ## Build bin/htcondordb at the version test/deps pins (for the demo)
+	cd test/deps && GOWORK=off $(GO) build -trimpath -o ../../bin/htcondordb github.com/htcondor/htcondordb/cmd/htcondordb
+
+demo: build htcondordb ## Run `htcondor-iri demo` (HTCondor's sbin and bin on PATH; DEMO_ARGS for flags)
+	$(BIN) demo $(DEMO_ARGS)
+
+test-demo: build htcondordb ## The demo end to end, and its browser login test (HTCondor on PATH)
+	IRI_DEMO_BROWSER=1 IRI_DEMO_BINARY=$(CURDIR)/$(BIN) IRI_DEMO_HTCONDORDB=$(CURDIR)/bin/htcondordb $(GO) test -count=1 -run TestDemo -v ./internal/demo/
 
 test: ## Unit tests
 	$(GO) test ./...
