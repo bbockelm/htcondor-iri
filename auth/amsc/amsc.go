@@ -1,0 +1,253 @@
+// Package amsc authenticates AmSC Keycards: bearer JWTs issued by the
+// American Science Cloud identity provider. It follows the IRI reference
+// implementation's checks:
+//
+//  1. the signature verifies against the issuer's JWKS, with an
+//     asymmetric algorithm from an allow-list; iss is the configured
+//     issuer; exp is present and not past; nbf and iat are not in the
+//     future (all with a small leeway);
+//  2. aud is an exact match: non-empty, and every value in it is one of
+//     the configured audiences;
+//  3. sub and amsc_project_context are present;
+//  4. the token's (iss, jti) is not listed in the AmSC revocation DNSBL
+//     (on by default; a token without jti is refused while it is on);
+//  5. optionally, the issuer's userinfo endpoint still accepts the token;
+//  6. amsc_project_context maps to a local user through the project
+//     mapping file, and the entry's allowed_sub, if any, lists the sub.
+//
+// The revocation lookup is made only after the signature verifies, so a
+// forged token cannot drive DNS queries.
+package amsc
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/bbockelm/htcondor-iri/auth/internal/reload"
+	"github.com/bbockelm/htcondor-iri/auth/jwtauth"
+	"github.com/bbockelm/htcondor-iri/principal"
+)
+
+// ProjectClaim is the claim carrying the caller's active AmSC project.
+const ProjectClaim = "amsc_project_context"
+
+// Defaults.
+const (
+	DefaultRevocationTimeout = 2 * time.Second
+	DefaultHTTPTimeout       = 5 * time.Second
+)
+
+// Errors for refused tokens, beyond those of the jwtauth checks.
+var (
+	ErrMissingClaim    = errors.New("AmSC token is missing a required claim")
+	ErrUserinfoRefused = errors.New("AmSC userinfo check refused the token")
+)
+
+// Config configures an Authenticator.
+type Config struct {
+	// Name is the provider name, reported as Principal.Provider.
+	Name string
+	// Issuer is the expected iss.
+	Issuer string
+	// Audiences are the accepted aud values (exact match, see package doc).
+	Audiences []string
+	// DiscoveryURL is the OIDC discovery document. When both it and
+	// JWKSURL are empty, Issuer + "/.well-known/openid-configuration".
+	DiscoveryURL string
+	// JWKSURL overrides the discovery document's jwks_uri.
+	JWKSURL string
+	// Algorithms is the accepted signing algorithm list; see
+	// jwtauth.Config.Algorithms.
+	Algorithms []string
+	// Leeway is the clock-skew allowance (zero: 30 s).
+	Leeway time.Duration
+	// JWKSCacheTTL and JWKSMinRefresh: see jwtauth.KeySourceConfig.
+	JWKSCacheTTL   time.Duration
+	JWKSMinRefresh time.Duration
+
+	// ProjectMapFile is the project mapping file (see LoadProjectMap). It
+	// is reread when it changes.
+	ProjectMapFile string
+
+	// DisableRevocationCheck turns the DNSBL lookup off.
+	DisableRevocationCheck bool
+	// RevocationZone defaults to DefaultRevocationZone.
+	RevocationZone string
+	// RevocationTimeout bounds one lookup (zero: 2 s).
+	RevocationTimeout time.Duration
+	// Resolver answers the lookups; nil means net.DefaultResolver.
+	Resolver Resolver
+	// RevocationFailOpen accepts a token when the lookup fails for a reason
+	// other than "not listed" (timeout, SERVFAIL, no reachable server),
+	// logging a warning. This is the reference implementation's behavior
+	// (and RIG's): the DNSBL is a kill switch on top of short token
+	// lifetimes, so a DNS outage must not deny every request. When false,
+	// such a token is refused. A listed token is always refused.
+	RevocationFailOpen bool
+
+	// UserinfoCheck calls the userinfo endpoint with the caller's token on
+	// every request and refuses the token unless it answers 200. This
+	// check fails closed.
+	UserinfoCheck bool
+	// UserinfoURL overrides the discovery document's userinfo_endpoint.
+	UserinfoURL string
+
+	// HTTPClient fetches discovery, JWKS and userinfo. Nil means a client
+	// with a 5 s timeout that trusts the system roots.
+	HTTPClient *http.Client
+	Logger     *slog.Logger
+	Now        func() time.Time
+}
+
+// Authenticator verifies AmSC Keycards.
+type Authenticator struct {
+	cfg      Config
+	log      *slog.Logger
+	keys     *jwtauth.KeySource
+	verifier *jwtauth.Verifier
+	projects *reload.File[ProjectMap]
+}
+
+// New returns an Authenticator. It reads the project mapping file now and
+// fails if it is missing or invalid; it does not contact the issuer.
+func New(cfg Config) (*Authenticator, error) {
+	if cfg.Issuer == "" {
+		return nil, errors.New("amsc: issuer is required")
+	}
+	if len(cfg.Audiences) == 0 {
+		return nil, errors.New("amsc: at least one audience is required")
+	}
+	if cfg.ProjectMapFile == "" {
+		return nil, errors.New("amsc: a project mapping file is required")
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	if cfg.HTTPClient == nil {
+		cfg.HTTPClient = &http.Client{Timeout: DefaultHTTPTimeout}
+	}
+	if cfg.RevocationZone == "" {
+		cfg.RevocationZone = DefaultRevocationZone
+	}
+	if cfg.RevocationTimeout <= 0 {
+		cfg.RevocationTimeout = DefaultRevocationTimeout
+	}
+	if cfg.Resolver == nil {
+		cfg.Resolver = net.DefaultResolver
+	}
+	if cfg.DiscoveryURL == "" && cfg.JWKSURL == "" {
+		cfg.DiscoveryURL = strings.TrimRight(cfg.Issuer, "/") + "/.well-known/openid-configuration"
+	}
+	if cfg.UserinfoCheck && cfg.UserinfoURL == "" && cfg.DiscoveryURL == "" {
+		return nil, errors.New("amsc: the userinfo check needs a userinfo URL or a discovery URL")
+	}
+	keys, err := jwtauth.NewKeySource(jwtauth.KeySourceConfig{
+		DiscoveryURL:       cfg.DiscoveryURL,
+		JWKSURL:            cfg.JWKSURL,
+		Client:             cfg.HTTPClient,
+		CacheTTL:           cfg.JWKSCacheTTL,
+		MinRefreshInterval: cfg.JWKSMinRefresh,
+		Now:                cfg.Now,
+		Logger:             cfg.Logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("amsc: %w", err)
+	}
+	v, err := jwtauth.New(jwtauth.Config{
+		Issuer:     cfg.Issuer,
+		Audiences:  cfg.Audiences,
+		Algorithms: cfg.Algorithms,
+		Leeway:     cfg.Leeway,
+		Keys:       keys,
+		Now:        cfg.Now,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("amsc: %w", err)
+	}
+	projects, err := reload.New(cfg.ProjectMapFile, LoadProjectMap)
+	if err != nil {
+		return nil, fmt.Errorf("amsc: project mapping: %w", err)
+	}
+	return &Authenticator{cfg: cfg, log: cfg.Logger, keys: keys, verifier: v, projects: projects}, nil
+}
+
+// Issuer returns the configured issuer.
+func (a *Authenticator) Issuer() string { return a.cfg.Issuer }
+
+// Authenticate verifies bearer and maps it to a local user.
+func (a *Authenticator) Authenticate(ctx context.Context, bearer string) (principal.Principal, error) {
+	claims, err := a.verifier.Verify(ctx, bearer)
+	if err != nil {
+		return principal.Principal{}, err
+	}
+	sub, _ := claims.String("sub")
+	if sub == "" {
+		return principal.Principal{}, fmt.Errorf("%w: sub", ErrMissingClaim)
+	}
+	project, _ := claims.String(ProjectClaim)
+	if project == "" {
+		return principal.Principal{}, fmt.Errorf("%w: %s", ErrMissingClaim, ProjectClaim)
+	}
+	if !a.cfg.DisableRevocationCheck {
+		if err := a.checkRevocation(ctx, claims.Issuer, claims.ID, sub); err != nil {
+			return principal.Principal{}, err
+		}
+	}
+	if a.cfg.UserinfoCheck {
+		if err := a.checkUserinfo(ctx, bearer); err != nil {
+			return principal.Principal{}, err
+		}
+	}
+	table, err := a.projects.Get()
+	if err != nil {
+		a.log.Error("amsc: project mapping file unusable", "provider", a.cfg.Name, "error", err)
+		return principal.Principal{}, fmt.Errorf("amsc: project mapping: %w", err)
+	}
+	user, err := table.Resolve(project, sub)
+	if err != nil {
+		return principal.Principal{}, err
+	}
+	return principal.Principal{
+		LocalUser: user,
+		Provider:  a.cfg.Name,
+		Issuer:    claims.Issuer,
+		Subject:   sub,
+		Project:   project,
+	}, nil
+}
+
+func (a *Authenticator) checkUserinfo(ctx context.Context, bearer string) error {
+	url := a.cfg.UserinfoURL
+	if url == "" {
+		d, err := a.keys.Discovery(ctx)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrUserinfoRefused, err)
+		}
+		url = d.UserinfoEndpoint
+	}
+	if url == "" {
+		return fmt.Errorf("%w: no userinfo endpoint", ErrUserinfoRefused)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrUserinfoRefused, err)
+	}
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	resp, err := a.cfg.HTTPClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrUserinfoRefused, err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%w: status %d", ErrUserinfoRefused, resp.StatusCode)
+	}
+	return nil
+}

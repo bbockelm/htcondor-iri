@@ -109,10 +109,9 @@ The served `/api/v2/openapi.json` is the official document plus a deployment ove
 - `github.com/PelicanPlatform/classad/dbrpc`: the htcondordb client.
 - Not `webapi/httpserver`. Its auth is built for browser sessions and API keys, and importing it pulls in the whole webapp.
 
-Two small upstream changes come first:
+One small upstream change in golang-htcondor comes first:
 
 - export the master-key helpers that `webapi/httpserver/masterkey.go` keeps unexported (`signingKEKs`, `openOrCreateMaster`), so the off-host keystore uses them instead of a third copy;
-- in htcondordb: configured owner identities for tables written by an external client, so only htcondor-iri can write its tables (section 3.5).
 
 ### 3.4 Configuration
 
@@ -184,7 +183,7 @@ Static facts come from configuration. Facts that operators change while the serv
 **htcondordb is required.** Every deployment's schedd host runs htcondordb in ScheddSync mode, as APs already do. On a CE it mirrors the CE schedd's queue and history; that is unverified and is a first test (section 6.2).
 
 - The mirror lags the schedd by seconds. Client polling tolerates that; the idempotency guard does not, so it reads the live queue from the schedd and only history from the mirror.
-- The `iri_*` tables need write protection. htcondordb's owned-table gate covers only writers inside the htcondordb process and sessions it grants. The upstream change in section 3.3 adds configured owner identities, so only htcondor-iri can write them. Without it, any peer able to write unowned tables could change the incidents shown on the public status page.
+- The `iri_*` tables are owned by the `htcondor-iri` identity with htcondordb's per-table owner knobs, `HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER = htcondor-iri@<domain>` and `HTCONDORDB_TABLE_IRI_EVENTS_OWNER = htcondor-iri@<domain>`. Every other session, DAEMON included, is refused writes; reads are unchanged. Ownership only restricts: the `htcondor-iri` identity still needs `WRITE` through `ALLOW_WRITE`. Without the owner knobs, any peer at `WRITE` could create, write or drop these tables, including the incidents shown on the public status page.
 - Secrets never go in htcondordb. Its encryption at rest protects stored data, but a peer that can READ a table gets values back decrypted, and some APs allow READ without authentication.
 
 **Encryption.** The only secrets htcondor-iri keeps are the SciTokens issuer's private keys, which exist only off-host (section 3.7). They live in a small keystore (SQLite in `IRI_STATE_DIR`) on the IRI host, sealed with the envelope scheme golang-htcondor already uses:
@@ -570,7 +569,7 @@ So:
 
 | Milestone | Scope | Exit criterion |
 |---|---|---|
-| M0 | Repo, Makefile, spec pin and code generation, served OpenAPI with overlay, `IRI_*` config and `config check`, `facility` and `status`, incident and event tables in htcondordb with the CLI. Upstream: htcondordb owner identities for external writers. | Validator compliance run: only declared-unimplemented operations missing |
+| M0 | Repo, Makefile, spec pin and code generation, served OpenAPI with overlay, `IRI_*` config and `config check`, `facility` and `status`, incident and event tables in htcondordb with the CLI | Validator compliance run: only declared-unimplemented operations missing |
 | M1 | AP mode, co-located: the first tests in section 6.2 (task jobs, task latency, remote non-spooled submit, supervision), then compute, filesystem tasks, `oidc` and `amsc_keycard` auth, idempotency, mirror reads | Layers 0–3 green on `ap` |
 | M2 | CE mode, co-located, on `ce-condor` then `ce-slurm`: ScheddSync on a CE first, `IDTOKENS` drop-in, route check, CE output-delivery test, htcondor-ce route PR | Layers 0–3 green on both CE environments |
 | M3 | Off-host: SciTokens issuer, keystore with envelope (upstream: export the golang-htcondor master-key helpers), route check and Slurm accounting as task jobs | Layers 0–3 green on the three `-remote` environments |

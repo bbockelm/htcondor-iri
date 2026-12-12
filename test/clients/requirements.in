@@ -1,0 +1,11 @@
+# Published IRI clients, at the versions the pinned toolkit (IRI_TOOLKIT_COMMIT,
+# amscrot-py 1.2.1) declares. Locked with hashes in requirements.lock.
+amscrot-py==1.2.1
+amsc-iri==1.2.0
+amsc-iri-v2==1.0.0
+# Runner for the toolkit's own integration test.
+pytest==9.0.2
+# genesis_hackathon/requirements.txt (unpinned upstream).
+python-dotenv
+requests
+pydantic

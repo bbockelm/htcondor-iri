@@ -1,0 +1,85 @@
+"""Gate a schemathesis run: zero 5xx, every official operation exercised.
+
+  schemathesis_gate.py --junit JUNIT.xml --official-schema SPEC --exchanges EXCHANGES.jsonl
+                       [--schemathesis-rc RC] [--summary GATE.json]
+
+The 5xx count comes from the recording proxy's exchanges, independent of
+schemathesis's own reporting; schemathesis's not_a_server_error failures are
+reported alongside. Operations exercised = official operations (method +
+templated path) matched by at least one recorded request.
+
+Exit 2 INVALID (nothing recorded, or an official operation never exercised),
+1 FAILED (any 5xx), 0 PASSED.
+"""
+import argparse
+import json
+import re
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import yaml
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--junit", action="append", required=True)
+ap.add_argument("--official-schema", required=True)
+ap.add_argument("--exchanges", required=True)
+ap.add_argument("--schemathesis-rc", type=int)
+ap.add_argument("--summary")
+args = ap.parse_args()
+
+ops = []
+for path, methods in yaml.safe_load(Path(args.official_schema).read_text())["paths"].items():
+    rx = re.compile("^" + re.sub(r"\\\{[^}]+\\\}", "[^/]+", re.escape(path)) + "$")
+    for m, op in methods.items():
+        if isinstance(op, dict) and op.get("operationId"):
+            ops.append((m.upper(), rx, op["operationId"], path))
+
+exercised: dict[str, int] = {}
+statuses: dict[str, int] = {}
+fivexx: dict[str, list] = {}
+n = 0
+p = Path(args.exchanges)
+for line in p.open() if p.is_file() else []:
+    r = json.loads(line)
+    n += 1
+    statuses[str(r["status"])] = statuses.get(str(r["status"]), 0) + 1
+    match = next((o for o in ops if o[0] == r["method"] and o[1].match(r["path"])), None)
+    if match:
+        exercised[match[2]] = exercised.get(match[2], 0) + 1
+    if r["status"] >= 500:
+        key = match[2] if match else f"{r['method']} {r['path']}"
+        fivexx.setdefault(key, []).append({"status": r["status"], "method": r["method"], "path": r["path"], "query": r["query"],
+                                           "req_body": r["req_body"], "resp_body": r["resp_body"]})
+
+st_failures = []
+for junit in args.junit:
+    if not Path(junit).is_file():
+        continue
+    for tc in ET.parse(junit).getroot().iter("testcase"):
+        for el in list(tc):
+            if el.tag in ("failure", "error"):
+                st_failures.append({"case": tc.get("name"), "kind": el.tag, "message": (el.get("message") or el.text or "")[:300]})
+
+never = sorted(o[2] for o in ops if o[2] not in exercised)
+summary = {"requests": n, "statuses": statuses, "operations": len(ops), "operations_exercised": len(exercised),
+           "never_exercised": never, "fivexx_by_operation": {k: len(v) for k, v in fivexx.items()},
+           "fivexx_examples": {k: v[:3] for k, v in fivexx.items()}, "schemathesis_rc": args.schemathesis_rc,
+           "schemathesis_failures": st_failures[:100]}
+print(f"[schemathesis] requests={n} statuses={statuses}")
+print(f"[schemathesis] operations exercised {len(exercised)}/{len(ops)}" + (f"; never: {never}" if never else ""))
+for k, v in fivexx.items():
+    print(f"[schemathesis]   5xx {k}: {len(v)} (e.g. {v[0]['status']} {v[0]['method']} {v[0]['path']})")
+for f in st_failures[:20]:
+    print(f"[schemathesis]   reported {f['kind']}: {f['case']}: {f['message'][:160]}")
+if n == 0 or never:
+    verdict, code = "INVALID", 2
+elif fivexx:
+    verdict, code = "FAILED", 1
+else:
+    verdict, code = "PASSED", 0
+summary["verdict"] = verdict
+if args.summary:
+    Path(args.summary).write_text(json.dumps(summary, indent=2, default=str) + "\n")
+print(f"[schemathesis] {verdict}")
+sys.exit(code)
