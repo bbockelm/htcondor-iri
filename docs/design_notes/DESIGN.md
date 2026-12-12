@@ -170,7 +170,7 @@ IRI_IDEMPOTENCY_HISTORY_WINDOW = 86400  # seconds
 IRI_STATE_DIR = /var/lib/htcondor-iri   # off-host only: the issuer keystore
 ```
 
-Resource ids are UUIDv5 values derived from the facility short name and the resource's configured name, so they survive restarts and reinstalls. `htcondor-iri config check` prints them.
+Resource ids are kept in `ids.json` in `IRI_STATE_DIR`, by key (`facility`, `site`, `compute/<name>`, `filesystem/<name>`, `service/pelican`). A key the file does not hold is seeded with a UUIDv5 of the facility short name, the kind and the configured name, so deployments from before the file keep their ids; `IRI_*_ID` knobs override the file, `htcondor-iri resource rename` moves an id to a new name, and `config check` and `self-test` warn about ids stored records name that no configured resource has. `htcondor-iri config check` prints them.
 
 Static facts come from configuration. Facts that operators change while the service runs (incidents, events, the service mode and resource status overrides) live in htcondordb and are managed with the CLI, the API's admin operations or the web interface ([admin actions](admin-actions.md)).
 
@@ -218,7 +218,7 @@ htcondor-iri config check               # validate IRI_* knobs, print resources 
 htcondor-iri incident open|update|resolve|list
 htcondor-iri event add|list
 htcondor-iri mode show|normal|read-only|maintenance
-htcondor-iri resource list|status|clear
+htcondor-iri resource list|status|clear|rename
 htcondor-iri issuer list|rotate         # off-host: issuer keys, published in the JWKS
 htcondor-iri fsop <op>                  # run by task jobs; not for interactive use
 ```

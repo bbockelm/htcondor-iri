@@ -103,7 +103,11 @@ func TestServeStandalone(t *testing.T) {
 		t.Fatal(err)
 	}
 	conf := filepath.Join(dir, "condor_config")
-	body := func(name, listen string) string {
+	body := func(name, listen string, short ...string) string {
+		shortName := "test"
+		if len(short) > 0 {
+			shortName = short[0]
+		}
 		return "LOG = " + logDir + "\n" +
 			"USE_SHARED_PORT = false\n" +
 			"IRI_LISTEN = " + listen + "\n" +
@@ -113,7 +117,7 @@ func TestServeStandalone(t *testing.T) {
 			"IRI_STATE_DIR = " + dir + "\n" +
 			"IRI_METRICS_LISTEN = 127.0.0.1:0\n" +
 			"IRI_FACILITY_NAME = " + name + "\n" +
-			"IRI_FACILITY_SHORT_NAME = test\n"
+			"IRI_FACILITY_SHORT_NAME = " + shortName + "\n"
 	}
 	if err := writeFile(conf, body("First", "127.0.0.1:0")); err != nil {
 		t.Fatal(err)
@@ -144,8 +148,12 @@ func TestServeStandalone(t *testing.T) {
 		return addr != ""
 	})
 
-	if got := facilityName(t, addr); got != "First" {
-		t.Fatalf("facility name = %q", got)
+	name, _, facilityIDs := facility(t, addr)
+	if name != "First" || !strings.HasPrefix(facilityIDs, config.FacilityID("test")+" ") || !strings.HasSuffix(facilityIDs, "/"+config.SiteID("test", "First")) {
+		t.Fatalf("facility %q %s", name, facilityIDs)
+	}
+	if ids, err := (config.IDStore{Path: filepath.Join(dir, config.IDsFileName)}).Read(); err != nil || ids[config.KeyFacility] != config.FacilityID("test") {
+		t.Fatalf("ids.json: %v %v", ids, err)
 	}
 	resp, err := http.Get("http://" + addr + "/api/v2/account/whoami")
 	if err != nil {
@@ -175,14 +183,19 @@ func TestServeStandalone(t *testing.T) {
 		t.Errorf("/metrics does not count the refused whoami:\n%s", text)
 	}
 
-	// Reconfig: the facility name applies at once, IRI_LISTEN at restart.
-	if err := writeFile(conf, body("Second", "127.0.0.1:1")); err != nil {
+	// Reconfig: the facility name and short name apply at once, keeping
+	// the ids; IRI_LISTEN at restart.
+	if err := writeFile(conf, body("Second", "127.0.0.1:1", "renamed")); err != nil {
 		t.Fatal(err)
 	}
 	if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, exited, &stderr, "the reconfig", func() bool { return facilityName(t, addr) == "Second" })
+	// The site's name, part of its derived id, changed too.
+	if _, short, ids := facility(t, addr); short != "renamed" || ids != facilityIDs {
+		t.Errorf("after the reconfig: short name %q, ids %s (were %s)", short, ids, facilityIDs)
+	}
 	if b, _ := os.ReadFile(logFile); !strings.Contains(string(b), "IRI_LISTEN") || !strings.Contains(string(b), "takes effect when the server restarts") {
 		t.Errorf("the log does not report IRI_LISTEN as needing a restart:\n%s", b)
 	}
@@ -272,19 +285,30 @@ func listenAddress(logFile string) string {
 
 func facilityName(t *testing.T, addr string) string {
 	t.Helper()
+	name, _, _ := facility(t, addr)
+	return name
+}
+
+// facility is the facility's name, short name, and its id and its
+// site's.
+func facility(t *testing.T, addr string) (name, short, ids string) {
+	t.Helper()
 	resp, err := http.Get("http://" + addr + "/api/v2/facility")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var f struct {
-		Name string `json:"name"`
+		Name  string   `json:"name"`
+		Short string   `json:"short_name"`
+		ID    string   `json:"id"`
+		Sites []string `json:"site_uris"`
 	}
 	b, _ := io.ReadAll(resp.Body)
 	if err := json.Unmarshal(b, &f); err != nil {
 		t.Fatalf("facility: %d %s", resp.StatusCode, b)
 	}
-	return f.Name
+	return f.Name, f.Short, f.ID + " " + strings.Join(f.Sites, " ")
 }
 
 func journalAds(t *testing.T, path string) []*classad.ClassAd {
@@ -529,7 +553,7 @@ func TestReloadStoresConfigBeforeDroppingTestKeys(t *testing.T) {
 	}
 	knobs := params{
 		"IRI_FACILITY_NAME": "Test", "IRI_FACILITY_SHORT_NAME": "test", "IRI_TEST_TOKENS": "true",
-		"IRI_AUTH_PROVIDERS": "amsc", "IRI_AUTH_amsc_TYPE": "amsc_keycard",
+		"IRI_STATE_DIR": t.TempDir(), "IRI_AUTH_PROVIDERS": "amsc", "IRI_AUTH_amsc_TYPE": "amsc_keycard",
 		"IRI_AUTH_amsc_ISSUER": "https://keycard.example.org", "IRI_AUTH_amsc_AUDIENCE": "https://iri.example.org",
 		"IRI_AUTH_amsc_PROJECT_MAP": projects,
 	}

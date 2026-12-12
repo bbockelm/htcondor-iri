@@ -105,6 +105,4 @@ func (c *Config) Catalog(lastModified time.Time) iri.Catalog {
 }
 
 // PelicanResourceID is the id of the Pelican service:dtn resource.
-func (c *Config) PelicanResourceID() string {
-	return ResourceID(c.Facility.ShortName, KindService, PelicanResourceName)
-}
+func (c *Config) PelicanResourceID() string { return c.PelicanID }

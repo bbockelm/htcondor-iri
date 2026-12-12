@@ -29,6 +29,7 @@ For the administrators of an AP or CE.
 - [Allocations](operating/allocations.md): allocation and usage tables, the reconciler, enforcement, the `htcondor-iri allocation` commands.
 - [Incidents and events](operating/incidents.md): the `htcondor-iri incident` and `event` commands.
 - [Admin actions](operating/admin-actions.md): read-only and maintenance modes, incidents, events and resource status from the API, the CLI and the web interface.
+- [Resource IDs](operating/resource-ids.md): where IDs come from, renaming a resource, setting IDs in the configuration.
 - [Web interface](operating/web-interface.md): browser login, users' activity, the admin views.
 - [Monitoring](operating/monitoring.md): Prometheus metrics at `/metrics`, their persistence in htcondordb, and the dashboards.
 - [Configuration reference](operating/configuration.md): every `IRI_*` knob.

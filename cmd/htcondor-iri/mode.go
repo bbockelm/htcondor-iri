@@ -142,10 +142,12 @@ func printMode(w io.Writer, m store.Mode, overrides []store.Override, e *cliEnv)
 const resourceUsage = `usage: htcondor-iri resource list [-json] [-config FILE]
        htcondor-iri resource status RESOURCE up|degraded|down|unknown [-reason TEXT] [-config FILE]
        htcondor-iri resource clear RESOURCE [-config FILE]
+       htcondor-iri resource rename [-replace] [-config FILE] KIND/OLD KIND/NEW
 
 Override a resource's current status in the API's status group, or clear
 the override. While set, it replaces what the resource's probe and events
 say. RESOURCE is a configured name or an id. The reason is public.
+rename gives a renamed resource its old name's id (resource rename -h).
 `
 
 func runResource(args []string, stdout, stderr io.Writer) int {
@@ -161,6 +163,8 @@ func runResource(args []string, stdout, stderr io.Writer) int {
 		err = resourceStatus(args[1:], stdout, stderr)
 	case "clear":
 		err = resourceClear(args[1:], stdout, stderr)
+	case "rename":
+		err = resourceRename(args[1:], stdout, stderr)
 	default:
 		fmt.Fprint(stderr, resourceUsage)
 		return 2

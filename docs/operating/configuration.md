@@ -15,7 +15,7 @@ Names in the list knobs (`IRI_COMPUTE_RESOURCES`, `IRI_FILESYSTEMS`, `IRI_AUTH_P
 | `IRI_HTCONDORDB_ADDRESS` | | htcondordb's address. Empty: located through the collector. *Restart.* |
 | `IRI_SERVICE_USER` | co-located: `condor`; off-host: `htcondor-iri` | The server's own local account: started as root, it runs with this account's user and group as its effective ids and root as its saved user id, as HTCondor's daemons do; and its identity toward htcondordb, which owns the iri_* tables. *Restart.* |
 | `IRI_DROP_PRIVILEGES` | `true` | Started as root on Linux, the server reads what needs root and then runs as `IRI_SERVICE_USER` with root saved. `false` keeps root. *Restart.* |
-| `IRI_STATE_DIR` | co-located: `$(SPOOL)/iri`; off-host: `/var/lib/htcondor-iri` | The web interface's sessions and, off-host, the issuer's keystore, `issuer.json`. *Restart.* |
+| `IRI_STATE_DIR` | co-located: `$(SPOOL)/iri`; off-host: `/var/lib/htcondor-iri` | The resource IDs, `ids.json` ([Resource IDs](resource-ids.md)), the web interface's sessions and, off-host, the issuer's keystore, `issuer.json`. *Restart.* |
 | `IRI_STATUS_STORE` | `htcondordb` | Where incidents, events, the service mode and resource status overrides are kept: `htcondordb`, or `memory` (lost on restart, out of the CLI's reach; for development). *Restart.* |
 | `IRI_ADMINS` | | Local accounts allowed the admin operations: the API's under `/api/v2/x-htcondor/admin/`, with any accepted token, and the web interface's admin pages ([Admin actions](admin-actions.md)). |
 
@@ -101,17 +101,21 @@ A request a limit refuses answers `429` (`503` for `IRI_RATE_LIMIT_IN_FLIGHT` an
 | Knob | Default | Meaning |
 |---|---|---|
 | `IRI_FACILITY_NAME` | required | The facility's name, such as `Example Facility`. |
-| `IRI_FACILITY_SHORT_NAME` | required | Letters, digits and `_`. Every resource id is derived from it and the resource's name, so changing it changes every id. *Restart:* a reconfig that changes it applies nothing until the server restarts. |
+| `IRI_FACILITY_SHORT_NAME` | required | Letters, digits and `_`. A new resource's ID is derived from it and the resource's name; IDs already in `ids.json` stay ([Resource IDs](resource-ids.md)). |
+| `IRI_FACILITY_ID` | `ids.json` | The facility's ID, a UUID. *Restart.* |
 | `IRI_FACILITY_URL` | | The facility's support URL. |
 | `IRI_SITE_NAME` | `IRI_FACILITY_NAME` | The site's name. |
 | `IRI_SITE_LOCATION` | | `<locality>[, <state or province>[, <country>]]`, such as `Madison, WI, United States`. |
+| `IRI_SITE_ID` | `ids.json` | The site's ID, a UUID. |
 | `IRI_PELICAN_FEDERATION_URL` | | A Pelican or OSDF federation (`pelican://`, `osdf://` or `https://`) the pool reads and writes, published as a data-transfer resource. |
+| `IRI_SERVICE_PELICAN_ID` | `ids.json` | The Pelican resource's ID, a UUID. |
 
 ## Compute
 
 | Knob | Default | Meaning |
 |---|---|---|
 | `IRI_COMPUTE_RESOURCES` | | The compute resources' names. An AP has at most one; a CE has one per batch queue. Empty: no compute resource, and the compute group answers `501`. |
+| `IRI_COMPUTE_<name>_ID` | `ids.json` | The resource's ID, a UUID ([Resource IDs](resource-ids.md)). |
 | `IRI_COMPUTE_<name>_DESCRIPTION` | `HTCondor <backend> compute resource <name>` | The resource's description. |
 | `IRI_COMPUTE_<name>_QUEUE` | AP: `default`; CE: required | AP: the `attributes.queue_name` values a job may give, `*` for any. CE: the batch queue the resource submits to. |
 | `IRI_AP_EXCLUSIVE` | `ignore` | AP: a job asking for `exclusive_node_use` runs on a shared node with a note (`ignore`) or answers `501` (`reject`). |
@@ -127,6 +131,7 @@ A request a limit refuses answers `429` (`503` for `IRI_RATE_LIMIT_IN_FLIGHT` an
 | Knob | Default | Meaning |
 |---|---|---|
 | `IRI_FILESYSTEMS` | | The filesystem resources' names. Empty: no filesystem resource, and the filesystem and task groups answer `501`. |
+| `IRI_FILESYSTEM_<name>_ID` | `ids.json` | The resource's ID, a UUID ([Resource IDs](resource-ids.md)). |
 | `IRI_FILESYSTEM_<name>_ROOT` | required | The absolute path every operation on the resource is confined to. `/` is refused, and no two resources share a root. |
 | `IRI_FILESYSTEM_<name>_LOGICAL_NAME` | `<name>` | `home`, `scratch`, `project`, `campaign`, `archive`, `shared` or `temporary`. |
 | `IRI_FILESYSTEM_<name>_DESCRIPTION` | `Filesystem <root>` | The resource's description. |

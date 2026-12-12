@@ -6,3 +6,4 @@
 ./test/integration/metrics
 ./test/integration/admin
 ./test/integration/docsamples
+./test/integration/ids

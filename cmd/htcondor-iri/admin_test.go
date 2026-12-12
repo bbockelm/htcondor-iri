@@ -162,6 +162,7 @@ func TestResourceCommands(t *testing.T) {
 }
 
 func TestCLIRefusesMemoryStore(t *testing.T) {
+	t.Setenv("_CONDOR_IRI_STATE_DIR", t.TempDir()) // ids.json
 	conf := writeConfig(t, "IRI_STATUS_STORE = memory")
 	code, _, errs := runCmd("mode", "read-only", "-config", conf)
 	if code != 1 || !strings.Contains(errs, "IRI_STATUS_STORE = memory") {
@@ -330,6 +331,7 @@ func TestServerAdminAPI(t *testing.T) {
 	// A change the CLI makes reaches the running server within the
 	// mode's TTL.
 	st := memoryStoreOn(t, db)
+	t.Setenv("_CONDOR_IRI_STATE_DIR", t.TempDir()) // ids.json
 	conf := exampleConfig(t)
 	if code, _, errs := runCmd("mode", "normal", "-config", conf); code != 0 {
 		t.Fatalf("mode normal: %d %s", code, errs)

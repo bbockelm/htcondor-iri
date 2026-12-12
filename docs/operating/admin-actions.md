@@ -71,6 +71,8 @@ sudo htcondor-iri resource clear pool
 sudo htcondor-iri resource list        # every resource and its override; -json for JSON
 ```
 
+`htcondor-iri resource rename` gives a renamed resource its old name's ID ([Resource IDs](resource-ids.md#renaming-a-resource)).
+
 ## API
 
 The admin operations are under `/api/v2/x-htcondor/admin/`, for the accounts in `IRI_ADMINS`: `401` without a token, `403` for any other account. They count toward the account's request and write limits like job submits. The server's OpenAPI document lists them under the tag `x-htcondor`.

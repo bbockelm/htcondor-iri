@@ -40,7 +40,7 @@ IRI_ACCOUNT_SOURCE = htcondor
 IRI_ACCOUNT_PROJECT_MAP = /etc/condor/projects.map
 ```
 
-`IRI_FACILITY_SHORT_NAME` is part of every resource id: changing it changes them all.
+The server saves every resource ID in `ids.json` in `IRI_STATE_DIR` at its first start ([Resource IDs](resource-ids.md)).
 
 Map identities to local accounts in `/etc/htcondor-iri/cilogon.map`, one line per person, with the issuer and the token's `sub`:
 
