@@ -541,18 +541,71 @@ func (r *runner) symlink(a *SymlinkRequest) (any, error) {
 	if link == "." {
 		return nil, errorf(KindExists, r.op, a.LinkPath, "the filesystem root exists")
 	}
-	// The link is written relative to its directory so that it resolves
-	// to the same place under any mount point and inside os.Root, which
-	// refuses absolute links.
-	content, err := filepath.Rel(path.Dir(link), target)
+	// The link is written relative to the directory it is made in, so
+	// that it resolves to the same place under any mount point and inside
+	// os.Root, which refuses absolute links. That directory is link_path's
+	// directory with its symbolic links resolved: ".." in the link's
+	// content climbs real directories, not the links link_path went through.
+	dir, err := r.realDir(path.Dir(link))
+	if err != nil {
+		return nil, err
+	}
+	content, err := filepath.Rel(dir, target)
 	if err != nil {
 		return nil, errorf(KindInvalid, r.op, a.Path, "%v", err)
 	}
 	content = filepath.ToSlash(content)
-	if err := r.root.Symlink(content, link); err != nil {
+	if err := r.root.Symlink(content, path.Join(dir, path.Base(link))); err != nil {
 		return nil, r.wrap(link, err)
 	}
 	return r.fileResult(link, false)
+}
+
+// maxLinks is how many symbolic links realDir follows before it gives up,
+// as Linux's MAXSYMLINKS.
+const maxLinks = 40
+
+// realDir is rel with every symbolic link along it resolved, as a path
+// relative to the root with no link in it. It refuses a link that leads out
+// of the root or is absolute, as os.Root does.
+func (r *runner) realDir(rel string) (string, error) {
+	cur, links := ".", 0
+	rest := strings.Split(rel, "/")
+	for len(rest) > 0 {
+		c := rest[0]
+		rest = rest[1:]
+		switch c {
+		case "", ".":
+			continue
+		case "..":
+			if cur == "." {
+				return "", errorf(KindOutsideRoot, r.op, r.fpath(rel), "a symbolic link leads out of the filesystem root")
+			}
+			cur = path.Dir(cur)
+			continue
+		}
+		next := path.Join(cur, c)
+		info, err := r.root.Lstat(next)
+		if err != nil {
+			return "", r.wrap(next, err)
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			cur = next
+			continue
+		}
+		if links++; links > maxLinks {
+			return "", r.wrap(rel, syscall.ELOOP)
+		}
+		target, err := r.root.Readlink(next)
+		if err != nil {
+			return "", r.wrap(next, err)
+		}
+		if strings.HasPrefix(target, "/") {
+			return "", errorf(KindOutsideRoot, r.op, r.fpath(next), "symbolic link to absolute path %q", target)
+		}
+		rest = append(strings.Split(target, "/"), rest...)
+	}
+	return cur, nil
 }
 
 // parseMode parses an octal mode of at most four digits.
