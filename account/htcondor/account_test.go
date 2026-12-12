@@ -83,9 +83,28 @@ func fixture(t *testing.T) *fakeMirror {
 
 var alice = principal.Principal{LocalUser: "alice", Project: "amsc-alice"}
 
+// staticMap is a ProjectMap.
+type staticMap struct {
+	m   map[string][]string
+	err error
+}
+
+func (s staticMap) Projects(user string) ([]string, error) { return s.m[user], s.err }
+
+// projectMap is the administrator's map the tests use unless they set
+// their own: alice belongs to the projects her history shows, and to one
+// she has no jobs in; bob to his own.
+var projectMap = staticMap{m: map[string][]string{
+	"alice": {"Shared", "Queued", "Odd", "NoJobs"},
+	"bob":   {"Shared", "BobOnly"},
+}}
+
 func newSource(t *testing.T, m Mirror, o Options) *Source {
 	t.Helper()
 	o.Mirror = m
+	if o.ProjectMap == nil {
+		o.ProjectMap = projectMap
+	}
 	o.IDNamespace = "fac"
 	s, err := New(o)
 	if err != nil {
@@ -112,9 +131,9 @@ func TestProjects(t *testing.T) {
 			t.Errorf("project %+v", p)
 		}
 	}
-	// Sorted; from the queue, from history, and the token's project.
-	// Not bob's project, not a task job's.
-	if got := strings.Join(ids, ","); got != "Odd,Queued,Shared,amsc-alice" {
+	// Sorted; the map's and the token's project. Not bob's project, not
+	// a task job's.
+	if got := strings.Join(ids, ","); got != "NoJobs,Odd,Queued,Shared,amsc-alice" {
 		t.Errorf("projects = %s", got)
 	}
 	for _, p := range ps {
@@ -245,7 +264,7 @@ func TestMirrorFailureAndCache(t *testing.T) {
 	ctx := context.Background()
 	m := fixture(t)
 	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	s := newSource(t, m, Options{Now: func() time.Time { return now }})
+	s := newSource(t, m, Options{DefaultAllocation: 1, Now: func() time.Time { return now }})
 	if _, err := s.Projects(ctx, alice); err != nil {
 		t.Fatal(err)
 	}
@@ -279,5 +298,51 @@ func TestQuotedNames(t *testing.T) {
 func TestNewNeedsMirror(t *testing.T) {
 	if _, err := New(Options{}); err == nil {
 		t.Error("New without a mirror succeeded")
+	}
+}
+
+// Membership comes from the map and the token, never from the caller's
+// jobs; names match without regard to case; a map that cannot be read is
+// a 503; without a map the token's project is the only one.
+func TestMembership(t *testing.T) {
+	ctx := context.Background()
+	m := fixture(t)
+	// alice's queued job names a project the map does not give her.
+	m.tables[TableJobs] = append(m.tables[TableJobs], ad(t, `[Owner = "alice"; ProjectName = "BobOnly"; QDate = 1797000000]`))
+	s := newSource(t, m, Options{DefaultAllocation: 10})
+	if _, err := s.ProjectAllocations(ctx, alice, "BobOnly"); !isStatus(err, http.StatusNotFound) {
+		t.Errorf("a project named only on alice's own job: %v", err)
+	}
+	pas, err := s.ProjectAllocations(ctx, alice, "shared")
+	if err != nil || len(pas) != 1 || pas[0].Allocation.Entries[0].Usage != 6 {
+		t.Fatalf("shared, in another case: %+v %v", pas, err)
+	}
+	if pas[0].Allocation.Id != s.allocationID("Shared") {
+		t.Errorf("allocation id %q is not Shared's", pas[0].Allocation.Id)
+	}
+	uas, err := s.UserAllocations(ctx, alice, "SHARED", pas[0].Allocation.Id)
+	if err != nil || len(uas) != 1 || uas[0].Entries[0].Usage != 3 {
+		t.Errorf("user allocation in another case: %+v %v", uas, err)
+	}
+	if names, err := s.ProjectNames(ctx, principal.Principal{LocalUser: "alice", Project: "odd"}); err != nil ||
+		strings.Join(names, ",") != "Shared,Queued,Odd,NoJobs" {
+		t.Errorf("a token project the map already lists: %q %v", names, err)
+	}
+
+	broken := newSource(t, fixture(t), Options{ProjectMap: staticMap{err: errors.New("unreadable")}})
+	if _, err := broken.Projects(ctx, alice); !isStatus(err, http.StatusServiceUnavailable) {
+		t.Errorf("unreadable map: %v", err)
+	}
+
+	tokenOnly, err := New(Options{Mirror: fixture(t), DefaultAllocation: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps, err := tokenOnly.Projects(ctx, alice)
+	if err != nil || len(ps) != 1 || ps[0].Id != "amsc-alice" {
+		t.Errorf("no map: %+v %v", ps, err)
+	}
+	if _, err := tokenOnly.ProjectAllocations(ctx, alice, "Shared"); !isStatus(err, http.StatusNotFound) {
+		t.Errorf("no map, a project from history: %v", err)
 	}
 }

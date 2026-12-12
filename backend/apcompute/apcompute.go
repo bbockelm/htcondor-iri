@@ -53,9 +53,13 @@ type Options struct {
 	// AsUser returns a ctx that acts toward the schedd as a local user
 	// (condor.Conn.AsUser).
 	AsUser func(ctx context.Context, localUser string) (context.Context, error)
-	// Translate is the JobSpec policy. ResourceID and User are filled in
-	// per request.
+	// Translate is the JobSpec policy. ResourceID, User and Accounts are
+	// filled in per request.
 	Translate jobspec.Options
+	// Projects returns the projects p may charge: attributes.account must
+	// be one of them. It is called only for a spec that names an account.
+	// nil: the one project p's token names, if any.
+	Projects func(ctx context.Context, p principal.Principal) ([]string, error)
 	// IdempotencyHistoryWindow bounds the idempotency guard's history
 	// lookup (IRI_IDEMPOTENCY_HISTORY_WINDOW).
 	IdempotencyHistoryWindow time.Duration
@@ -120,7 +124,11 @@ func (b *Backend) Submit(ctx context.Context, p principal.Principal, resourceID 
 	if err := b.resource(resourceID); err != nil {
 		return iri.JobResult{}, err
 	}
-	sub, err := jobspec.Translate(spec, b.translateOptions(p))
+	opts, err := b.translateOptions(ctx, p, spec)
+	if err != nil {
+		return iri.JobResult{}, err
+	}
+	sub, err := jobspec.Translate(spec, opts)
 	if err != nil {
 		return iri.JobResult{}, err
 	}
@@ -312,7 +320,11 @@ func (b *Backend) Update(ctx context.Context, p principal.Principal, resourceID,
 			return iri.JobResult{}, iri.NotImplemented(f, "cannot be changed after submission; only duration, memory and CPU counts can")
 		}
 	}
-	sub, err := jobspec.Translate(spec, b.translateOptions(p))
+	opts, err := b.translateOptions(ctx, p, spec)
+	if err != nil {
+		return iri.JobResult{}, err
+	}
+	sub, err := jobspec.Translate(spec, opts)
 	if err != nil {
 		return iri.JobResult{}, err
 	}
@@ -638,11 +650,29 @@ func (b *Backend) resource(id string) error {
 	return nil
 }
 
-func (b *Backend) translateOptions(p principal.Principal) jobspec.Options {
+func (b *Backend) translateOptions(ctx context.Context, p principal.Principal, spec api.JobSpec) (jobspec.Options, error) {
 	o := b.o.Translate
 	o.ResourceID = b.o.ResourceID
 	o.User = p.LocalUser
-	return o
+	o.Accounts = nil
+	if spec.Attributes == nil || spec.Attributes.Account == nil || *spec.Attributes.Account == "" {
+		return o, nil
+	}
+	switch {
+	case b.o.Projects != nil:
+		projects, err := b.o.Projects(ctx, p)
+		if err != nil {
+			var ie *iri.Error
+			if errors.As(err, &ie) {
+				return o, ie
+			}
+			return o, unavailable("Your projects cannot be read right now.", err)
+		}
+		o.Accounts = projects
+	case p.Project != "":
+		o.Accounts = []string{p.Project}
+	}
+	return o, nil
 }
 
 func (b *Backend) asUser(ctx context.Context, p principal.Principal) (context.Context, error) {

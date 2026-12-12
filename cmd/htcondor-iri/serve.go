@@ -87,7 +87,7 @@ func runServe(args []string, _, stderr io.Writer) int {
 		log.Error("account setup failed", "error", err)
 		return 1
 	}
-	compute, err := buildCompute(cfg, conn, log)
+	compute, err := buildCompute(cfg, conn, account, log)
 	if err != nil {
 		log.Error("compute setup failed", "error", err)
 		return 1

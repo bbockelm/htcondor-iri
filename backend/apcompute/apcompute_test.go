@@ -61,6 +61,9 @@ func newEnv(t *testing.T) *env {
 			AccountAttribute: "ProjectName",
 			Exclusive:        jobspec.ExclusiveIgnore,
 		},
+		Projects: func(context.Context, principal.Principal) ([]string, error) {
+			return []string{"interactive"}, nil
+		},
 		IdempotencyHistoryWindow: 24 * time.Hour,
 		RecentWindow:             time.Hour,
 		Now:                      clk.now,

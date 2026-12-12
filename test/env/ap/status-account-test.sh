@@ -8,8 +8,10 @@
 #     are up again.
 #   - The same CLI run as another identity (IRI_SERVICE_USER=alice, condor)
 #     is refused by htcondordb and writes nothing.
-#   - Jobs submitted by alice and bob with ProjectName appear as projects and
-#     node-hour usage under /account; bob cannot see alice's project.
+#   - The project map (IRI_ACCOUNT_PROJECT_MAP) gives alice and bob their
+#     projects; their jobs' ProjectName gives node-hour usage under
+#     /account. bob cannot see alice's project, even after labelling a job
+#     of his own with it.
 #   - /storage/locations gives alice her home directory.
 #
 # Needs `env.sh up` first. Builds htcondor-iri and iri-test-issuer for the
@@ -39,6 +41,7 @@ dxi() { docker exec -i "$C" "$@"; }
 
 cleanup() {
     # [t]: the pattern must not match this bash -c's own command line.
+    dx su bob -c "condor_rm -constraint 'ProjectName == \"$P2\"'" >/dev/null 2>&1 || true
     dx bash -c "pkill -f '${DIR%?}[${DIR: -1}]/'; rm -rf $DIR $CONF" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -61,6 +64,10 @@ docker cp -q "$bin/iri-test-issuer" "$C:$DIR/iri-test-issuer"
 dxi bash -c "cat > $DIR/projects.json" <<'EOF'
 {"project_mapping": {"amsc-alice": {"local_user": "alice"}, "amsc-bob": {"local_user": "bob"}}}
 EOF
+dxi bash -c "cat > $DIR/projects.map" <<EOF
+* alice $P1,$P2
+* bob $P1
+EOF
 dxi bash -c "cat > $CONF" <<EOF
 IRI_BACKEND = AP
 IRI_TOPOLOGY = COLOCATED
@@ -78,6 +85,7 @@ IRI_FILESYSTEM_tmp_LOGICAL_NAME = scratch
 IRI_FILESYSTEM_tmp_PURGE_DAYS = 30
 IRI_PELICAN_FEDERATION_URL = pelican://osg-htc.org
 IRI_ACCOUNT_SOURCE = htcondor
+IRI_ACCOUNT_PROJECT_MAP = $DIR/projects.map
 IRI_ACCOUNT_ALLOCATIONS = $P1:500
 IRI_ACCOUNT_DEFAULT_ALLOCATION = 1000
 IRI_STATUS_STORE = htcondordb
@@ -110,6 +118,9 @@ EOF
 dx chmod 755 $DIR
 dx su alice -c "cd /tmp && condor_submit -terse $DIR/a.sub" >/dev/null
 dx su bob -c "cd /tmp && condor_submit -terse $DIR/b.sub" >/dev/null
+# bob labels a job of his own with alice's project; it stays held, so it
+# never reaches history or usage.
+dx su bob -c "cd /tmp && condor_submit -terse -a hold=true -a 'MY.ProjectName = \"$P2\"' $DIR/b.sub" >/dev/null
 dx condor_reschedule >/dev/null
 
 # --- issuer and server ---------------------------------------------------
@@ -203,7 +214,7 @@ if [[ $(py "sorted(p['id'] for p in d if p['id'] in ('$P1','$P2','amsc-alice'))"
 else bad "alice's projects" "$CODE $BODY"; fi
 get "$BOB" /account/projects
 if [[ $(py "sorted(p['id'] for p in d if p['id'].startswith('SaProj') or p['id'].startswith('amsc'))" | grep -c "$P2") == 0 &&
-    $(py "'$P1' in [p['id'] for p in d]") == True ]]; then ok "bob's projects: $P1, not $P2"; else bad "bob's projects" "$BODY"; fi
+    $(py "'$P1' in [p['id'] for p in d]") == True ]]; then ok "bob's projects: $P1, not $P2 (named on his own job)"; else bad "bob's projects" "$BODY"; fi
 get "$BOB" "/account/projects/$P2/project_allocations"
 if [[ $CODE == 404 ]]; then ok "bob: $P2 allocations 404"; else bad "bob: $P2 allocations 404" "$CODE"; fi
 

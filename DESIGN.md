@@ -159,6 +159,7 @@ IRI_AUTH_cilogon_MAPFILE = /etc/htcondor-iri/cilogon.map
 # Accounting
 IRI_ACCOUNT_SOURCE = htcondor           # htcondor, slurm or none
 IRI_ACCOUNT_ATTRIBUTE = ProjectName
+IRI_ACCOUNT_PROJECT_MAP = /etc/condor/projects.map   # "* <user> <project>,<project>" (CLASSAD_USER_MAPFILE format)
 
 # htcondordb on the schedd host (ScheddSync mode); empty = locate it through the collector
 IRI_HTCONDORDB_ADDRESS =
@@ -304,7 +305,7 @@ Every `JobSpec` field is either translated, accepted and ignored with a note in 
 | `exclusive_node_use` (default `true`) | Ignored by default (`IRI_AP_EXCLUSIVE = ignore`). `whole_machine` or `reject` are configurable. | `WantWholeNode` (`IRI_CE_EXCLUSIVE = honor` by default). |
 | `attributes.duration` | `allowed_execute_duration`. | `BatchRuntime` (seconds). |
 | `attributes.queue_name` | Accepted when it equals a configured name (default `default`). Otherwise `422`. | `queue` → `BatchQueue`. Must name a configured queue. |
-| `attributes.account` | The configured accounting attribute (`ProjectName` or `AccountingGroup`). Must be one of the caller's projects from `account`. | `BatchProject`, passed through unchanged by today's routes (`sbatch -A`). |
+| `attributes.account` | The configured accounting attribute (`ProjectName` or `AccountingGroup`). Must be one of the caller's projects from `account` (with `IRI_ACCOUNT_SOURCE = none`, the project the token names), compared without case; otherwise `422`. | `BatchProject`, passed through unchanged by today's routes (`sbatch -A`). |
 | `attributes.reservation_id` | `501` in M1. | `501` in M2. |
 | `attributes.custom_attributes` | Allow-listed keys only, each mapped to a job attribute by configuration. Unknown key → `422`. | Same. (The router drops `remote_*` attributes from source jobs, so they cannot be passed this way.) |
 
@@ -359,7 +360,20 @@ Status, listing and history reads go to the htcondordb mirror, not the schedd, s
 - `facility` and `sites` come from the `IRI_FACILITY_*` and `IRI_SITE_*` knobs.
 - `status/resources`: the compute resource's status is derived from the schedd's ad and its collector (schedd reachable, pool has slots). Filesystem resources are up when their root is mounted (co-located) or when recent tasks on the root succeed (off-host).
 - Incidents and events come from htcondordb (`htcondor-iri incident ...`), plus one generated incident while the schedd is unreachable.
-- `account/htcondor`: projects are the values of `IRI_ACCOUNT_ATTRIBUTE` the user may charge, from a mapfile or the AP's existing project list. Usage is aggregated from the history in htcondordb. The project allocation lists are empty: HTCondor uses fair share, and an `AllocationEntry` requires a numeric limit in node-hours or bytes.
+- `account/htcondor`: a user's projects are the ones the administrator's project map lists for the local user (`IRI_ACCOUNT_PROJECT_MAP`), plus the project the token names. The map has the format of HTCondor's `CLASSAD_USER_MAPFILE_<name>`, one `* <user> <project>,<project>` line per user, so it can be the same file the schedd's `userMap()` reads. A value of `IRI_ACCOUNT_ATTRIBUTE` that a user sets on their own jobs never makes a project theirs: users set that attribute at submit and with `condor_qedit`. Without a map, the token's project is a user's only one; with `IRI_ACCOUNT_SOURCE = none`, likewise.
+- Usage is aggregated from the history in htcondordb over the jobs whose `IRI_ACCOUNT_ATTRIBUTE` is the project, whoever submitted them, so a project's usage includes jobs other users labelled with it unless the AP holds the attribute to the submitter's projects. Recommended on the AP, with the same map (the token projects users charge must be listed in it too, or IRI submissions naming them are refused):
+
+  ```
+  SCHEDD_CLASSAD_USER_MAP_NAMES = $(SCHEDD_CLASSAD_USER_MAP_NAMES) Projects
+  CLASSAD_USER_MAPFILE_Projects = /etc/condor/projects.map
+  SUBMIT_REQUIREMENT_NAMES = $(SUBMIT_REQUIREMENT_NAMES) Project
+  SUBMIT_REQUIREMENT_Project = TARGET.ProjectName is undefined || stringListIMember(TARGET.ProjectName, userMap("Projects", TARGET.Owner))
+  SUBMIT_REQUIREMENT_Project_REASON = "ProjectName is not one of your projects"
+  PROTECTED_JOB_ATTRS = $(PROTECTED_JOB_ATTRS) ProjectName
+  ```
+
+  The requirement checks each submission; `PROTECTED_JOB_ATTRS` stops `condor_qedit` from changing the attribute on a submitted job.
+- An allocation is published only for a project with a configured one (`IRI_ACCOUNT_ALLOCATIONS`, `IRI_ACCOUNT_DEFAULT_ALLOCATION`): HTCondor uses fair share, and an `AllocationEntry` requires a numeric limit in node-hours or bytes.
 
 The `status` group is public. It reports resource state only and never names users, projects or jobs.
 

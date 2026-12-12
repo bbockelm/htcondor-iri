@@ -10,6 +10,7 @@ import (
 
 	htcacct "github.com/bbockelm/htcondor-iri/account/htcondor"
 	"github.com/bbockelm/htcondor-iri/account/none"
+	"github.com/bbockelm/htcondor-iri/account/projectmap"
 	"github.com/bbockelm/htcondor-iri/backend/memstatus"
 	"github.com/bbockelm/htcondor-iri/backend/status"
 	"github.com/bbockelm/htcondor-iri/condor"
@@ -127,8 +128,17 @@ func buildAccount(cfg *config.Config, conn *conditionalConn, log *slog.Logger) (
 				desc = cfg.Compute[0].Description
 			}
 		}
+		var pm htcacct.ProjectMap
+		if cfg.AccountProjectMap != "" {
+			m, err := projectmap.Load(cfg.AccountProjectMap)
+			if err != nil {
+				return nil, fmt.Errorf("IRI_ACCOUNT_PROJECT_MAP: %w", err)
+			}
+			pm = m
+		}
 		return htcacct.New(htcacct.Options{
 			Mirror:             htcacct.LocatorMirror{Locator: conn.c.Mirror()},
+			ProjectMap:         pm,
 			Attribute:          cfg.AccountAttribute,
 			IDNamespace:        cfg.Facility.ID,
 			ComputeDescription: desc,
