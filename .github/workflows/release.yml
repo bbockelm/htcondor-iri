@@ -24,7 +24,7 @@ name: Release
 #   ghcr.io/bbockelm/htcondor-iri        the server (packaging/images/server.Dockerfile)
 #   ghcr.io/bbockelm/htcondor-iri-demo   htcondor-iri demo (packaging/images/demo.Dockerfile)
 #
-# Each image is signed with cosign, carries its SBOMs as cosign attestations,
+# Each image is signed with cosign, carries its SBOMs (up to 2 MB) as cosign attestations,
 # and has a GitHub build provenance attestation; so does every release asset.
 # Signing is keyless: the certificate names this workflow at the release's
 # tag. docs/operating/install.md has the verification commands.
@@ -272,7 +272,14 @@ jobs:
             sbom=sboms/${ASSET}_${DIST_VERSION}_linux_${arch}.spdx.json
             "$SYFT" scan --quiet --platform "linux/$arch" "registry:$IMAGE@$DIGEST" \
               --source-name "$IMAGE" --source-version "$DIST_VERSION" -o "spdx-json=$sbom"
-            cosign attest --yes --type spdxjson --predicate "$sbom" "$IMAGE@$DIGEST"
+            # The transparency log refuses very large entries: an SBOM over
+            # 2 MB (the demo image's) is published only as a signed release
+            # asset.
+            if [ "$(stat -c %s "$sbom")" -le 2000000 ]; then
+              cosign attest --yes --type spdxjson --predicate "$sbom" "$IMAGE@$DIGEST"
+            else
+              echo "::notice::$sbom is $(stat -c %s "$sbom") bytes: not attached as an attestation; it is a signed release asset"
+            fi
           done
           ls -l sboms
 
