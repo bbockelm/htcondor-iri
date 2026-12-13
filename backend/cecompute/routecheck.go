@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"github.com/PelicanPlatform/classad/classad"
+
+	"github.com/bbockelm/htcondor-iri/internal/privdrop"
 )
 
 // RouteChecker asks the CE's JobRouter what it would do with a job.
@@ -162,8 +164,8 @@ func (e *ExecRouteChecker) writeAd(ad *classad.ClassAd) (string, func(), error) 
 		return "", nil, fmt.Errorf("route check: %w", err)
 	}
 	cleanup := func() { _ = os.Remove(f.Name()) }
-	// Run as root, the tool reads its input as the condor account. A job
-	// ad is no secret: anyone who may read the queue reads it there.
+	// The tool runs as the service account (privdrop.Run). A job ad is no
+	// secret: anyone who may read the queue reads it there.
 	if err := f.Chmod(0o644); err != nil {
 		_ = f.Close()
 		cleanup()
@@ -187,7 +189,7 @@ func (e *ExecRouteChecker) run(ctx context.Context, args ...string) ([]byte, err
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
-	if err := cmd.Run(); err != nil {
+	if err := privdrop.Run(cmd); err != nil {
 		return nil, fmt.Errorf("%s %s: %w; output: %s", e.command(), args[0], err, tail(out.Bytes(), 600))
 	}
 	return out.Bytes(), nil

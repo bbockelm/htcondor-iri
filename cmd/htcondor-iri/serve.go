@@ -263,6 +263,13 @@ func rootPhase(ctx context.Context, cfg *config.Config, hc *htcconfig.Config, re
 		return nil, err
 	}
 	rp.id, rp.drop = id, drop
+	if drop {
+		// Helper programs (sacctmgr, sshare, the CE's route check) run
+		// wholly as the account, not with root as their real uid.
+		if err := privdrop.SetChildAccount(id); err != nil {
+			return nil, err
+		}
+	}
 	// The ids the server publishes, kept in IRI_STATE_DIR.
 	if err := resolveIDs(cfg, owner); err != nil {
 		return nil, err

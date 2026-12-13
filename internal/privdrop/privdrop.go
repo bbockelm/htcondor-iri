@@ -7,7 +7,9 @@
 // account (Lookup), says whether the switch applies (Applies), checks it
 // happened (Check), and, for a server started without root
 // (htcondor-iri.service off-host), sheds the one capability its unit
-// grants once its sockets are bound (ReleaseBindCapability).
+// grants once its sockets are bound (ReleaseBindCapability). Helper
+// programs the server runs go through Start and Run, which start them
+// wholly as the service account once SetChildAccount has named it.
 //
 // The server's request handlers do no file work on paths a request names:
 // filesystem tasks run as jobs owned by the user.
