@@ -455,3 +455,56 @@ func TestPerAccount(t *testing.T) {
 		t.Errorf("Disabled() %v", d)
 	}
 }
+
+// TestPerAccountFailClosed: an account looked up one at a time keeps its
+// answer while the directory cannot be read, up to MaxStale; past it the
+// check answers ErrUnavailable, for an active and a suspended account.
+func TestPerAccountFailClosed(t *testing.T) {
+	clk := &clock{t: time.Unix(1800000000, 0)}
+	recs := newRecords()
+	recs.disable("bob", "r")
+	c := newChecker(t, perAccount{recs.schedd()}, clk, false, &changes{})
+	if err := c.Check(ctx, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Check(ctx, "bob"); !suspended(err) {
+		t.Fatalf("bob: %v", err)
+	}
+	recs.mu.Lock()
+	recs.fail = errors.New("schedd down")
+	recs.mu.Unlock()
+	clk.add(120 * time.Second)
+	if err := c.Check(ctx, "alice"); err != nil {
+		t.Errorf("alice at MaxStale: %v", err)
+	}
+	if err := c.Check(ctx, "bob"); !suspended(err) {
+		t.Errorf("bob at MaxStale: %v", err)
+	}
+	clk.add(time.Second)
+	for _, u := range []string{"alice", "bob", "carol"} {
+		if err := c.Check(ctx, u); !errors.Is(err, ErrUnavailable) {
+			t.Errorf("%s past MaxStale: %v", u, err)
+		}
+	}
+}
+
+// TestSCIMNotAList: a 200 answer that is not a SCIM list (a proxy's login
+// page) is an error, not an empty directory.
+func TestSCIMNotAList(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<html><body>Sign in</body></html>"))
+	}))
+	t.Cleanup(srv.Close)
+	sc := &SCIM{Client: &HTTPClient{BaseURL: srv.URL, HTTP: srv.Client()}}
+	if d, err := sc.Disabled(ctx); err == nil {
+		t.Errorf("Disabled answered %v", d)
+	}
+	if r, err := sc.Lookup(ctx, "alice"); err == nil {
+		t.Errorf("Lookup answered %+v", r)
+	}
+	c := newChecker(t, sc, &clock{t: time.Unix(1800000000, 0)}, false, &changes{})
+	if err := c.Check(ctx, "alice"); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("check: %v", err)
+	}
+}
