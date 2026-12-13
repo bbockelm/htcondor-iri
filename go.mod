@@ -12,7 +12,7 @@ require (
 	github.com/getkin/kin-openapi v0.153.0
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/google/uuid v1.6.0
-	github.com/htcondor/golang-htcondor v0.35.1-0.20261213173528-2446d0645f14
+	github.com/htcondor/golang-htcondor v0.35.1
 	github.com/miekg/dns v1.1.65
 	github.com/oapi-codegen/runtime v1.10.0
 	github.com/prometheus/client_golang v1.25.0
@@ -80,12 +80,12 @@ require (
 )
 
 require (
-	github.com/PelicanPlatform/classad v0.47.2
+	github.com/PelicanPlatform/classad v0.55.0
 	github.com/apapsch/go-jsonmerge/v2 v2.0.0 // indirect
 	github.com/go-openapi/jsonpointer v1.0.2 // indirect
 	github.com/gorilla/mux v1.8.0 // indirect
 	github.com/htcondor/cedar v0.7.25
-	github.com/htcondor/golang-htcondor/webapi v0.35.1-0.20261213173528-2446d0645f14
+	github.com/htcondor/golang-htcondor/webapi v0.35.1
 	github.com/oapi-codegen/oapi-codegen/v2 v2.9.0 // indirect
 	github.com/oasdiff/yaml v0.1.3 // indirect
 	github.com/oasdiff/yaml3 v0.0.16 // indirect

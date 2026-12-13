@@ -344,9 +344,9 @@ func TestComputeTrickyStrings(t *testing.T) {
 }
 
 // TestComputeBackslashes: arguments, environment and name with
-// backslashes, one ending an argument and a variable, and no character
-// the submit file cannot carry: they go in the submit file (no
-// IriPending) and reach the job and the job ad unchanged.
+// backslashes, one ending each value, and no character the submit file
+// cannot carry: they go in the submit file (no IriPending) and reach the
+// job, the job ad and its htcondordb history row unchanged.
 func TestComputeBackslashes(t *testing.T) {
 	t.Parallel()
 	env := condortest.Get(t)
@@ -356,7 +356,7 @@ func TestComputeBackslashes(t *testing.T) {
 	dir := workDir(t, env, "backslash")
 
 	args := []string{`%s|%s|%s\n`, `C:\temp\`, `a\\b`, `\`}
-	envA, name := `x\y\`, `C:\na\me`
+	envA, name := `x\y\`, `C:\name\`
 	bs := shJob(dir, "backslash", "")
 	bs["executable"] = "/usr/bin/printf"
 	bs["arguments"] = args
