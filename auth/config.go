@@ -658,6 +658,8 @@ type LinkProver interface {
 	ProofVerifier(audiences []string) (*jwtauth.Verifier, error)
 	Discovery(ctx context.Context) (jwtauth.Discovery, error)
 	HasDiscovery() bool
+	// DiscoveryURL is the discovery document's URL, "" when there is none.
+	DiscoveryURL() string
 	HTTPClient() *http.Client
 }
 

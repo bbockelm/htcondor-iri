@@ -275,6 +275,9 @@ func (a *Authenticator) Discovery(ctx context.Context) (jwtauth.Discovery, error
 // HasDiscovery reports whether the provider reads a discovery document.
 func (a *Authenticator) HasDiscovery() bool { return a.cfg.DiscoveryURL != "" }
 
+// DiscoveryURL is the discovery document's URL, "" when there is none.
+func (a *Authenticator) DiscoveryURL() string { return a.cfg.DiscoveryURL }
+
 // HTTPClient returns the client the provider reaches its issuer with.
 func (a *Authenticator) HTTPClient() *http.Client { return a.cfg.HTTPClient }
 

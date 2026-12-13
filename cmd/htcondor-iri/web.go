@@ -180,14 +180,17 @@ func checkLoginEndpoints(l webui.Login, log *slog.Logger) error {
 // checkLinkProviders reads each browser-link provider's discovery
 // document once at start: an issuer that gives only pairwise subjects
 // cannot prove the subject its tokens carry, and is logged as an error
-// (its browser links are refused).
+// (its browser links are refused). As in checkLoginEndpoints, the
+// document is fetched apart from the provider's cache: the provider may
+// also be the login provider, and a failure here must not hold back its
+// first fetch.
 func checkLinkProviders(ps []webui.LinkProvider, log *slog.Logger) {
 	for _, p := range ps {
 		if p.Settings.ClientID == "" || !p.Prover.HasDiscovery() {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		d, err := p.Prover.Discovery(ctx)
+		d, err := fetchDiscovery(ctx, p.Prover.HTTPClient(), p.Prover.DiscoveryURL())
 		cancel()
 		switch {
 		case err != nil:
