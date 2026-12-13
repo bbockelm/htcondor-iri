@@ -129,13 +129,22 @@ func runDaemon(ctx context.Context, d *daemon.Daemon, cfg *config.Config, rp *ro
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if c := s.id.guard.Checker; c != nil {
-		// The first answer, waited for a few seconds, before anything is
-		// served.
-		c.Start(ctx)
-		log.Info("account directory", "directory", c.Backend().Name(), "cache_ttl", c.TTL())
+	startDirectory := func(ctx context.Context) {
+		if c := s.id.guard.Checker; c != nil {
+			c.Start(ctx)
+			log.Info("account directory", "directory", c.Backend().Name(), "cache_ttl", c.TTL())
+		}
 	}
-	go s.checkScheddConfig(ctx, cfg, log)
+	// Off-host, the schedd's host verifies the server's tokens with the
+	// issuer keys this server serves, and its SciTokens library does not
+	// ask again for a while after a fetch fails: the schedd is read only
+	// once the issuer is served. Co-located, the directory's first
+	// answer is waited for, a few seconds, before anything is served.
+	afterServing := cfg.Topology == config.TopologyRemote
+	if !afterServing {
+		startDirectory(ctx)
+		go s.checkScheddConfig(ctx, cfg, log)
+	}
 	if err := d.Logger().StartMaintenance(ctx); err != nil {
 		log.Warn("log maintenance not started", "error", err)
 	}
@@ -180,6 +189,12 @@ func runDaemon(ctx context.Context, d *daemon.Daemon, cfg *config.Config, rp *ro
 		errc := make(chan error, 2)
 		go func() { errc <- serveCmd(ctx, ln) }()
 		go func() { errc <- serveHTTP(ctx, cfg, rp.httpLn, rp.tlsCfg, s, s.httpLog) }()
+		if afterServing {
+			wg.Go(func() {
+				startDirectory(ctx)
+				s.checkScheddConfig(ctx, cfg, log)
+			})
+		}
 		err := <-errc
 		cancel()
 		err2 := <-errc
