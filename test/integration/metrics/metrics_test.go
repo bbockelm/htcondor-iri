@@ -169,7 +169,15 @@ func TestJobShowsOnMetricsAndDashboard(t *testing.T) {
 	checks.Check("submit counted", value(text, submitted) == 1, "%s = %v", submitted, value(text, submitted))
 	checks.Check("request counted", value(text, launch) == 1, "%s = %v", launch, value(text, launch))
 	checks.Check("token accepted", strings.Contains(text, `iri_auth_total{outcome="accepted",provider="demo",reason="ok"}`), "accepted demo tokens: %v", strings.Contains(text, `provider="demo"`))
-	checks.Check("schedd probed", value(text, `iri_backend_up{backend="schedd"}`) == 1, "schedd probe %v", value(text, `iri_backend_up{backend="schedd"}`))
+	// The server probes the schedd once a minute. A first probe that ran
+	// before the schedd advertised reads 0, so wait for the next one.
+	up := `iri_backend_up{backend="schedd"}`
+	probeText := text
+	err = condortest.Poll(ctx, 90*time.Second, time.Second, func(ctx context.Context) (bool, error) {
+		code, probeText, err = scrape(ctx, env, aliceTok)
+		return err == nil && code == http.StatusOK && value(probeText, up) == 1, err
+	})
+	checks.Check("schedd probed", err == nil, "%v; schedd probe %v", err, value(probeText, up))
 
 	// A file alice uploads through the API, then downloads.
 	content := []byte(strings.Repeat("metrics upload ", 100)) // 1500 bytes
