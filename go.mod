@@ -12,7 +12,7 @@ require (
 	github.com/getkin/kin-openapi v0.153.0
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/google/uuid v1.6.0
-	github.com/htcondor/golang-htcondor v0.34.0
+	github.com/htcondor/golang-htcondor v0.35.1-0.20261213173528-2446d0645f14
 	github.com/miekg/dns v1.1.65
 	github.com/oapi-codegen/runtime v1.10.0
 	github.com/prometheus/client_golang v1.25.0
@@ -45,7 +45,7 @@ require (
 	github.com/jcmturner/goidentity/v6 v6.0.1 // indirect
 	github.com/jcmturner/gokrb5/v8 v8.4.4 // indirect
 	github.com/jcmturner/rpc/v2 v2.0.3 // indirect
-	github.com/klauspost/compress v1.20.1 // indirect
+	github.com/klauspost/compress v1.20.2 // indirect
 	github.com/mattn/go-isatty v0.0.23 // indirect
 	github.com/mfridman/interpolate v0.0.2 // indirect
 	github.com/mschoch/smat v0.2.0 // indirect
@@ -85,7 +85,7 @@ require (
 	github.com/go-openapi/jsonpointer v1.0.2 // indirect
 	github.com/gorilla/mux v1.8.0 // indirect
 	github.com/htcondor/cedar v0.7.25
-	github.com/htcondor/golang-htcondor/webapi v0.34.0
+	github.com/htcondor/golang-htcondor/webapi v0.35.1-0.20261213173528-2446d0645f14
 	github.com/oapi-codegen/oapi-codegen/v2 v2.9.0 // indirect
 	github.com/oasdiff/yaml v0.1.3 // indirect
 	github.com/oasdiff/yaml3 v0.0.16 // indirect

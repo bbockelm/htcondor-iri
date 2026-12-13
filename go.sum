@@ -72,10 +72,10 @@ github.com/hashicorp/golang-lru/v2 v2.0.7 h1:a+bsQ5rvGLjzHuww6tVxozPZFVghXaHOwFs
 github.com/hashicorp/golang-lru/v2 v2.0.7/go.mod h1:QeFd9opnmA6QUJc5vARoKUSoFhyfM2/ZepoAG6RGpeM=
 github.com/htcondor/cedar v0.7.25 h1:WAKOPRMixKYehSE73GLzu8ArsaJ/3c/DsiHiQ2zJrqs=
 github.com/htcondor/cedar v0.7.25/go.mod h1:OUzqzi4ZRLpN0MYEYAcoWwzns1DcuazM4PnZL0zLAGk=
-github.com/htcondor/golang-htcondor v0.34.0 h1:8jVvGsnbRsQB6v+dpI0BF95Vufog753B7vtE+MZVjno=
-github.com/htcondor/golang-htcondor v0.34.0/go.mod h1:+mCBAPQOOztFJUg9cte1bIMwYDQOIismfc0BzTYqd/0=
-github.com/htcondor/golang-htcondor/webapi v0.34.0 h1:g0zWQyqrUMEqsyUp3hpU2gJ8zAWlGWvEwE6rNUMYX5k=
-github.com/htcondor/golang-htcondor/webapi v0.34.0/go.mod h1:Y2LO0JM3EkeVO0k0y8moV9J6HYKQzU6UY9VTlTehTeU=
+github.com/htcondor/golang-htcondor v0.35.1-0.20261213173528-2446d0645f14 h1:/GzLfZeF9F5fq7obNao3b8qfjDwo1DHNkCRlyf4Zwe8=
+github.com/htcondor/golang-htcondor v0.35.1-0.20261213173528-2446d0645f14/go.mod h1:MRPqy+Aw43aQj/eQw0eWMMCGKc13S5gCOwtJoFE/s6Y=
+github.com/htcondor/golang-htcondor/webapi v0.35.1-0.20261213173528-2446d0645f14 h1:NCn5mYuJWPQ0Nod2EF/2J5sLGwrAnKJwnMXbKYjlwU0=
+github.com/htcondor/golang-htcondor/webapi v0.35.1-0.20261213173528-2446d0645f14/go.mod h1:j7WYilzagarlbWn/iWPbUwrxidN+Y2N7xUGqN1Xwq3c=
 github.com/jcmturner/aescts/v2 v2.0.0 h1:9YKLH6ey7H4eDBXW8khjYslgyqG2xZikXP0EQFKrle8=
 github.com/jcmturner/aescts/v2 v2.0.0/go.mod h1:AiaICIRyfYg35RUkr8yESTqvSy7csK90qZ5xfvvsoNs=
 github.com/jcmturner/dnsutils/v2 v2.0.0 h1:lltnkeZGL0wILNvrNiVCR6Ro5PGU/SeBvVO/8c/iPbo=
@@ -89,8 +89,8 @@ github.com/jcmturner/gokrb5/v8 v8.4.4/go.mod h1:1btQEpgT6k+unzCwX1KdWMEwPPkkgBtP
 github.com/jcmturner/rpc/v2 v2.0.3 h1:7FXXj8Ti1IaVFpSAziCZWNzbNuZmnvw/i6CqLNdWfZY=
 github.com/jcmturner/rpc/v2 v2.0.3/go.mod h1:VUJYCIDm3PVOEHw8sgt091/20OJjskO/YJki3ELg/Hc=
 github.com/juju/gnuflag v0.0.0-20171113085948-2ce1bb71843d/go.mod h1:2PavIy+JPciBPrBUjwbNvtwB6RQlve+hkpll6QSNmOE=
-github.com/klauspost/compress v1.20.1 h1:T7kKElXUMXrUJ2E9QhQhxFtcK5rPyLdsGZvdbLMPdiQ=
-github.com/klauspost/compress v1.20.1/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
+github.com/klauspost/compress v1.20.2 h1:v5tiZvm1KGLyg5d5oXdXe3lsSPrbEUiKoXGia//I7Qo=
+github.com/klauspost/compress v1.20.2/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/kr/pretty v0.3.1 h1:flRD4NNwYAUpkphVc1HcthR4KEIFJ65n8Mw5qdRn3LE=
 github.com/kr/pretty v0.3.1/go.mod h1:hoEshYVHaxMs3cyo3Yncou5ZscifuDolrwPKZanG3xk=
 github.com/kr/text v0.2.0 h1:5Nx0Ya0ZqY2ygV366QzturHI13Jq95ApcVaJBhpS+AY=
