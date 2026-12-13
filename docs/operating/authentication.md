@@ -173,12 +173,11 @@ IRI_WEB_ENABLE = true
 IRI_WEB_PROVIDER = site
 IRI_WEB_CLIENT_ID = <the client htcondor-api's administrator created>
 IRI_WEB_CLIENT_SECRET_FILE = /etc/htcondor-iri/site.secret
-IRI_WEB_SCOPES = openid
 ```
 
 - `ISSUER` is htcondor-api's OAuth2 issuer (`HTTP_API_OAUTH2_ISSUER`). The authorization, token and revocation endpoints come from `<ISSUER>/.well-known/oauth-authorization-server`; `whoami` is `<ISSUER>/api/v1/whoami` unless `WHOAMI_URL` says otherwise. `CA_FILE` and `HTTP_TIMEOUT` are as for the other types.
 - An `htcondor_api` provider accepts no bearer token, and only `IRI_WEB_PROVIDER` names it. `AUDIENCE`, `MAPFILE`, `MAPPING_URL`, `PROJECT_MAP` and `LINKS` are errors on it.
-- `IRI_WEB_SCOPES` defaults to `htcondor:identity`, the scope that makes htcondor-api's token answer `whoami` and nothing else. htcondor-api releases without that scope answer `whoami` for an `openid`-only token: set `IRI_WEB_SCOPES = openid` for them.
+- `IRI_WEB_SCOPES` defaults to `htcondor:identity`, the scope that makes htcondor-api's token answer `whoami` and nothing else. It may be combined with `openid` and no other scope. htcondor-api releases without that scope (v0.35.0 and earlier) answer `whoami` for an `openid`-only token: set `IRI_WEB_SCOPES = openid` for them.
 - htcondor-api's administrator registers the client: confidential, the `authorization_code` grant only, redirect URI `https://iri.example.org/login/callback`, the scope above. The secret goes in `IRI_WEB_CLIENT_SECRET_FILE`.
 
 A login is refused (`unmapped`, with a log line naming the reason) when `whoami` names nobody, names a user of a domain other than the schedd's `UID_DOMAIN`, or names an account no login may use: anything but a plain account name, `root`, `condor`, `IRI_SERVICE_USER`, or a `QUEUE_SUPER_USERS` account. A suspended account is refused with `suspended`, and a login whose account's standing cannot be read with `unavailable` ([Suspended accounts](#suspended-accounts)).

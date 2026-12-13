@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -107,6 +108,13 @@ func (r *reader) web(c *Config) Web {
 		w.Scopes = []string{HTCondorAPIIdentityScope}
 	case webType == AuthOIDC && !hasOpenID:
 		r.errf("IRI_WEB_SCOPES", "must include openid")
+	case webType == AuthHTCondorAPI && slices.Contains(w.Scopes, HTCondorAPIIdentityScope):
+		for _, s := range w.Scopes {
+			if s != HTCondorAPIIdentityScope && s != "openid" {
+				r.errf("IRI_WEB_SCOPES", "%s goes with no scope but openid; htcondor-api refuses a login asking for %s too", HTCondorAPIIdentityScope, s)
+				break
+			}
+		}
 	}
 	switch u, err := url.Parse(c.PublicURL); {
 	case c.PublicURL == "":

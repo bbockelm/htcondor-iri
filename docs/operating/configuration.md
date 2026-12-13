@@ -268,7 +268,7 @@ Read only with `IRI_WEB_ENABLE = true` ([Web interface](web-interface.md)).
 | `IRI_WEB_PROVIDER` | required | The entry of `IRI_AUTH_PROVIDERS` browsers log in through: an `htcondor_api` provider (the site account), or an `oidc` provider, whose mapfile, links and mapping service map the identity to an account and which must read a discovery document (not `JWKS_URL` without `DISCOVERY_URL`). |
 | `IRI_WEB_CLIENT_ID` | required | The OAuth2 client registered with that issuer, with redirect URI `IRI_PUBLIC_URL` + `/login/callback`. |
 | `IRI_WEB_CLIENT_SECRET_FILE` | | Absolute path of a file holding the client's secret. Read as root at start. Empty: a public client. *Restart.* |
-| `IRI_WEB_SCOPES` | `openid`; `htcondor:identity` with an `htcondor_api` provider | Scopes requested at login, a list. With an `oidc` provider it must include `openid`. Set `openid` with an `htcondor_api` provider until htcondor-api serves `htcondor:identity`. |
+| `IRI_WEB_SCOPES` | `openid`; `htcondor:identity` with an `htcondor_api` provider | Scopes requested at login, a list. With an `oidc` provider it must include `openid`. With an `htcondor_api` provider, `htcondor:identity` goes with no scope but `openid`; set `openid` alone for htcondor-api v0.35.0 and earlier. |
 | `IRI_WEB_ADMINS` | | Former name of `IRI_ADMINS`, read when `IRI_ADMINS` is not set. |
 | `IRI_WEB_SESSION_LIFETIME` | `28800` | How long a login lasts. |
 | `IRI_WEB_ACTIVITY_WINDOW` | `1209600` | How far back the activity pages read history: the jobs that left the queue within it. |

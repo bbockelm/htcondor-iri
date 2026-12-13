@@ -1,6 +1,8 @@
 // Package htcapitest is a stand-in for htcondor-api's OAuth2 server, as
 // the htcondor_api login provider uses it: the authorization server
-// metadata, an authorization endpoint that approves at once, the token
+// metadata, an authorization endpoint that approves at once (and, as
+// htcondor-api does, refuses htcondor:identity with any scope but
+// openid), the token
 // endpoint (opaque access tokens, PKCE checked), whoami and revocation.
 package htcapitest
 
@@ -13,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -113,9 +116,12 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.scopes = append(s.scopes, q.Get("scope"))
 	v := url.Values{"state": {q.Get("state")}}
-	if s.deny {
+	switch {
+	case identityMix(strings.Fields(q.Get("scope"))):
+		v.Set("error", "invalid_scope")
+	case s.deny:
 		v.Set("error", "access_denied")
-	} else {
+	default:
 		code := random()
 		s.codes[code] = grant{user: s.user, challenge: q.Get("code_challenge"), redirect: q.Get("redirect_uri")}
 		v.Set("code", code)
@@ -123,6 +129,20 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	back.RawQuery = v.Encode()
 	http.Redirect(w, r, back.String(), http.StatusFound)
+}
+
+// identityMix reports a request for htcondor:identity with any scope but
+// openid, which htcondor-api refuses at authorization.
+func identityMix(scopes []string) bool {
+	if !slices.Contains(scopes, "htcondor:identity") {
+		return false
+	}
+	for _, sc := range scopes {
+		if sc != "htcondor:identity" && sc != "openid" {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) clientOK(r *http.Request) bool {

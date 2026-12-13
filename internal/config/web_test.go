@@ -168,3 +168,46 @@ func TestAdmins(t *testing.T) {
 		t.Errorf("bad IRI_ADMINS: %v", err)
 	}
 }
+
+// TestWebHTCondorAPIScopes: an htcondor_api login asks for
+// htcondor:identity by default; openid alone is accepted (htcondor-api
+// releases without the scope), and htcondor:identity with any scope but
+// openid is refused, as htcondor-api refuses it.
+func TestWebHTCondorAPIScopes(t *testing.T) {
+	site := func(kv ...string) params {
+		return webParams(append([]string{
+			"IRI_AUTH_PROVIDERS", "amsc cilogon site",
+			"IRI_AUTH_site_TYPE", "htcondor_api",
+			"IRI_AUTH_site_ISSUER", "https://ap.example.org",
+			"IRI_WEB_PROVIDER", "site",
+			"IRI_WEB_SCOPES", "",
+		}, kv...)...)
+	}
+	cases := 0
+	for scopes, want := range map[string][]string{
+		"":                         {"htcondor:identity"},
+		"openid":                   {"openid"},
+		"htcondor:identity openid": {"htcondor:identity", "openid"},
+	} {
+		cases++
+		c, err := FromParams(site("IRI_WEB_SCOPES", scopes))
+		if err != nil {
+			t.Errorf("IRI_WEB_SCOPES %q: %v", scopes, err)
+			continue
+		}
+		if !slices.Equal(c.Web.Scopes, want) {
+			t.Errorf("IRI_WEB_SCOPES %q: scopes %q, want %q", scopes, c.Web.Scopes, want)
+		}
+	}
+	for _, scopes := range []string{"htcondor:identity mcp:read", "openid htcondor:identity email"} {
+		cases++
+		_, err := FromParams(site("IRI_WEB_SCOPES", scopes))
+		var ce *Error
+		if !errors.As(err, &ce) || len(ce.Problems) != 1 || !strings.HasPrefix(ce.Problems[0], "IRI_WEB_SCOPES:") {
+			t.Errorf("IRI_WEB_SCOPES %q: %v, want one problem naming IRI_WEB_SCOPES", scopes, err)
+		}
+	}
+	if cases != 5 {
+		t.Fatalf("%d cases", cases)
+	}
+}
