@@ -153,7 +153,7 @@ jobs:
             go.sum
             .github/tools/go.sum
 
-      # golangci-lint v2.13.2, built with this job's Go from .github/tools: the
+      # golangci-lint, built with this job's Go from .github/tools: the
       # prebuilt release binary cannot read the export data of newer Go patch
       # releases.
       - name: Build golangci-lint (version pinned in .github/tools)

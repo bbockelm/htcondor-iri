@@ -133,7 +133,7 @@ func TestServeStandalone(t *testing.T) {
 	go func() { exited <- cmd.Wait() }()
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
-		<-exited
+		t.Logf("server stopped: %v", <-exited)
 	})
 
 	// IRI_LOG is unset: co-located, it defaults to $(LOG)/IriLog.
