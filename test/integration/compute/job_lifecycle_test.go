@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bbockelm/htcondor-iri/backend/jobspec"
 	"github.com/bbockelm/htcondor-iri/internal/condortest"
 	"github.com/bbockelm/htcondor-iri/test/tokenissuer"
 )
@@ -339,5 +340,39 @@ func TestComputeTrickyStrings(t *testing.T) {
 		string(got) == wantOut && batch == name,
 		"%d id=%s state=%s after %s %v; tricky.txt=%q (want %q) %v; JobBatchName=%s", r.Status, id, condortest.Str(j, "status", "state"),
 		time.Since(t0).Round(time.Second), err, got, wantOut, rerr, batch)
+	ck.Done(1)
+}
+
+// TestComputeBackslashes: arguments, environment and name with
+// backslashes, one ending an argument and a variable, and no character
+// the submit file cannot carry: they go in the submit file (no
+// IriPending) and reach the job and the job ad unchanged.
+func TestComputeBackslashes(t *testing.T) {
+	t.Parallel()
+	env := condortest.Get(t)
+	ck := condortest.NewChecks(t)
+	ctx := context.Background()
+	alice := env.Client("alice")
+	dir := workDir(t, env, "backslash")
+
+	args := []string{`%s|%s|%s\n`, `C:\temp\`, `a\\b`, `\`}
+	envA, name := `x\y\`, `C:\na\me`
+	bs := shJob(dir, "backslash", "")
+	bs["executable"] = "/usr/bin/printf"
+	bs["arguments"] = args
+	bs["environment"] = map[string]string{"A": envA}
+	bs["name"] = name
+	r := submit(ctx, t, env, alice, bs, "")
+	id := condortest.Str(r.JSON(), "id")
+	j, err := alice.WaitJob(ctx, env.ComputeID, id, jobDeadline)
+	got, rerr := os.ReadFile(filepath.Join(dir, "backslash.out"))
+	want := args[1] + "|" + args[2] + "|" + args[3] + "\n"
+	a := jobAttrs(ctx, t, env, id, "JobBatchName", "Arguments", "Environment", "IriPending")
+	wantArgs, wantEnv := jobspec.ArgsV2(args), jobspec.EnvV2([]string{"A"}, map[string]string{"A": envA})
+	ck.Check("backslash-strings", r.Status == 200 && err == nil && condortest.Str(j, "status", "state") == "completed" &&
+		rerr == nil && string(got) == want && a["JobBatchName"] == name && a["Arguments"] == wantArgs &&
+		a["Environment"] == wantEnv && a["IriPending"] == "",
+		"%d id=%s state=%s %v; backslash.out=%q (want %q) %v; attrs %q (want Arguments %q Environment %q)",
+		r.Status, id, condortest.Str(j, "status", "state"), err, got, want, rerr, a, wantArgs, wantEnv)
 	ck.Done(1)
 }

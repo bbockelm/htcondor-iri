@@ -663,7 +663,7 @@ func FuzzLiteral(f *testing.F) {
 }
 
 func TestSubmitSafe(t *testing.T) {
-	for s, want := range map[string]bool{"abc 'x' #y": true, "": true, "a$b": false, `a\b`: false, `a"b`: false, "a\nb": false, "a\x7f": false} {
+	for s, want := range map[string]bool{"abc 'x' #y": true, "": true, "a$b": false, `a\b`: true, `C:\`: true, `a\"b`: false, `a"b`: false, "a\nb": false, "a\x7f": false} {
 		if SubmitSafe(s) != want {
 			t.Errorf("SubmitSafe(%q) = %v", s, !want)
 		}

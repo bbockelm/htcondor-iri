@@ -57,15 +57,17 @@ func ValidEnvName(n string) bool { return envNameRE.MatchString(n) }
 //   - a newline or other control character ends or corrupts the line;
 //   - "$" introduces a macro: $(Cluster) becomes the cluster id, and the
 //     $(DOLLAR) escape cannot spell two dollar signs in a row;
-//   - a backslash has no spelling in a value, and one before the closing
-//     quote escapes it;
 //   - a double quote would end the value.
+//
+// A backslash is an ordinary character in a submit-file string and in
+// the old-syntax text the value is sent to the schedd as, including one
+// just before the closing quote, which ends the value: "C:\" is C:\.
 //
 // A string that is not SubmitSafe is set on the job ad after the submit,
 // while the job is held (see Submission.Exact).
 func SubmitSafe(s string) bool {
 	for _, r := range s {
-		if r < 0x20 || r == 0x7f || r == '$' || r == '\\' || r == '"' {
+		if r < 0x20 || r == 0x7f || r == '$' || r == '"' {
 			return false
 		}
 	}
@@ -84,6 +86,9 @@ func PathSafe(path string) string {
 		case r == '$':
 			return "contains '$', which the HTCondor submit language reads as a macro"
 		case r == '\\':
+			// HTCondor splits a path at a backslash in some places
+			// (condor_dirname) and not in others (condor_basename), and
+			// one ending a submit line continues it.
 			return "contains a backslash, which a job's paths cannot carry"
 		}
 	}
