@@ -313,6 +313,11 @@ func (c *Checker) Check(ctx context.Context, user string) error {
 				at = c.bulkAt
 				c.mu.Unlock()
 				if at.IsZero() || now.Sub(at) > c.o.MaxStale {
+					if errors.Is(err, ErrAbsentUnchecked) {
+						// The accounts the directory has are still
+						// answered, one at a time.
+						return c.checkAccount(ctx, user, now)
+					}
 					return fmt.Errorf("%w: %w", ErrUnavailable, err)
 				}
 				c.o.Logger.Debug("account directory: using an older answer", "directory", c.o.Backend.Name(), "age", now.Sub(at), "error", err)

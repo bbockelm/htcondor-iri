@@ -54,13 +54,27 @@ var ErrPerAccount = errors.New("the directory is read one account at a time")
 // (Users carry per-AP entries) active means enabled on any AP, so that
 // query misses an account disabled here and enabled elsewhere: accounts
 // are looked up one at a time and this AP's entry (ScheddName) decides.
+//
+// SCIM does not serve a User deleted through SCIM: its record stays on
+// the schedd, disabled. An account SCIM does not have (or, in multi-AP
+// mode, has no entry for this AP) is answered by Schedd, and the bulk
+// list adds Schedd's disabled records.
 type SCIM struct {
 	Client SCIMClient
 	// ScheddName is this AP's schedd (IRI_SCHEDD_NAME), the key of its
 	// entry in a multi-AP User.
 	ScheddName string
-	multiAP    atomic.Bool
+	// Schedd reads this AP's schedd user records, for the accounts SCIM
+	// does not have. Nil: such an account is absent.
+	Schedd  Backend
+	multiAP atomic.Bool
 }
+
+// ErrAbsentUnchecked: the SCIM directory answered, but the schedd's
+// records, which answer for accounts SCIM does not have, could not be
+// read. The checker then answers accounts SCIM has from SCIM, one at a
+// time, and the others fail closed.
+var ErrAbsentUnchecked = errors.New("the accounts the SCIM directory does not have cannot be checked against the schedd")
 
 // Name implements Backend.
 func (s *SCIM) Name() string { return "scim" }
@@ -96,6 +110,20 @@ func (s *SCIM) Disabled(ctx context.Context) (map[string]string, error) {
 			out[u.UserName] = r.Reason
 		}
 	}
+	if s.Schedd == nil {
+		return out, nil
+	}
+	// The schedd's disabled records that SCIM does not list are those of
+	// Users deleted through SCIM.
+	dis, err := s.Schedd.Disabled(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrAbsentUnchecked, err)
+	}
+	for u, reason := range dis {
+		if _, ok := out[u]; !ok {
+			out[u] = reason
+		}
+	}
 	return out, nil
 }
 
@@ -105,13 +133,22 @@ func (s *SCIM) Lookup(ctx context.Context, user string) (Record, error) {
 	if err != nil {
 		return Record{}, err
 	}
-	if u == nil || u.UserName != user {
+	if u != nil && u.UserName == user {
+		if len(u.APs) > 0 {
+			s.multiAP.Store(true)
+		}
+		if r := s.record(*u); r.Present {
+			return r, nil
+		}
+	}
+	if s.Schedd == nil {
 		return Record{}, nil
 	}
-	if len(u.APs) > 0 {
-		s.multiAP.Store(true)
+	r, err := s.Schedd.Lookup(ctx, user)
+	if err != nil {
+		return Record{}, fmt.Errorf("%w: %s: %w", ErrAbsentUnchecked, user, err)
 	}
-	return s.record(*u), nil
+	return r, nil
 }
 
 // record is u's standing on this AP.

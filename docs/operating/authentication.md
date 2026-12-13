@@ -234,7 +234,7 @@ IRI_ACCOUNT_DIRECTORY = schedd
 ```
 
 - `schedd` (the default): the schedd's user records, read with `QUERY_USERREC_ADS` as the server's identity. A record whose `Enabled` is false is a suspended account; an absent record, or one without `Enabled`, is active. `condor_qusers -disable alice -reason "..."` suspends `alice`; `condor_qusers -enable alice` makes it active again.
-- `scim`: the AP's SCIM directory, read with an htcondor-api API key holding `scim:read`. A User with `active` false is suspended. When it cannot be reached, the schedd's records are read instead (`IRI_ACCOUNT_DIRECTORY_FALLBACK = schedd`, the default; `none` does not).
+- `scim`: the AP's SCIM directory, read with an htcondor-api API key holding `scim:read`. A User with `active` false is suspended. An account SCIM does not have, such as a User deleted through SCIM, is answered by the schedd's record: disabled is suspended, as in `schedd` mode. When the SCIM directory cannot be reached, the schedd's records are read instead (`IRI_ACCOUNT_DIRECTORY_FALLBACK = schedd`, the default; `none` does not).
 
 ```
 IRI_ACCOUNT_DIRECTORY = scim
@@ -256,6 +256,8 @@ A suspended account's requests answer `403`:
 Answers are read again every `IRI_ACCOUNT_DIRECTORY_CACHE_TTL` seconds (default 30). When the server sees an account become suspended it ends the account's web sessions and event streams, refuses its session-token mints and records `app.iri.user.suspended`; refused requests are recorded as `app.iri.auth.refused` with reason `suspended`, at most once a minute per account. An account active again is accepted at once (`app.iri.user.unsuspended`); its ended sessions log in again. Links are kept through a suspension.
 
 When the directory cannot be read for `IRI_ACCOUNT_DIRECTORY_MAX_STALENESS` seconds (default 120), and before its first answer after a start (the server waits up to 5 seconds for it), every request the check applies to answers `503` with `Retry-After: 30`. Public groups are still served.
+
+In `scim` mode the schedd's records are read with SCIM's at every refresh. When SCIM answers and the schedd cannot be read for that long, accounts SCIM has are answered from SCIM, one at a time, and the others answer `503`.
 
 In multi-AP mode (SCIM Users carry an entry per AP), `active` means enabled on any AP: the server reads each account's entry for its own schedd (`IRI_SCHEDD_NAME`), one account at a time, so an account disabled on this AP is suspended here even when it is enabled on another.
 

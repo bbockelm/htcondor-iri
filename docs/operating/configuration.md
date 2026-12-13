@@ -199,7 +199,7 @@ A request a limit refuses answers `429` (`503` for `IRI_RATE_LIMIT_IN_FLIGHT` an
 | `IRI_LINK_SESSION_MAX_AGE` | `900` | Seconds since a web login within which it may link an identity; an older login logs in again. |
 | `IRI_IDENTITY_STORE` | `htcondordb` | Where identity links are kept: `htcondordb`, or `memory` (lost on restart; for demos and tests). Without htcondordb, a server with links in use refuses to start unless this is `memory`. *Restart.* |
 | `IRI_LINK_CACHE_TTL` | `30` | Seconds each server process keeps a link lookup. An unlink through another process takes effect here within it. *Restart.* |
-| `IRI_ACCOUNT_DIRECTORY` | `schedd` | Where an account's standing is read: `schedd` (the schedd's user records, as the server's account) or `scim` (the AP's SCIM directory) ([Suspended accounts](authentication.md#suspended-accounts)). *Restart.* |
+| `IRI_ACCOUNT_DIRECTORY` | `schedd` | Where an account's standing is read: `schedd` (the schedd's user records, as the server's account) or `scim` (the AP's SCIM directory, with the schedd's records for accounts SCIM does not have) ([Suspended accounts](authentication.md#suspended-accounts)). *Restart.* |
 | `IRI_ACCOUNT_DIRECTORY_URL` | | `scim`: the SCIM base URL, such as `https://ap.example.org/scim/v2`. *Restart.* |
 | `IRI_ACCOUNT_DIRECTORY_TOKEN_FILE` | | `scim`: absolute path of a file holding an htcondor-api API key with `scim:read`. Reread when it changes. *Restart.* |
 | `IRI_ACCOUNT_DIRECTORY_CA_FILE` | | `scim`: PEM CA certificates trusted for the directory's HTTPS, beside the system's. *Restart.* |

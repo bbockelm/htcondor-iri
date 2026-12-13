@@ -171,7 +171,9 @@ func directoryBackend(cfg *config.Config, conn *conditionalConn, log *slog.Logge
 	if err != nil {
 		return nil, fmt.Errorf("IRI_ACCOUNT_DIRECTORY_CA_FILE: %w", err)
 	}
-	scim := &directory.SCIM{Client: &directory.HTTPClient{BaseURL: cfg.Directory.URL, Token: tok, HTTP: client}, ScheddName: cfg.ScheddName}
+	// The schedd answers for accounts SCIM does not have (Users deleted
+	// through SCIM), with or without the fallback.
+	scim := &directory.SCIM{Client: &directory.HTTPClient{BaseURL: cfg.Directory.URL, Token: tok, HTTP: client}, ScheddName: cfg.ScheddName, Schedd: schedd}
 	if cfg.Directory.Fallback == config.FallbackNone {
 		return scim, nil
 	}
