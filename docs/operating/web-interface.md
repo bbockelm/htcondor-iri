@@ -8,6 +8,7 @@ With `IRI_WEB_ENABLE = true` the server also serves pages for browsers, at `http
 - **Admin**: for the accounts in `IRI_ADMINS`, every user's activity, counts per user, recent failures, incidents and events, and the health of the schedd and htcondordb; and a page that sets the service mode, opens, updates and resolves incidents, records events and overrides resource status ([Admin actions](admin-actions.md)).
 - **Documentation**: these pages, with this deployment's URL, schedd host and facility name in place of the examples.
 - A banner on every page while the service is read-only or in maintenance.
+- **Server info**: the server's version, commit and start time, the facility and the schedd with its HTCondor version, and how far the job lists of the other pages trail the queue: they are reported behind when htcondordb last synced the job queue more than 30 seconds earlier or reports part of the job queue log unread, as the [self-test](self-test.md) checks. Administrators also see htcondordb's name and address, the schedd it copies, and its history's lag. The version is also at the foot of the sidebar.
 - **API reference**: the OpenAPI document the server serves at `https://iri.example.org/api/v2/openapi.json`, with the user's own resources, jobs and files as examples, authorized as the user.
 
 The pages do everything through the API, as the logged-in user, with session tokens (below): the same checks, limits and allocation a client meets. Test jobs carry `IriTestJob = true`; an account may submit 5 at once, then one a minute.

@@ -146,6 +146,17 @@ func run(cfgFile, fixFile string) error {
 	o.Health = func(context.Context) []webui.Check {
 		return []webui.Check{{Name: "schedd", Status: "up"}, {Name: "htcondordb", Status: "up", Detail: "fixture"}}
 	}
+	o.About.Version, o.About.Started = "fixture", time.Now()
+	o.About.Schedd = func(context.Context) (string, string, error) {
+		return "ap.webtest.test", "$CondorVersion: 25.0.0 2025-05-01 BuildID: fixture $", nil
+	}
+	o.About.JobQueue = func(context.Context) (webui.Freshness, error) {
+		return webui.Freshness{
+			Name: "htcondordb@ap.webtest.test", Address: "<127.0.0.1:9618?sock=htcondordb>", Schedd: "ap.webtest.test",
+			JobQueueReported: true, CaughtUp: true, SecondsSinceSync: 2, LagReported: true,
+			HistoryReported: true, HistorySecondsSinceSync: 5, HistoryLagReported: true,
+		}, nil
+	}
 	o.Logger = log
 	o.Linking.Linker = linker
 	o.Linking.Providers = func() []webui.LinkProvider {

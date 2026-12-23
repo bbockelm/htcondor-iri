@@ -20,7 +20,8 @@ import (
 // the provider IRI_WEB_PROVIDER names in chain, the admins, the
 // resources and the documentation with this deployment's values. It
 // reads IRI_WEB_CLIENT_SECRET_FILE, so it runs before the server gives up
-// root. Mirror, Status and Health are the caller's to fill.
+// root. Mirror, Status, Health and the rest of About are the caller's to
+// fill.
 func FromConfig(cfg *config.Config, chain *auth.Chain) (Options, error) {
 	w := cfg.Web
 	if chain == nil {
@@ -74,6 +75,7 @@ func FromConfig(cfg *config.Config, chain *auth.Chain) (Options, error) {
 		ActivityWindow:  w.ActivityWindow,
 		Resources:       resourcesOf(cfg),
 		Docs:            &Docs{FS: docs.FS, Values: DocsValues(cfg)},
+		About:           About{Backend: string(cfg.Backend), Topology: string(cfg.Topology)},
 	}, nil
 }
 

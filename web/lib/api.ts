@@ -16,12 +16,49 @@ export interface Session {
   created_at?: number;
   /** The server offers identity linking. */
   linking?: boolean;
+  /** The server's version. */
+  version?: string;
 }
 
 export interface Info {
   facility: string;
   openapi: string;
   provider: string;
+}
+
+/** /web/api/server: the server info page. */
+export interface ServerInfo {
+  version: string;
+  commit?: string;
+  /** Unix seconds. */
+  commit_time?: number;
+  /** Built from a tree with changes not committed. */
+  modified?: boolean;
+  go_version: string;
+  /** Unix seconds. */
+  started_at?: number;
+  uptime_seconds?: number;
+  facility: string;
+  backend?: string;
+  topology?: string;
+  schedd?: { name?: string; htcondor_version?: string };
+  job_list: {
+    state: 'current' | 'behind' | 'unknown' | 'unavailable' | 'none';
+    seconds_behind?: number;
+    behind_after_seconds: number;
+  };
+  /** htcondordb's report; administrators only. */
+  mirror?: {
+    name?: string;
+    address?: string;
+    schedd?: string;
+    schedd_address?: string;
+    other_schedd?: boolean;
+    bytes_behind?: number;
+    history?: { seconds_behind: number; bytes_behind?: number; gap?: boolean };
+    error?: string;
+  };
+  errors: Record<string, string>;
 }
 
 export interface Row {

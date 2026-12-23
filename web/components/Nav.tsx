@@ -56,6 +56,7 @@ export function Nav() {
           <div className="group">Reference</div>
           {link('/docs', 'Documentation')}
           {link('/api-reference', 'API reference')}
+          {session && link('/info', 'Server info')}
           {session?.admin && (
             <>
               <div className="group">Administration</div>
@@ -64,6 +65,11 @@ export function Nav() {
             </>
           )}
         </nav>
+        {session?.version && (
+          <Link href="/info" className="version" id="nav-version" title="Server info">
+            htcondor-iri {session.version}
+          </Link>
+        )}
         <div className="who">
           {loading ? null : session ? (
             <>

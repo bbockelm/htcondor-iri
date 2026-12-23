@@ -22,6 +22,7 @@ import (
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/privdrop"
 	"github.com/bbockelm/htcondor-iri/internal/safefs"
+	"github.com/bbockelm/htcondor-iri/internal/selftest"
 	"github.com/bbockelm/htcondor-iri/iri"
 	"github.com/bbockelm/htcondor-iri/webui"
 )
@@ -78,6 +79,7 @@ func buildWeb(cfg *config.Config, chain *auth.Chain, conn *conditionalConn, st i
 		return nil, err
 	}
 	o.Login.ClientSecret = secret
+	o.About.Version, o.About.Started, o.About.BehindAfter = version, started, selftest.MirrorLagWarn
 	if grants != nil && o.Login.Site != nil {
 		o.Login.Grants = grants
 		grants.SetSite(grant.Site{Provider: o.Login.Site, ClientID: o.Login.ClientID, ClientSecret: secret})
@@ -89,6 +91,10 @@ func buildWeb(cfg *config.Config, chain *auth.Chain, conn *conditionalConn, st i
 				o.Watcher = watcher{w}
 			}
 		}
+		o.About.Schedd = selftest.ConnSchedd{Conn: conn.c}.Version
+		if o.Mirror != nil {
+			o.About.JobQueue = jobQueueFreshness(selftest.ConnMirror{Conn: conn.c})
+		}
 		probe := status.ScheddProbe(conn.c, cfg.Backend == config.BackendAP)
 		mirror := o.Mirror
 		o.Health = func(ctx context.Context) []webui.Check {
@@ -98,6 +104,8 @@ func buildWeb(cfg *config.Config, chain *auth.Chain, conn *conditionalConn, st i
 		}
 	} else {
 		reason := conn.err.Error()
+		o.About.Schedd = func(context.Context) (string, string, error) { return "", "", conn.err }
+		o.About.JobQueue = func(context.Context) (webui.Freshness, error) { return webui.Freshness{}, conn.err }
 		o.Health = func(context.Context) []webui.Check {
 			return []webui.Check{
 				{Name: "schedd", Status: "down", Detail: reason},
@@ -245,6 +253,33 @@ func mirrorCheck(ctx context.Context, m webui.Mirror) webui.Check {
 	}
 	c.Status = "up"
 	return c
+}
+
+// jobQueueFreshness reads htcondordb's advertisement through m, as the
+// self-test does, for the server info page.
+func jobQueueFreshness(m selftest.Mirror) func(context.Context) (webui.Freshness, error) {
+	return func(ctx context.Context) (webui.Freshness, error) {
+		info, err := m.Discover(ctx)
+		if err != nil {
+			return webui.Freshness{}, err
+		}
+		return webui.Freshness{
+			Name:                    info.Name,
+			Address:                 info.Address,
+			Schedd:                  info.MirroredScheddName,
+			ScheddAddress:           info.MirroredScheddAddress,
+			JobQueueReported:        info.Syncing && info.JobQueueReported,
+			CaughtUp:                info.JobQueueCaughtUp,
+			SecondsSinceSync:        info.JobQueueSecondsSync,
+			LagBytes:                info.JobQueueLagBytes,
+			LagReported:             info.JobQueueLagReported,
+			HistoryReported:         info.HistoryReported,
+			HistorySecondsSinceSync: info.SecondsSinceSync,
+			HistoryLagBytes:         info.HistoryLagBytes,
+			HistoryLagReported:      info.HistoryLagReported,
+			HistoryGap:              info.HistoryGap,
+		}, nil
+	}
 }
 
 // apWatcher is the AP mirror's watch of a table.

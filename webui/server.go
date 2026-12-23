@@ -93,6 +93,8 @@ type Options struct {
 	Reserved identity.Reserved
 	// Linking is identity linking; its zero value offers none.
 	Linking Linking
+	// About is what the server info page reports of the server.
+	About About
 }
 
 // Limits are the filesystem operations' size limits, in bytes, that the
@@ -223,6 +225,7 @@ func New(o Options) (*Server, error) {
 	mux.HandleFunc("POST /logout", s.handleLogout)
 	mux.HandleFunc("GET /web/api/info", s.handleInfo)
 	mux.HandleFunc("GET /web/api/session", s.handleSession)
+	mux.HandleFunc("GET /web/api/server", s.user(s.handleServer))
 	mux.HandleFunc("GET /web/api/activity", s.user(s.handleActivity))
 	mux.HandleFunc("GET /web/api/activity/{kind}/{id}", s.user(s.handleDetail))
 	mux.HandleFunc("GET /web/api/openapi.json", s.user(s.handleTryDocument))
@@ -515,6 +518,7 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 		"expires_at": sess.expires.Unix(),
 		"created_at": sess.created.Unix(),
 		"linking":    len(s.linkProviders()) > 0,
+		"version":    s.o.About.Version,
 	})
 }
 
