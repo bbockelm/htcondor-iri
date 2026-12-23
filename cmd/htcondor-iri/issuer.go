@@ -385,13 +385,9 @@ func printGrantModeConfig(w io.Writer, cfg *config.Config) {
 # carry IDTOKENs, and the server's own token is one the access point
 # issues.
 #
-# 1. HTCondor configuration, in a file that sorts after the package's
-#    60-htcondor-iri.conf (e.g. /etc/condor/config.d/61-htcondor-iri-offhost.conf).
-#    Then restart htcondordb, which reads table owners only at start.
-`, host)
-	for _, t := range ownedTables {
-		fmt.Fprintf(w, "%s = %s@$(UID_DOMAIN)\n", store.OwnerKnob(t), user)
-	}
+# 1. The owners of htcondordb's iri_* tables. %[2]s
+`, host, grantModeOwners(cfg))
+	fmt.Fprint(w, tableOwners(cfg))
 	fmt.Fprintf(w, `#
 # 2. The server's token, created on the access point and saved where this
 #    server reads it (SEC_TOKEN_DIRECTORY, else SEC_TOKEN_SYSTEM_DIRECTORY):
@@ -400,6 +396,14 @@ func printGrantModeConfig(w io.Writer, cfg *config.Config) {
 # 3. The schedd and htcondordb accept IDTOKENS for READ and WRITE (the
 #    default with "use security:recommended").
 `, user)
+}
+
+// grantModeOwners says what step 1 of printGrantModeConfig needs.
+func grantModeOwners(cfg *config.Config) string {
+	if tableOwners(cfg) == "" {
+		return "The package's 60-htcondor-iri.conf\n#    gives them to " + cfg.Issuer.ServiceUser + "@$(UID_DOMAIN): nothing to add."
+	}
+	return "Put these lines in a file that sorts after\n#    the package's 60-htcondor-iri.conf (e.g. /etc/condor/config.d/61-htcondor-iri-offhost.conf),\n#    then run condor_reconfig."
 }
 
 // printCEConfig is printScheddConfig for an HTCondor-CE, whose mapfile
@@ -454,16 +458,16 @@ func printCEConfig(w io.Writer, cfg *config.Config, mapfileOnly bool) {
 // ownedTables are htcondordb's tables only the server's identity writes.
 var ownedTables = store.OwnedTables
 
-// packagedServiceUser is the account the package's 60-htcondor-iri.conf
-// gives htcondordb's iri_* tables to: the co-located server's. Off-host,
-// the server is htcondor-iri, and schedd-config names it.
-const packagedServiceUser = "condor"
+// packagedServiceUsers are the accounts the package's 60-htcondor-iri.conf
+// gives htcondordb's iri_* tables to: the co-located server's, condor, and
+// the off-host server's, htcondor-iri.
+var packagedServiceUsers = []string{"condor", "htcondor-iri"}
 
 // tableOwners is the configuration that gives htcondordb's iri_* tables to
-// the server's identity when it is not the one the package's
+// the server's identity when it is not one the package's
 // 60-htcondor-iri.conf names, and nothing when it is.
 func tableOwners(cfg *config.Config) string {
-	if cfg.Issuer.ServiceUser == packagedServiceUser {
+	if slices.Contains(packagedServiceUsers, cfg.Issuer.ServiceUser) {
 		return ""
 	}
 	var b strings.Builder
