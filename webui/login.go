@@ -73,7 +73,7 @@ const (
 	errLoginUnavailable = "unavailable" // the issuer cannot be reached
 	// The account's mapping or standing on the AP cannot be read.
 	errLoginAccountUnavailable = "account_unavailable"
-	errLoginSuspended   = "suspended"   // the account is suspended
+	errLoginSuspended          = "suspended" // the account is suspended
 )
 
 // pending is a login sent to the issuer and not yet back. It travels in
