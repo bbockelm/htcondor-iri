@@ -48,6 +48,7 @@ IRI_AUTH_cilogon_MAPFILE = /etc/htcondor-iri/cilogon.map
 
 `cm.example.org` stands for the pool's central manager. With no collector to ask, set `IRI_SCHEDD_ADDRESS` to the schedd's address and `IRI_HTCONDORDB_ADDRESS` to htcondordb's.
 
+- The package's `condor_config` uses `security:recommended`, which requires authentication on every connection. When the pool's collector answers queries without authentication, as the OSPool's does, set `SEC_CLIENT_AUTHENTICATION = OPTIONAL`: the server then queries the collector anonymously and still authenticates to the schedd and htcondordb, which require it. Without it, locating the schedd fails with `no compatible authentication methods found`. Set `IRI_ADVERTISE = false` when the collector does not take the server's ad.
 - `IRI_SCHEDD_NAME` names the schedd; its host part, `ap.example.org`, is the `aud` of the issuer's tokens (`IRI_ISSUER_AUDIENCE`).
 - The TLS key pair must be readable by `htcondor-iri`. Without `IRI_TLS_CERTIFICATE_FILE` and `IRI_TLS_KEY_FILE` the server uses this host's HTCondor certificate (`AUTH_SSL_SERVER_CERTFILE`, `AUTH_SSL_SERVER_KEYFILE`), and refuses to start when `htcondor-iri` cannot read it.
 - The server trusts the AP's host certificate in the `SCITOKENS` handshake through the system trust store; `AUTH_SSL_CLIENT_CAFILE` or `AUTH_SSL_CLIENT_CADIR` add a private CA.

@@ -122,7 +122,7 @@ func (c *Conn) Schedd(ctx context.Context) (*htcondor.Schedd, error) {
 	if c.coll == nil {
 		return nil, errors.New("condor: no collector to locate the schedd through")
 	}
-	sctx, err := c.AsService(ctx)
+	sctx, err := c.asServiceToCollector(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +182,28 @@ func (c *Conn) AsService(ctx context.Context) (context.Context, error) {
 	return c.withToken(ctx, tok)
 }
 
+// asServiceToCollector is AsService for a collector query: the token is
+// offered, and authentication is required only as SEC_CLIENT_AUTHENTICATION
+// says, since a pool's collector may answer queries without any (the
+// OSPool's offers no method for them).
+func (c *Conn) asServiceToCollector(ctx context.Context) (context.Context, error) {
+	tok, err := c.creds.ServiceToken(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("service token: %w", err)
+	}
+	base, err := htcondor.GetSecurityConfig(c.cfg, 0, "CLIENT")
+	if err != nil {
+		return nil, err
+	}
+	return c.withTokenAuth(ctx, tok, base.Authentication)
+}
+
 func (c *Conn) withToken(ctx context.Context, tok string) (context.Context, error) {
+	return c.withTokenAuth(ctx, tok, security.SecurityRequired)
+}
+
+// withTokenAuth is withToken at the authentication level auth.
+func (c *Conn) withTokenAuth(ctx context.Context, tok string, auth security.SecurityLevel) (context.Context, error) {
 	sec, err := htcondor.NewClientSecurityConfigWithConfig(ctx, c.cfg, tok, "", 0, "CLIENT", nil)
 	if err != nil {
 		return nil, err
@@ -198,7 +219,7 @@ func (c *Conn) withToken(ctx context.Context, tok string) (context.Context, erro
 	if len(sec.AuthMethods) == 0 {
 		return nil, errors.New("condor: no token authentication method left to offer")
 	}
-	sec.Authentication = security.SecurityRequired
+	sec.Authentication = auth
 	return htcondor.WithSecurityConfig(ctx, sec), nil
 }
 

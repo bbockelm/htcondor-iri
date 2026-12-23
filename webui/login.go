@@ -70,8 +70,10 @@ const (
 	errLoginDenied      = "denied"      // the issuer refused or the user declined
 	errLoginUnmapped    = "unmapped"    // the identity maps to no local account
 	errLoginFailed      = "failed"      // the code exchange or the ID token failed
-	errLoginUnavailable = "unavailable" // the issuer, or the account directory, cannot be reached
-	errLoginSuspended   = "suspended"   // the account is suspended
+	errLoginUnavailable = "unavailable" // the issuer cannot be reached
+	// The account's mapping or standing on the AP cannot be read.
+	errLoginAccountUnavailable = "account_unavailable"
+	errLoginSuspended          = "suspended" // the account is suspended
 )
 
 // pending is a login sent to the issuer and not yet back. It travels in
@@ -308,7 +310,7 @@ func (s *Server) handleCallback(w http.ResponseWriter, r *http.Request) {
 			}
 			if errors.Is(err, principal.ErrUnavailable) {
 				s.log.WarnContext(r.Context(), "web login: the identity's mapping cannot be read", "error", err)
-				s.loginError(w, r, errLoginUnavailable)
+				s.loginError(w, r, errLoginAccountUnavailable)
 				return
 			}
 			s.log.WarnContext(r.Context(), "web login: ID token refused", "error", err)
@@ -322,7 +324,7 @@ func (s *Server) handleCallback(w http.ResponseWriter, r *http.Request) {
 		if ref.Code == "suspended" {
 			s.loginError(w, r, errLoginSuspended)
 		} else {
-			s.loginError(w, r, errLoginUnavailable)
+			s.loginError(w, r, errLoginAccountUnavailable)
 		}
 		return
 	}
