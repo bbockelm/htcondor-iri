@@ -101,16 +101,16 @@ func (e *Env) MirrorAds(ctx context.Context, table, constraint string, attrs ...
 	if err != nil {
 		return nil, err
 	}
-	sctx, err := conn.AsService(ctx)
+	cctx, err := conn.AsServiceToCollector(ctx)
 	if err != nil {
 		return nil, err
 	}
-	dbc, release, _, err := conn.Mirror().Client(sctx)
+	dbc, release, _, err := conn.Mirror().Client(cctx)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	rows, err := dbc.QueryRawProject(sctx, table, constraint, attrs, 0)
+	rows, err := dbc.QueryRawProject(cctx, table, constraint, attrs, 0)
 	if err != nil {
 		return nil, err
 	}
