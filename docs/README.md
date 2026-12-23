@@ -48,6 +48,7 @@ The design notes are in the repository on GitHub.
 - [Web interface layout and components](https://github.com/bbockelm/htcondor-iri/blob/main/docs/design_notes/web-ux.md): the page layouts, the form and table components, basic and advanced inputs.
 - [Admin actions](https://github.com/bbockelm/htcondor-iri/blob/main/docs/design_notes/admin-actions.md): one operation layer for the API, the CLI and the web interface; the service mode.
 - [Site login, linked identities, and the account directory](https://github.com/bbockelm/htcondor-iri/blob/main/docs/design_notes/identity-linking.md): login through htcondor-api, external identities linked here, the schedd or SCIM directory, and suspension.
+- [Linking an identity by pairing a command-line client](https://github.com/bbockelm/htcondor-iri/blob/main/docs/design_notes/identity-link-pairing.md): a pairing code from the web interface, a Keycard presented as a bearer from `htcondor-iri pair`, the confirmations and the threat model.
 
 ## Example values
 
