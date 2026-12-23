@@ -249,9 +249,9 @@ func Translate(spec api.JobSpec, o TranslateOptions) (*Translation, error) {
 	if shape.nodes > 1 || r.NodeCount != nil {
 		t.Attrs["HostNumber"] = int64(shape.nodes)
 	}
-	// BLAHP's Slurm script asks for a node count with -N, which leaves
-	// Slurm free to place the cores unevenly, or, given SMPGranularity,
-	// with --ntasks-per-node, which places them exactly.
+	// BLAHP's Slurm script asks for the node count with -N, which leaves
+	// Slurm free to place the cores unevenly; SMPGranularity adds
+	// --ntasks-per-node, which places them exactly.
 	if shape.nodes > 1 && shape.processes%shape.nodes == 0 {
 		t.CoresPerNode = shape.cores / shape.nodes
 		t.Attrs["SMPGranularity"] = int64(t.CoresPerNode)

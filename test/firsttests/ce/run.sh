@@ -342,7 +342,11 @@ slurm_jobs() {
 	wait "${pids[@]}"
 }
 res() { cat "$CACHE/$1-$2.out"; }
-sbatch_lines() { res "$1" "$2" | sed -n 's/^SBATCH=//p' | grep -Ev '^-[oe] '; }
+# sbatch_lines TAG NAME: the job's #SBATCH options (not -o/-e), sorted:
+# BLAHP's order of them varies between HTCondor versions and Slurm ignores it.
+sbatch_lines() { res "$1" "$2" | sed -n 's/^SBATCH=//p' | grep -Ev '^-[oe] ' | LC_ALL=C sort; }
+# options OPTION...: the options as sbatch_lines writes them.
+options() { printf '%s\n' "$@" | LC_ALL=C sort; }
 sacct_line() { kv SACCT "$(res "$1" "$2")"; }
 
 test_e() { # TAG
@@ -369,9 +373,9 @@ test_e_workdir() {
 
 test_f() { # TAG
 	local t=$1
-	expect_eq f cores.sbatch "$(printf '%s\n' '-t 10' '--mem=500' '-p short' '-n 2' '-N 1')" "$(sbatch_lines "$t" f-cores)"
+	expect_eq f cores.sbatch "$(options '-t 10' '--mem=500' '-p short' '-n 2' '-N 1')" "$(sbatch_lines "$t" f-cores)"
 	expect_eq f cores.sacct "alice|alice-proj|short|1|2|500M|10|billing=2,cpu=2,mem=500M,node=1|COMPLETED" "$(sacct_line "$t" f-cores)"
-	expect_eq f whole.sbatch "$(printf '%s\n' '-t 5' '--mem=2000' '-p debug' '-N 1' '-n 4' '--exclusive')" "$(sbatch_lines "$t" f-whole)"
+	expect_eq f whole.sbatch "$(options '-t 5' '--mem=2000' '-p debug' '-N 1' '-n 4' '--exclusive')" "$(sbatch_lines "$t" f-whole)"
 	expect_match f whole.sacct '^alice\|alice-proj\|debug\|1\|4\|2000M\|5\|billing=4,cpu=4,(gres/gpu=2,)?mem=2000M,node=1\|COMPLETED$' "$(sacct_line "$t" f-whole)"
 	expect_eq f whole.source_completed "4 0" "$(kv SRC_AD "$(res "$t" f-whole)" | cut -d' ' -f1-2)"
 }
@@ -379,7 +383,7 @@ test_f() { # TAG
 # Baseline (packaged router defaults): what the source attributes do today.
 test_route_baseline() { # TAG
 	local t=$1
-	expect_eq route baseline.multi.sbatch "$(printf '%s\n' '-A iri-shared' '-t 4320' '--mem=2000' '-p debug' '-n 4' '-N 1' '--gres=gpu:1')" "$(sbatch_lines "$t" r-multi)"
+	expect_eq route baseline.multi.sbatch "$(options '-A iri-shared' '-t 4320' '--mem=2000' '-p debug' '-n 4' '-N 1' '--gres=gpu:1')" "$(sbatch_lines "$t" r-multi)"
 	expect_match route baseline.multi.sacct '^alice\|iri-shared\|debug\|1\|4\|.*gres/gpu=1.*\|COMPLETED$' "$(sacct_line "$t" r-multi)"
 	expect_match route baseline.badproj.held 'Invalid account' "$(kv HOLD "$(res "$t" r-badproj)")"
 	expect_eq route baseline.badproj.sbatch_A '-A alice-proj' "$(sbatch_lines "$t" r-badproj | grep -- '^-A')"
@@ -387,7 +391,7 @@ test_route_baseline() { # TAG
 
 test_route_changed() { # TAG BASELINE-TAG
 	local t=$1 b=$2 name
-	expect_eq route changed.multi.sbatch "$(printf '%s\n' '-A iri-shared' '-t 4320' '--mem=2000' '-p debug' '-n 4' '-N 2' '--gres=gpu:1')" "$(sbatch_lines "$t" r-multi)"
+	expect_eq route changed.multi.sbatch "$(options '-A iri-shared' '-t 4320' '--mem=2000' '-p debug' '-n 4' '-N 2' '--gres=gpu:1')" "$(sbatch_lines "$t" r-multi)"
 	# --mem and --gres are per node in Slurm: 2 nodes x 2000M, 2 nodes x 1 GPU.
 	expect_eq route changed.multi.sacct 'alice|iri-shared|debug|2|4|4000M|4320|billing=4,cpu=4,gres/gpu=2,mem=4000M,node=2|COMPLETED' "$(sacct_line "$t" r-multi)"
 	expect_eq route changed.multi.nodelist 'c[1-2]' "$(kv NODES "$(res "$t" r-multi)")"
