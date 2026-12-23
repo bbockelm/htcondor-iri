@@ -357,13 +357,14 @@ func TestIssuerScheddConfigCE(t *testing.T) {
 		}
 		cfgLines++
 	}
-	// Three, and the six table owners for the off-host account.
-	if cfgLines != 3+len(ownedTables) {
-		t.Errorf("%d configuration lines, want %d:\n%s", cfgLines, 3+len(ownedTables), out)
+	// Three: the package's 60-htcondor-iri.conf already gives the tables
+	// to htcondor-iri.
+	if cfgLines != 3 {
+		t.Errorf("%d configuration lines, want 3:\n%s", cfgLines, out)
 	}
 	// The package's 60-htcondor-iri.conf gives htcondordb's tables to
-	// condor, the co-located server; schedd-config names the off-host
-	// server's account, htcondor-iri, itself.
+	// condor, the co-located server, and to htcondor-iri, the off-host
+	// one; schedd-config names any other IRI_SERVICE_USER itself.
 	pkg60, err := os.ReadFile(filepath.Join("..", "..", "packaging", "condor-ce", "60-htcondor-iri.conf"))
 	if err != nil {
 		t.Fatal(err)
@@ -383,12 +384,12 @@ func TestIssuerScheddConfigCE(t *testing.T) {
 	for _, table := range ownedTables {
 		knob := "HTCONDORDB_TABLE_" + strings.ToUpper(table) + "_OWNER = "
 		for name, pkg := range map[string][]byte{"CE": pkg60, "AP": pkgAP} {
-			if !strings.Contains(string(pkg), "\n"+knob+"condor@$(UID_DOMAIN)\n") {
+			if !strings.Contains(string(pkg), "\n"+knob+"condor@$(UID_DOMAIN), htcondor-iri@$(UID_DOMAIN)\n") {
 				t.Errorf("the %s package's 60-htcondor-iri.conf lacks %s", name, knob)
 			}
 		}
-		if !strings.Contains(out, "\n"+knob+"htcondor-iri@$(UID_DOMAIN)\n") {
-			t.Errorf("schedd-config lacks %shtcondor-iri@$(UID_DOMAIN):\n%s", knob, out)
+		if strings.Contains(out, knob) {
+			t.Errorf("schedd-config sets %s, which the package already sets:\n%s", knob, out)
 		}
 		if !strings.Contains(otherOut, "\n"+knob+"iri@$(UID_DOMAIN)\n") {
 			t.Errorf("schedd-config with IRI_SERVICE_USER = iri lacks %siri@$(UID_DOMAIN):\n%s", knob, otherOut)
@@ -515,16 +516,15 @@ func TestIssuerGrantMode(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("schedd-config: %d %s", code, errs)
 	}
-	owners := 0
+	// The package's 60-htcondor-iri.conf already gives the tables to
+	// htcondor-iri: no configuration lines at all.
 	for _, line := range strings.Split(out, "\n") {
-		if strings.HasPrefix(line, "HTCONDORDB_TABLE_IRI_") && strings.HasSuffix(line, "_OWNER = htcondor-iri@$(UID_DOMAIN)") {
-			owners++
-		} else if line != "" && !strings.HasPrefix(line, "#") {
+		if line != "" && !strings.HasPrefix(line, "#") {
 			t.Errorf("unexpected configuration line %q", line)
 		}
 	}
-	if owners != len(ownedTables) || owners == 0 {
-		t.Errorf("%d owner lines, want %d:\n%s", owners, len(ownedTables), out)
+	if !strings.Contains(out, "nothing to add") {
+		t.Errorf("schedd-config does not say the package covers the owners:\n%s", out)
 	}
 	if !strings.Contains(out, "condor_token_create -identity htcondor-iri@<UID_DOMAIN> -authz READ -authz WRITE") ||
 		strings.Contains(out, "CERTIFICATE_MAPFILE =") {
@@ -532,5 +532,28 @@ func TestIssuerGrantMode(t *testing.T) {
 	}
 	if code, out, errs := issuer("schedd-config", "-mapfile-line"); code != 0 || out != "" || !strings.Contains(errs, "no CERTIFICATE_MAPFILE line") {
 		t.Errorf("-mapfile-line: %d %q %q", code, out, errs)
+	}
+
+	// Another IRI_SERVICE_USER: the owner lines name it.
+	other := remoteConfig(t, "IRI_USER_CREDENTIALS = htcondor-api\nIRI_SERVICE_USER = iri\n"+
+		"IRI_AUTH_PROVIDERS = site\nIRI_AUTH_site_TYPE = htcondor_api\nIRI_AUTH_site_ISSUER = https://ap.example.org\n"+
+		"IRI_WEB_ENABLE = true\nIRI_WEB_PROVIDER = site\nIRI_WEB_CLIENT_ID = iri\n")
+	code, out, errs = runCmd("issuer", "schedd-config", "-config", other)
+	if code != 0 {
+		t.Fatalf("schedd-config with IRI_SERVICE_USER = iri: %d %s", code, errs)
+	}
+	owners := 0
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "HTCONDORDB_TABLE_IRI_") && strings.HasSuffix(line, "_OWNER = iri@$(UID_DOMAIN)") {
+			owners++
+		} else if line != "" && !strings.HasPrefix(line, "#") {
+			t.Errorf("unexpected configuration line %q", line)
+		}
+	}
+	if owners != len(ownedTables) {
+		t.Errorf("%d owner lines, want %d:\n%s", owners, len(ownedTables), out)
+	}
+	if !strings.Contains(out, "condor_reconfig") {
+		t.Errorf("schedd-config with IRI_SERVICE_USER = iri:\n%s", out)
 	}
 }

@@ -157,7 +157,7 @@ iri issuer schedd-config
 
 With `IRI_USER_CREDENTIALS = htcondor-api` it prints what the AP's administrator adds:
 
-1. The owners of htcondordb's `iri_*` tables, every `HTCONDORDB_TABLE_IRI_*_OWNER` set to `htcondor-iri@$(UID_DOMAIN)`, for a file that sorts after the package's `60-htcondor-iri.conf`, such as `/etc/condor/config.d/61-htcondor-iri-offhost.conf`. Restart htcondordb, which reads them only at start.
+1. The owners of htcondordb's `iri_*` tables. The package's `60-htcondor-iri.conf` gives them to `condor@$(UID_DOMAIN)` and `htcondor-iri@$(UID_DOMAIN)`, so with the default `IRI_SERVICE_USER` there is nothing to add. With another `IRI_SERVICE_USER` it prints every `HTCONDORDB_TABLE_IRI_*_OWNER` set to that account, for a file that sorts after the package's, such as `/etc/condor/config.d/61-htcondor-iri-offhost.conf`; `condor_reconfig` applies them.
 2. The command that creates the server's token, run on the AP:
 
    ```sh
@@ -220,7 +220,7 @@ With `IRI_BACKEND = CE` it prints what the CE's administrator adds:
    START_LOCAL_UNIVERSE = TARGET.Cmd =?= "/usr/sbin/htcondor-iri" && TARGET.TransferExecutable =?= false && TARGET.Arguments =?= undefined && ((TARGET.IriTask =?= true && regexp("^fsop [a-z]+$", TARGET.Args ?: "")) || (TARGET.IriRouteCheck =?= true && regexp("^ce-route (match|route)$", TARGET.Args ?: "")))
    ```
 
-   `START_LOCAL_UNIVERSE` admits the server's filesystem task jobs and route-check jobs, each running the installed binary with fixed arguments, and nothing else. It replaces the co-located expression ([HTCondor-CE](ce.md#let-task-jobs-run-in-the-local-universe)); a later file in `config.d` that sets it again wins. The package's `60-htcondor-iri.conf` gives htcondordb's `iri_*` tables to `htcondor-iri`; with another `IRI_SERVICE_USER`, the printed lines also set their `HTCONDORDB_TABLE_IRI_*_OWNER` knobs. A commented `SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY = 1` is optional ([htcondordb](htcondordb.md)).
+   `START_LOCAL_UNIVERSE` admits the server's filesystem task jobs and route-check jobs, each running the installed binary with fixed arguments, and nothing else. It replaces the co-located expression ([HTCondor-CE](ce.md#let-task-jobs-run-in-the-local-universe)); a later file in `config.d` that sets it again wins. The package's `60-htcondor-iri.conf` gives htcondordb's `iri_*` tables to `condor` and `htcondor-iri`; with another `IRI_SERVICE_USER`, the printed lines also set their `HTCONDORDB_TABLE_IRI_*_OWNER` knobs. A commented `SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY = 1` is optional ([htcondordb](htcondordb.md)).
 2. The mapfile line, for a file of its own in `/etc/condor-ce/mapfiles.d/`, such as `50-htcondor-iri.conf`. The CE reads its mapfile with `CERTIFICATE_MAPFILE_ASSUME_HASH_KEYS = True`, so the regular expression is written between slashes:
 
    ```
