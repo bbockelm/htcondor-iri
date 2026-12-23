@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/bbockelm/htcondor-iri/principal"
 )
 
 // Error is a failure with an HTTP status, answered as an RFC 9457 problem
@@ -144,6 +146,9 @@ func (h *handler) writeProblem(w http.ResponseWriter, r *http.Request, e *Error)
 		e = busy
 	}
 	base := h.origin(r)
+	if c := connectionProblem(e, base); c != nil {
+		e = c
+	}
 	slug := problemTypes[e.Status]
 	if e.Problem != "" {
 		slug = e.Problem
@@ -179,6 +184,32 @@ func (h *handler) writeProblem(w http.ResponseWriter, r *http.Request, e *Error)
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(e.Status)
 	_ = json.NewEncoder(w).Encode(body)
+}
+
+// Problem types of a caller whose account the server holds no grant for
+// (IRI_USER_CREDENTIALS = htcondor-api).
+const (
+	ProblemNotConnected    = "account-not-connected"
+	ProblemConnectionEnded = "account-connection-ended"
+)
+
+// connectionProblem is the answer when e was caused by the server holding
+// no grant to act as the caller's account, whatever answer the backend
+// wrapped it in: 403, telling the user to sign in to the web interface.
+func connectionProblem(e *Error, base string) *Error {
+	if e.Err == nil {
+		return nil
+	}
+	web := base + "/"
+	switch {
+	case errors.Is(e.Err, principal.ErrNotConnected):
+		return &Error{Status: http.StatusForbidden, Problem: ProblemNotConnected, Err: e.Err,
+			Detail: "This server is not connected to your account on the access point. Sign in to the web interface at " + web + " to connect it."}
+	case errors.Is(e.Err, principal.ErrConnectionEnded):
+		return &Error{Status: http.StatusForbidden, Problem: ProblemConnectionEnded, Err: e.Err,
+			Detail: "The access point ended this server's access to your account. Sign in to the web interface at " + web + " to connect it again."}
+	}
+	return nil
 }
 
 // escapedRequestURI is the request's path and query, escaped so the

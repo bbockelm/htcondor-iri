@@ -83,10 +83,18 @@ func logIDs(cfg *config.Config, log *slog.Logger) {
 
 // guardSources reaches htcondordb as the server's identity, for the
 // records that name resource ids. Off-host it needs the issuer's
-// keystore, which it opens only if it exists. It is replaced in tests.
+// keystore, which it opens only if it exists, or, with
+// IRI_USER_CREDENTIALS = htcondor-api, the service token. It is replaced
+// in tests.
 var guardSources = func(ctx context.Context, cfg *config.Config) (idguard.Sources, error) {
 	var remote condor.Credentials
-	if cfg.Topology == config.TopologyRemote {
+	if cfg.GrantsFromHTCondorAPI() {
+		c, _, err := commandCredentials(ctx, cfg)
+		if err != nil {
+			return idguard.Sources{}, err
+		}
+		remote = c
+	} else if cfg.Topology == config.TopologyRemote {
 		path := filepath.Join(cfg.StateDir, keystore.FileName)
 		if _, err := os.Stat(path); err != nil {
 			return idguard.Sources{}, fmt.Errorf("the issuer's keystore: %w", err)

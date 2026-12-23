@@ -19,6 +19,7 @@ An IRI Facility API v2 server in Go in front of one HTCondor schedd (an Access P
 | `auth/*`, `principal` | Bearer-token authenticators (`amsc_keycard`, `oidc`) and the caller's identity |
 | `condor` | The schedd and htcondordb connection, acting as a user (IDTOKENs or SciTokens) |
 | `issuer`, `store/keystore` | The off-host SciTokens issuer and its sealed keystore |
+| `grant` | Off-host with `IRI_USER_CREDENTIALS = htcondor-api`: users' htcondor-api login grants, sealed in `iri_identity_links`, and the IDTOKENs they refresh |
 | `internal/config` | Every `IRI_*` knob, read from HTCondor configuration |
 | `internal/demo`, `internal/demo/idp` | `htcondor-iri demo`: a personal AP under `condor_master`, the server, and the demo's own OIDC provider ([Demo mode](docs/using/demo.md)) |
 | `internal/condortest` | The tier-1 test harness: the demo's environment once per test package |

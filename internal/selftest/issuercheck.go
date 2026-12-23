@@ -18,6 +18,10 @@ func checkIssuer(ctx context.Context, r *Report, e *Env) {
 	if cfg.Topology != config.TopologyRemote {
 		return
 	}
+	if cfg.GrantsFromHTCondorAPI() {
+		r.Pass(g, "mode", "IRI_USER_CREDENTIALS = htcondor-api: the server runs no SciTokens issuer and acts for users with the IDTOKENs from their htcondor-api login grants")
+		return
+	}
 	is := cfg.Issuer
 	var published []string
 	if e.IssuerKeys == nil {

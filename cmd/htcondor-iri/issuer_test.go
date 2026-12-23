@@ -495,3 +495,42 @@ func TestIssuerIgnoresRequestOrigin(t *testing.T) {
 		t.Errorf("token iss %q aud %v", claims.Iss, claims.Aud)
 	}
 }
+
+// With IRI_USER_CREDENTIALS = htcondor-api there is no issuer: only
+// schedd-config runs, and it prints the table owners and the service
+// token's command, without a mapfile line or SciTokens settings.
+func TestIssuerGrantMode(t *testing.T) {
+	conf := remoteConfig(t, "IRI_USER_CREDENTIALS = htcondor-api\n"+
+		"IRI_AUTH_PROVIDERS = site\nIRI_AUTH_site_TYPE = htcondor_api\nIRI_AUTH_site_ISSUER = https://ap.example.org\n"+
+		"IRI_WEB_ENABLE = true\nIRI_WEB_PROVIDER = site\nIRI_WEB_CLIENT_ID = iri\n")
+	issuer := func(args ...string) (int, string, string) {
+		return runCmd(append(append([]string{"issuer"}, args...), "-config", conf)...)
+	}
+	for _, sub := range []string{"init", "list", "rotate", "jwks"} {
+		if code, _, errs := issuer(sub); code != 1 || !strings.Contains(errs, "runs no SciTokens issuer") {
+			t.Errorf("%s: %d %q", sub, code, errs)
+		}
+	}
+	code, out, errs := issuer("schedd-config")
+	if code != 0 {
+		t.Fatalf("schedd-config: %d %s", code, errs)
+	}
+	owners := 0
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "HTCONDORDB_TABLE_IRI_") && strings.HasSuffix(line, "_OWNER = htcondor-iri@$(UID_DOMAIN)") {
+			owners++
+		} else if line != "" && !strings.HasPrefix(line, "#") {
+			t.Errorf("unexpected configuration line %q", line)
+		}
+	}
+	if owners != len(ownedTables) || owners == 0 {
+		t.Errorf("%d owner lines, want %d:\n%s", owners, len(ownedTables), out)
+	}
+	if !strings.Contains(out, "condor_token_create -identity htcondor-iri@<UID_DOMAIN> -authz READ -authz WRITE") ||
+		strings.Contains(out, "CERTIFICATE_MAPFILE =") {
+		t.Errorf("schedd-config:\n%s", out)
+	}
+	if code, out, errs := issuer("schedd-config", "-mapfile-line"); code != 0 || out != "" || !strings.Contains(errs, "no CERTIFICATE_MAPFILE line") {
+		t.Errorf("-mapfile-line: %d %q %q", code, out, errs)
+	}
+}

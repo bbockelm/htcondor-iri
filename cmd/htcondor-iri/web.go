@@ -18,6 +18,7 @@ import (
 	"github.com/bbockelm/htcondor-iri/auth/jwtauth"
 	"github.com/bbockelm/htcondor-iri/backend/apcompute"
 	"github.com/bbockelm/htcondor-iri/backend/status"
+	"github.com/bbockelm/htcondor-iri/grant"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/privdrop"
 	"github.com/bbockelm/htcondor-iri/internal/safefs"
@@ -63,8 +64,10 @@ func prepareWebSessions(cfg *config.Config, id privdrop.Identity) error {
 }
 
 // buildWeb returns the web interface, or nil when IRI_WEB_ENABLE is off.
-// secret is the client secret webSecret read at start.
-func buildWeb(cfg *config.Config, chain *auth.Chain, conn *conditionalConn, st iri.Status, secret string, hours webui.Hours, ip *identityParts, log *slog.Logger) (*webui.Server, error) {
+// secret is the client secret webSecret read at start; grants, when not
+// nil, keep the grant each htcondor-api login gives.
+func buildWeb(cfg *config.Config, chain *auth.Chain, conn *conditionalConn, st iri.Status, secret string, grants *grant.Credentials,
+	hours webui.Hours, ip *identityParts, log *slog.Logger) (*webui.Server, error) {
 	if !cfg.Web.Enable {
 		return nil, nil
 	}
@@ -75,6 +78,10 @@ func buildWeb(cfg *config.Config, chain *auth.Chain, conn *conditionalConn, st i
 		return nil, err
 	}
 	o.Login.ClientSecret = secret
+	if grants != nil && o.Login.Site != nil {
+		o.Login.Grants = grants
+		grants.SetSite(grant.Site{Provider: o.Login.Site, ClientID: o.Login.ClientID, ClientSecret: secret})
+	}
 	if conn.err == nil {
 		if _, m := apcompute.FromConn(conn.c); m != nil {
 			o.Mirror = m

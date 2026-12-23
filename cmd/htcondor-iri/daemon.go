@@ -324,7 +324,7 @@ func (s *server) build(cfg *config.Config, prev backends) (http.Handler, backend
 	// over.
 	next.webKey = webKeyOf(cfg)
 	if prev.web == nil || prev.chain != chain || prev.status.status != sp.status || !reflect.DeepEqual(prev.webKey, next.webKey) {
-		if next.web, err = buildWeb(cfg, chain, s.rp.conn, st, s.rp.webSecret, s.persist, s.id, s.log); err != nil {
+		if next.web, err = buildWeb(cfg, chain, s.rp.conn, st, s.rp.webSecret, s.rp.grants, s.persist, s.id, s.log); err != nil {
 			return nil, prev, fmt.Errorf("web interface setup: %w", err)
 		}
 	} else {
@@ -468,6 +468,7 @@ var restartOnly = []struct {
 }{
 	{"IRI_BACKEND", func(c *config.Config) any { return c.Backend }, func(d, s *config.Config) { d.Backend = s.Backend }},
 	{"IRI_TOPOLOGY", func(c *config.Config) any { return c.Topology }, func(d, s *config.Config) { d.Topology = s.Topology }},
+	{"IRI_USER_CREDENTIALS", func(c *config.Config) any { return c.UserCredentials }, func(d, s *config.Config) { d.UserCredentials = s.UserCredentials }},
 	{"IRI_SCHEDD_NAME", func(c *config.Config) any { return c.ScheddName }, func(d, s *config.Config) { d.ScheddName = s.ScheddName }},
 	{"IRI_SCHEDD_ADDRESS", func(c *config.Config) any { return c.ScheddAddress }, func(d, s *config.Config) { d.ScheddAddress = s.ScheddAddress }},
 	{"IRI_HTCONDORDB_ADDRESS", func(c *config.Config) any { return c.HTCondorDBAddress }, func(d, s *config.Config) { d.HTCondorDBAddress = s.HTCondorDBAddress }},

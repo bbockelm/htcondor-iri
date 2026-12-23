@@ -12,6 +12,16 @@ import (
 // with 503, not 401.
 var ErrUnavailable = errors.New("the caller's account mapping cannot be read now")
 
+// ErrNotConnected marks a refusal because the server holds no grant to act
+// as the caller's account (IRI_USER_CREDENTIALS = htcondor-api): the user
+// has not logged in to the web interface. The API answers it with 403.
+var ErrNotConnected = errors.New("the account is not connected to this server: sign in to the web interface to connect it")
+
+// ErrConnectionEnded marks a refusal because the access point ended the
+// grant the server held for the caller's account. The API answers it with
+// 403.
+var ErrConnectionEnded = errors.New("the access point ended this server's access to the account: sign in to the web interface to connect it again")
+
 // Principal is a caller whose bearer token has been verified and mapped to
 // a local account.
 type Principal struct {

@@ -191,6 +191,7 @@ spec:
 - `cm.example.org` stands for the pool's central manager, and the mapfile line for your users' mapping ([Authentication](authentication.md)).
 - The configuration and the TLS key pair are read at start. After changing the ConfigMap's configuration or the TLS secret, restart the server: `kubectl rollout restart deployment/htcondor-iri`. A changed mapfile is read again without a restart.
 - `fsGroup` makes the volume writable by the server. The keystore and the signing key on it are the server's secrets: back the volume up, and restrict who can read it.
+- With `IRI_USER_CREDENTIALS = htcondor-api` ([Grants through htcondor-api](offhost.md#grants-through-htcondor-api)), mount the server's token as a secret at `/etc/htcondor-iri/tokens.d` (the image's `SEC_TOKEN_SYSTEM_DIRECTORY`): `kubectl create secret generic htcondor-iri-token --from-file=htcondor-iri.token`. A replaced secret is read again without a restart. Keep `replicas: 1`.
 - With an Ingress or Gateway that terminates TLS in place of the LoadBalancer, set the TLS knobs to nothing and `IRI_TRUSTED_PROXIES` to the ingress's pod network ([Behind a TLS proxy](#behind-a-tls-proxy)), drop the `tls` volume, and probe with `scheme: HTTP`.
 
 Then, as in [Off-host](offhost.md#create-the-issuer):

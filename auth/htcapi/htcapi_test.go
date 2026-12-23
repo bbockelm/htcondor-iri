@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/bbockelm/htcondor-iri/auth/htcapi"
+	"github.com/bbockelm/htcondor-iri/auth/htcapi/htcapitest"
 )
 
 // TestWhoami: whoami's answers, as the login reads them.
@@ -78,4 +79,50 @@ func TestMetadata(t *testing.T) {
 	if _, err := htcapi.New(htcapi.Config{Issuer: "not a url"}); err == nil {
 		t.Error("a bad issuer was accepted")
 	}
+}
+
+// TestRefresh: a refresh rotates the refresh token; refusals are
+// TokenErrors, and only invalid_grant and invalid_scope end the grant; a
+// status outside the OAuth2 contract is ErrUnavailable; a reused refresh
+// token ends the grant.
+func TestRefresh(t *testing.T) {
+	api := htcapitest.Start(t, "iri", "secret")
+	p, err := htcapi.New(htcapi.Config{Issuer: api.URL, HTTPClient: api.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	_, first := api.Grant("alice", "offline_access", "htcondor:idtoken", "condor:/READ")
+	tok, err := p.Refresh(ctx, first, "iri", "secret")
+	if err != nil || tok.RefreshToken == "" || tok.RefreshToken == first || tok.ExpiresIn != 3600 {
+		t.Fatalf("refresh: rotated %v, expires_in %d, err %v", tok.RefreshToken != first, tok.ExpiresIn, err)
+	}
+	if _, err := p.Refresh(ctx, tok.RefreshToken, "iri", "wrong"); !isCode(err, "invalid_client", false) {
+		t.Errorf("wrong secret: %v", err)
+	}
+	api.SetRefreshStatus(http.StatusBadGateway)
+	if _, err := p.Refresh(ctx, tok.RefreshToken, "iri", "secret"); !errors.Is(err, htcapi.ErrUnavailable) {
+		t.Errorf("502: %v", err)
+	}
+	api.SetRefreshStatus(0)
+	api.SetRefreshError("invalid_scope")
+	if _, err := p.Refresh(ctx, tok.RefreshToken, "iri", "secret"); !isCode(err, "invalid_scope", true) {
+		t.Errorf("invalid_scope: %v", err)
+	}
+	api.SetRefreshError("")
+	if _, err := p.Refresh(ctx, first, "iri", "secret"); !isCode(err, "invalid_grant", true) {
+		t.Errorf("reused refresh token: %v", err)
+	}
+	if n := api.LiveGrants("alice"); n != 0 {
+		t.Errorf("a reused refresh token left %d grants live", n)
+	}
+	_, other := api.Grant("bob", "offline_access")
+	if err := p.RevokeRefresh(ctx, other, "iri", "secret"); err != nil || api.LiveGrants("bob") != 0 {
+		t.Errorf("revoking the refresh token: %v, %d live", err, api.LiveGrants("bob"))
+	}
+}
+
+func isCode(err error, code string, ended bool) bool {
+	var te *htcapi.TokenError
+	return errors.As(err, &te) && te.Code == code && te.GrantEnded() == ended
 }

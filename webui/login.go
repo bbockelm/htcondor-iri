@@ -19,6 +19,7 @@ import (
 
 	"github.com/bbockelm/htcondor-iri/auth/htcapi"
 	"github.com/bbockelm/htcondor-iri/auth/oidc"
+	"github.com/bbockelm/htcondor-iri/grant"
 	"github.com/bbockelm/htcondor-iri/identity"
 	"github.com/bbockelm/htcondor-iri/principal"
 )
@@ -31,7 +32,7 @@ import (
 //     as a bearer token from that issuer would be;
 //   - an htcondor_api provider (Site): the code is redeemed for an access
 //     token, htcondor-api's whoami names the site account, and the token
-//     is revoked.
+//     is revoked; with Grants, the grant is kept instead.
 type Login struct {
 	// Provider is the oidc IRI_AUTH_PROVIDERS entry browsers log in
 	// through; nil with Site.
@@ -50,6 +51,15 @@ type Login struct {
 	// RedirectURL is the callback registered with the issuer
 	// (<public URL>/login/callback).
 	RedirectURL string
+	// Grants, with Site, keeps the grant each login gives
+	// (IRI_USER_CREDENTIALS = htcondor-api).
+	Grants GrantKeeper
+}
+
+// GrantKeeper keeps the grant an htcondor-api login gave for a local
+// account; grant.Credentials implements it.
+type GrantKeeper interface {
+	Login(ctx context.Context, user string, toks htcapi.Tokens) error
 }
 
 // Login flow limits.
@@ -74,6 +84,9 @@ const (
 	// The account's mapping or standing on the AP cannot be read.
 	errLoginAccountUnavailable = "account_unavailable"
 	errLoginSuspended          = "suspended" // the account is suspended
+	// htcondor-api gave no grant the server can act with (no refresh
+	// token, or an access token that is not an IDTOKEN).
+	errLoginGrant = "grant"
 )
 
 // pending is a login sent to the issuer and not yet back. It travels in
@@ -289,7 +302,7 @@ func (s *Server) handleCallback(w http.ResponseWriter, r *http.Request) {
 	var mapClaims map[string]any
 	if s.o.Login.Site != nil {
 		var code string
-		pr, code = s.siteLogin(r.Context(), tr.AccessToken)
+		pr, code = s.siteLogin(r.Context(), tr)
 		if code != "" {
 			s.loginError(w, r, code)
 			return
@@ -321,11 +334,16 @@ func (s *Server) handleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	if ref := s.o.Guard.Check(r.Context(), pr.LocalUser); ref != nil {
 		s.log.InfoContext(r.Context(), "web login refused", "user", pr.LocalUser, "reason", ref.Code, "detail", ref.Detail)
+		s.dropGrant(r.Context(), tr)
 		if ref.Code == "suspended" {
 			s.loginError(w, r, errLoginSuspended)
 		} else {
 			s.loginError(w, r, errLoginAccountUnavailable)
 		}
+		return
+	}
+	if code := s.keepGrant(r.Context(), pr.LocalUser, tr); code != "" {
+		s.loginError(w, r, code)
 		return
 	}
 	id, _ := s.sessions.create(pr, mapClaims)
@@ -339,34 +357,84 @@ func (s *Server) handleCallback(w http.ResponseWriter, r *http.Request) {
 // revokeTimeout bounds the revocation of an htcondor-api login token.
 const revokeTimeout = 5 * time.Second
 
-// siteLogin asks htcondor-api who the access token's user is, revokes the
-// token, and checks the account name. It returns the session's principal,
-// or a login error code.
-func (s *Server) siteLogin(ctx context.Context, accessToken string) (principal.Principal, string) {
+// siteLogin asks htcondor-api who the access token's user is and checks
+// the account name. Without Grants the token is revoked; with Grants it
+// is kept for keepGrant, and revoked only when the login fails. It returns
+// the session's principal, or a login error code.
+func (s *Server) siteLogin(ctx context.Context, tr tokenResponse) (principal.Principal, string) {
 	site := s.o.Login.Site
-	if accessToken == "" {
+	if tr.AccessToken == "" {
 		s.log.WarnContext(ctx, "web login: the token endpoint returned no access_token")
 		return principal.Principal{}, errLoginFailed
 	}
-	user, err := site.Whoami(ctx, accessToken)
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
-	if rerr := site.Revoke(rctx, accessToken, s.o.Login.ClientID, s.o.Login.ClientSecret); rerr != nil {
-		s.log.WarnContext(ctx, "web login: the htcondor-api login token could not be revoked", "error", rerr)
+	user, err := site.Whoami(ctx, tr.AccessToken)
+	if s.o.Login.Grants == nil {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
+		if rerr := site.Revoke(rctx, tr.AccessToken, s.o.Login.ClientID, s.o.Login.ClientSecret); rerr != nil {
+			s.log.WarnContext(ctx, "web login: the htcondor-api login token could not be revoked", "error", rerr)
+		}
+		cancel()
 	}
-	cancel()
+	code := ""
 	switch {
 	case errors.Is(err, htcapi.ErrNotAuthenticated), errors.Is(err, htcapi.ErrForeignDomain):
 		s.log.InfoContext(ctx, "web login: htcondor-api names no account of this AP", "error", err)
-		return principal.Principal{}, errLoginUnmapped
+		code = errLoginUnmapped
 	case err != nil:
 		s.log.WarnContext(ctx, "web login: htcondor-api's whoami failed", "error", err)
-		return principal.Principal{}, errLoginUnavailable
+		code = errLoginUnavailable
+	default:
+		if rerr := s.reserved().CheckAccount(user); rerr != nil {
+			s.log.InfoContext(ctx, "web login refused: the account may not log in", "user", user, "reason", rerr)
+			code = errLoginUnmapped
+		}
 	}
-	if err := s.reserved().CheckAccount(user); err != nil {
-		s.log.InfoContext(ctx, "web login refused: the account may not log in", "user", user, "reason", err)
-		return principal.Principal{}, errLoginUnmapped
+	if code != "" {
+		s.dropGrant(ctx, tr)
+		return principal.Principal{}, code
 	}
 	return principal.Principal{LocalUser: user, Provider: s.o.Login.ProviderName, Issuer: site.Issuer(), Subject: user}, ""
+}
+
+// keepGrant keeps the grant of an htcondor-api login with Grants, and
+// returns a login error code when it cannot.
+func (s *Server) keepGrant(ctx context.Context, user string, tr tokenResponse) string {
+	if s.o.Login.Site == nil || s.o.Login.Grants == nil {
+		return ""
+	}
+	err := s.o.Login.Grants.Login(ctx, user, htcapi.Tokens{AccessToken: tr.AccessToken, RefreshToken: tr.RefreshToken, ExpiresIn: tr.ExpiresIn})
+	if err == nil {
+		return ""
+	}
+	s.dropGrant(ctx, tr)
+	if errors.Is(err, grant.ErrNoRefreshToken) || errors.Is(err, grant.ErrNotIDToken) {
+		s.log.ErrorContext(ctx, "web login: htcondor-api gave no grant the server can act with", "user", user, "error", err)
+		return errLoginGrant
+	}
+	s.log.WarnContext(ctx, "web login: the grant cannot be kept now", "user", user, "error", err)
+	return errLoginAccountUnavailable
+}
+
+// dropGrant revokes, with Grants, what an htcondor-api login that did not
+// finish was given: the grant, through its refresh token, else the access
+// token. Best effort.
+func (s *Server) dropGrant(ctx context.Context, tr tokenResponse) {
+	site := s.o.Login.Site
+	if site == nil || s.o.Login.Grants == nil {
+		return
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
+	defer cancel()
+	var err error
+	switch {
+	case tr.RefreshToken != "":
+		err = site.RevokeRefresh(rctx, tr.RefreshToken, s.o.Login.ClientID, s.o.Login.ClientSecret)
+	case tr.AccessToken != "":
+		err = site.Revoke(rctx, tr.AccessToken, s.o.Login.ClientID, s.o.Login.ClientSecret)
+	}
+	if err != nil {
+		s.log.WarnContext(ctx, "web login: the htcondor-api grant of a refused login could not be revoked", "error", err)
+	}
 }
 
 // reserved are the accounts no login may name.
@@ -379,13 +447,15 @@ func (s *Server) reserved() identity.Reserved {
 
 // tokenResponse is a token endpoint's answer.
 type tokenResponse struct {
-	IDToken     string `json:"id_token"`
-	AccessToken string `json:"access_token"`
-	Error       string `json:"error"`
+	IDToken      string `json:"id_token"`
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	ExpiresIn    int64  `json:"expires_in"`
+	Error        string `json:"error"`
 }
 
-// exchange redeems code at the token endpoint. A refresh token in the
-// answer is not kept.
+// exchange redeems code at the token endpoint. The caller keeps a refresh
+// token in the answer only with Login.Grants.
 func exchange(ctx context.Context, client *http.Client, endpoint, clientID, secret, redirect, code, verifier string) (tokenResponse, error) {
 	form := url.Values{
 		"grant_type":    {"authorization_code"},

@@ -19,6 +19,8 @@ const loginErrors: Record<string, string> = {
   unavailable: 'The identity provider cannot be reached right now.',
   account_unavailable: 'Your account on this access point cannot be checked right now. Please try again later.',
   suspended: 'Your account is suspended on this access point.',
+  grant:
+    'The access point did not give this server access to your account. Please log in again and allow the access it asks for; if this persists, contact the facility.',
 };
 
 interface ResourceStatus {

@@ -283,6 +283,8 @@ func TestSchedd(t *testing.T) {
 		{"local: does not parse", "AP", func(f *fakeSchedd) { f.vals["START_LOCAL_UNIVERSE"] = "TARGET.(" }, "local-universe", Fail, "does not parse"},
 		{"uid domain", "AP", func(*fakeSchedd) {}, "uid-domain", Pass, "UID_DOMAIN is the server's"},
 		{"uid domain differs", "AP", func(f *fakeSchedd) { f.vals["UID_DOMAIN"] = "ap.example.net" }, "uid-domain", Fail, "no account is ever seen suspended"},
+		{"grants: refused", "AP-GRANTS", func(f *fakeSchedd) { f.pingErr = errors.New("PERMISSION DENIED") }, "reachable", Fail, "does not answer as htcondor-iri"},
+		{"grants: wrong identity", "AP-GRANTS", func(f *fakeSchedd) { f.user = "condor@example.org" }, "identity", Fail, `"condor@example.org"`},
 		{"queue super users", "AP", func(f *fakeSchedd) { f.vals["QUEUE_SUPER_USERS"] = "root, condor, boss@example.org" }, "queue-super-users", Warn, "lists boss"},
 	}
 	for _, c := range cases {
@@ -291,6 +293,11 @@ func TestSchedd(t *testing.T) {
 			if c.backend == "CE-REMOTE" {
 				kv = []string{"IRI_BACKEND", "CE", "IRI_TOPOLOGY", "REMOTE", "IRI_SCHEDD_NAME", "ce.example.net",
 					"IRI_ISSUER_URL", "https://iri.example.org/issuer", "IRI_ISSUER_AUDIENCE", "ANY"}
+			}
+			if c.backend == "AP-GRANTS" {
+				kv = []string{"IRI_TOPOLOGY", "REMOTE", "IRI_SCHEDD_NAME", "ap.example.org", "IRI_PUBLIC_URL", "https://iri.example.org",
+					"IRI_USER_CREDENTIALS", "htcondor-api", "IRI_AUTH_PROVIDERS", "site", "IRI_AUTH_site_TYPE", "htcondor_api",
+					"IRI_AUTH_site_ISSUER", "https://ap.example.org", "IRI_WEB_ENABLE", "true", "IRI_WEB_PROVIDER", "site", "IRI_WEB_CLIENT_ID", "iri"}
 			}
 			if strings.HasPrefix(c.backend, "CE") {
 				kv = append(kv, "IRI_COMPUTE_RESOURCES", "cpu", "IRI_COMPUTE_cpu_QUEUE", "batch")
@@ -305,6 +312,9 @@ func TestSchedd(t *testing.T) {
 			res := want(t, r, "schedd", c.check, c.status, c.sub)
 			if c.status != Pass && res.Fix == "" {
 				t.Errorf("%s has no fix", c.status)
+			}
+			if c.backend == "AP-GRANTS" && !strings.Contains(res.Fix, "condor_token_create -identity htcondor-iri@<UID_DOMAIN>") {
+				t.Errorf("fix %q does not name the service token", res.Fix)
 			}
 		})
 	}

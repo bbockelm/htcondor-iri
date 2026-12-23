@@ -44,16 +44,11 @@ var openLinks = func(cfg *config.Config) (linkEnv, error) {
 	}
 	var remote condor.Credentials
 	if cfg.Topology == config.TopologyRemote {
-		ks, err := openKeystore(context.Background(), cfg)
+		c, _, err := commandCredentials(context.Background(), cfg)
 		if err != nil {
 			return linkEnv{}, err
 		}
-		iss, err := newIssuer(cfg, ks)
-		if err != nil {
-			_ = ks.Close()
-			return linkEnv{}, err
-		}
-		remote = iss
+		remote = c
 	}
 	conn, err := condorConn(cfg, remote)
 	if err != nil {

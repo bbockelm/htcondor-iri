@@ -295,6 +295,20 @@ func TestIssuer(t *testing.T) {
 		want(t, r, "issuer", "jwks", Fail, "openid-configuration")
 	})
 
+	t.Run("htcondor-api grants", func(t *testing.T) {
+		e := noHost(load(t, knobs("IRI_TOPOLOGY", "REMOTE", "IRI_SCHEDD_NAME", "ap.example.org",
+			"IRI_USER_CREDENTIALS", "htcondor-api", "IRI_AUTH_PROVIDERS", "site", "IRI_AUTH_site_TYPE", "htcondor_api",
+			"IRI_AUTH_site_ISSUER", "https://ap.example.org", "IRI_WEB_ENABLE", "true", "IRI_WEB_PROVIDER", "site",
+			"IRI_WEB_CLIENT_ID", "iri", "IRI_PUBLIC_URL", "https://iri.example.org")))
+		e.defaults()
+		r := &Report{}
+		checkIssuer(ctx, r, &e)
+		want(t, r, "issuer", "mode", Pass, "runs no SciTokens issuer")
+		if len(r.Results) != 1 {
+			t.Errorf("checks beside the mode:\n%s", text(r))
+		}
+	})
+
 	t.Run("co-located", func(t *testing.T) {
 		e := noHost(load(t, knobs()))
 		e.defaults()

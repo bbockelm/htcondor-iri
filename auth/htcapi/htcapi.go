@@ -1,8 +1,10 @@
 // Package htcapi is the htcondor_api login provider: browsers log in with
 // the site account through htcondor-api's OAuth2 authorization server. The
-// authorization code is redeemed for an opaque access token, which is used
-// once to ask htcondor-api's whoami who the user is, and then revoked.
-// Nothing from htcondor-api is kept.
+// authorization code is redeemed for an access token, which is used to ask
+// htcondor-api's whoami who the user is. With the default identity scope
+// the token is then revoked and nothing from htcondor-api is kept; with
+// IRI_USER_CREDENTIALS = htcondor-api the grant is kept (package grant),
+// and Refresh and RevokeRefresh serve it.
 //
 // The provider authenticates no bearer token: htcondor-api's tokens are
 // opaque and are never accepted at the API.
@@ -178,10 +180,20 @@ func (p *Provider) Whoami(ctx context.Context, accessToken string) (string, erro
 	return user, nil
 }
 
-// Revoke revokes token at the revocation endpoint (RFC 7009), as client
-// clientID with secret (none for a public client). It is best effort:
-// the error is for the log.
+// Revoke revokes access token token at the revocation endpoint (RFC
+// 7009), as client clientID with secret (none for a public client). It is
+// best effort: the error is for the log.
 func (p *Provider) Revoke(ctx context.Context, token, clientID, secret string) error {
+	return p.revoke(ctx, token, "access_token", clientID, secret)
+}
+
+// RevokeRefresh is Revoke for a refresh token; htcondor-api ends the
+// whole grant.
+func (p *Provider) RevokeRefresh(ctx context.Context, token, clientID, secret string) error {
+	return p.revoke(ctx, token, "refresh_token", clientID, secret)
+}
+
+func (p *Provider) revoke(ctx context.Context, token, hint, clientID, secret string) error {
 	m, err := p.Metadata(ctx)
 	if err != nil {
 		return err
@@ -190,7 +202,7 @@ func (p *Provider) Revoke(ctx context.Context, token, clientID, secret string) e
 	if endpoint == "" {
 		endpoint = strings.TrimRight(p.cfg.Issuer, "/") + "/oauth2/revoke"
 	}
-	form := url.Values{"token": {token}, "token_type_hint": {"access_token"}}
+	form := url.Values{"token": {token}, "token_type_hint": {hint}}
 	if secret == "" {
 		form.Set("client_id", clientID)
 	}
