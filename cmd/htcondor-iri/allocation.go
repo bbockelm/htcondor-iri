@@ -211,16 +211,11 @@ type allocEnv struct {
 var openAllocations = func(cfg *config.Config) (*allocation.Store, allocation.Mirror, allocation.HistoryLog, allocation.Holder, error) {
 	var remote condor.Credentials
 	if cfg.Topology == config.TopologyRemote {
-		ks, err := openKeystore(context.Background(), cfg)
+		c, _, err := commandCredentials(context.Background(), cfg)
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
-		iss, err := newIssuer(cfg, ks)
-		if err != nil {
-			_ = ks.Close()
-			return nil, nil, nil, nil, err
-		}
-		remote = iss
+		remote = c
 	}
 	conn, err := condorConn(cfg, remote)
 	if err != nil {

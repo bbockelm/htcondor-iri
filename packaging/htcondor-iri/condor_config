@@ -15,6 +15,9 @@ use security:recommended
 # readable by the htcondor-iri account. `htcondor-iri issuer init` or the
 # server's first start creates POOL here when the directory is empty.
 SEC_PASSWORD_DIRECTORY = /etc/htcondor-iri/passwords.d
+# With IRI_USER_CREDENTIALS = htcondor-api: the server's own IDTOKEN, issued
+# by the schedd host's administrator, readable by the htcondor-iri account.
+SEC_TOKEN_SYSTEM_DIRECTORY = /etc/htcondor-iri/tokens.d
 
 IRI_TOPOLOGY = REMOTE
 # Where the server writes its command address, which `htcondor-iri

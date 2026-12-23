@@ -56,16 +56,11 @@ var openStore = func(cfg *config.Config) (*store.Store, error) {
 	var remote condor.Credentials
 	if cfg.Topology == config.TopologyRemote {
 		// The keystore stays open for the life of the command.
-		ks, err := openKeystore(context.Background(), cfg)
+		c, _, err := commandCredentials(context.Background(), cfg)
 		if err != nil {
 			return nil, err
 		}
-		iss, err := newIssuer(cfg, ks)
-		if err != nil {
-			_ = ks.Close()
-			return nil, err
-		}
-		remote = iss
+		remote = c
 	}
 	conn, err := condorConn(cfg, remote)
 	if err != nil {

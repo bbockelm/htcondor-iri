@@ -84,7 +84,7 @@ func TestLiveConfig(t *testing.T) {
 	if _, pending := liveConfig(started, started); len(pending) != 0 {
 		t.Errorf("unchanged configuration has pending settings %q", pending)
 	}
-	if len(restartOnly) != 30 {
+	if len(restartOnly) != 31 {
 		t.Errorf("%d restart-only settings", len(restartOnly))
 	}
 }

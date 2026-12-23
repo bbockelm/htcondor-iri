@@ -18,7 +18,7 @@ const (
 )
 
 // Issuer configures the off-host SciTokens issuer (IRI_ISSUER_*). It is
-// read only in the REMOTE topology.
+// read only in the REMOTE topology with IRI_USER_CREDENTIALS = issuer.
 type Issuer struct {
 	// URL (IRI_ISSUER_URL) is the "iss" claim, an https URL. Default:
 	// IRI_PUBLIC_URL + "/issuer".
@@ -87,6 +87,12 @@ func readIssuer(r *reader, c *Config) Issuer {
 	is.TokenLifetime = r.seconds("IRI_ISSUER_TOKEN_LIFETIME", 1200)
 	is.KeyLead = r.seconds("IRI_ISSUER_KEY_LEAD", 900)
 	if c.Topology != TopologyRemote {
+		return is
+	}
+	if c.UserCredentials == UserCredentialsHTCondorAPI {
+		if is.ServiceUser == "" || strings.ContainsAny(is.ServiceUser, "@ \t") {
+			r.errf("IRI_SERVICE_USER", "%q is not a local account name", is.ServiceUser)
+		}
 		return is
 	}
 	if is.URL == "" && c.PublicURL != "" {

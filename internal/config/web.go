@@ -30,7 +30,8 @@ type Web struct {
 	// secret. Empty: a public client (PKCE alone).
 	ClientSecretFile string
 	// Scopes (IRI_WEB_SCOPES) are requested at login: default openid, or
-	// htcondor:identity with an htcondor_api provider.
+	// htcondor:identity with an htcondor_api provider, or
+	// HTCondorAPIGrantScopes with IRI_USER_CREDENTIALS = htcondor-api.
 	Scopes []string
 	// SessionLifetime (IRI_WEB_SESSION_LIFETIME, seconds, default 28800)
 	// is how long a login lasts.
@@ -102,6 +103,9 @@ func (r *reader) web(c *Config) Web {
 	}
 	scopesSet := r.str("IRI_WEB_SCOPES", "") != ""
 	switch {
+	case webType == AuthHTCondorAPI && !scopesSet && c.GrantsFromHTCondorAPI():
+		// The grant the server acts as the user with.
+		w.Scopes = slices.Clone(HTCondorAPIGrantScopes)
 	case webType == AuthHTCondorAPI && !scopesSet:
 		// htcondor-api's identity scope: a token that answers whoami and
 		// nothing else.

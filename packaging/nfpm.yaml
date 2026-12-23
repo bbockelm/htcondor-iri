@@ -74,6 +74,12 @@ contents:
       mode: 0700
       owner: htcondor-iri
       group: htcondor-iri
+  - dst: /etc/htcondor-iri/tokens.d
+    type: dir
+    file_info:
+      mode: 0700
+      owner: htcondor-iri
+      group: htcondor-iri
 
   # IRI_STATE_DIR's default.
   - dst: /var/lib/htcondor-iri

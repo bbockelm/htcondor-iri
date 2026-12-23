@@ -138,6 +138,10 @@ The off-host (IRI_TOPOLOGY = REMOTE) SciTokens issuer.
   jwks            print the published key set
   schedd-config   print what the schedd host's administrator adds;
                   -mapfile-line prints only the CERTIFICATE_MAPFILE line
+
+With IRI_USER_CREDENTIALS = htcondor-api the server runs no issuer: only
+schedd-config works, and it prints the access point's htcondordb table
+owners and the service token's condor_token_create command.
 `
 
 func runIssuer(args []string, stdout, stderr io.Writer) int {
@@ -174,6 +178,17 @@ func runIssuer(args []string, stdout, stderr io.Writer) int {
 	}
 	if cfg.Topology != config.TopologyRemote {
 		return fail(fmt.Errorf("IRI_TOPOLOGY is %s: the SciTokens issuer exists only in the REMOTE topology", cfg.Topology))
+	}
+	if cfg.GrantsFromHTCondorAPI() {
+		if sub != "schedd-config" {
+			return fail(errors.New("IRI_USER_CREDENTIALS = htcondor-api: the server runs no SciTokens issuer"))
+		}
+		if *mapLine {
+			fmt.Fprintln(stderr, "# IRI_USER_CREDENTIALS = htcondor-api: the schedd needs no CERTIFICATE_MAPFILE line")
+			return 0
+		}
+		printGrantModeConfig(stdout, cfg)
+		return 0
 	}
 	if sub == "schedd-config" {
 		printScheddConfig(stdout, cfg, *mapLine)
@@ -354,6 +369,37 @@ CERTIFICATE_MAPFILE = /etc/condor/condor_mapfile
 #      %s/.well-known/openid-configuration
 #      %s/jwks
 `, issuer.MapfileLineHashKeys(cfg.Issuer.URL), line, cfg.Issuer.URL, cfg.Issuer.URL)
+}
+
+// printGrantModeConfig is printScheddConfig with IRI_USER_CREDENTIALS =
+// htcondor-api: the server's identity owns htcondordb's iri_* tables, and
+// its service token is an IDTOKEN the access point issues.
+func printGrantModeConfig(w io.Writer, cfg *config.Config) {
+	host := cfg.ScheddName
+	if host == "" {
+		host = cfg.ScheddAddress
+	}
+	user := cfg.Issuer.ServiceUser
+	fmt.Fprintf(w, `# The access point (%[1]s) needs no CERTIFICATE_MAPFILE line and no
+# SCITOKENS settings for this server: users' grants from htcondor-api
+# carry IDTOKENs, and the server's own token is one the access point
+# issues.
+#
+# 1. HTCondor configuration, in a file that sorts after the package's
+#    60-htcondor-iri.conf (e.g. /etc/condor/config.d/61-htcondor-iri-offhost.conf).
+#    Then restart htcondordb, which reads table owners only at start.
+`, host)
+	for _, t := range ownedTables {
+		fmt.Fprintf(w, "%s = %s@$(UID_DOMAIN)\n", store.OwnerKnob(t), user)
+	}
+	fmt.Fprintf(w, `#
+# 2. The server's token, created on the access point and saved where this
+#    server reads it (SEC_TOKEN_DIRECTORY, else SEC_TOKEN_SYSTEM_DIRECTORY):
+#      condor_token_create -identity %[1]s@<UID_DOMAIN> -authz READ -authz WRITE > %[1]s.token
+#
+# 3. The schedd and htcondordb accept IDTOKENS for READ and WRITE (the
+#    default with "use security:recommended").
+`, user)
 }
 
 // printCEConfig is printScheddConfig for an HTCondor-CE, whose mapfile

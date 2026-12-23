@@ -116,7 +116,14 @@ func runSelfTest(args []string, stdout, stderr io.Writer) int {
 // anything.
 func setupSelfTestEnv(ctx context.Context, cfg *config.Config, env *selftest.Env) {
 	var remote condor.Credentials
-	if cfg.Topology == config.TopologyRemote {
+	if cfg.GrantsFromHTCondorAPI() {
+		c, _, err := commandCredentials(ctx, cfg)
+		if err != nil {
+			env.ConnErr = err
+		} else {
+			remote = c
+		}
+	} else if cfg.Topology == config.TopologyRemote {
 		path := filepath.Join(cfg.StateDir, keystore.FileName)
 		if _, err := os.Stat(path); err != nil {
 			env.ConnErr = fmt.Errorf("the issuer's keystore %s: %w (the server creates it at its first start)", path, err)

@@ -57,7 +57,11 @@ func checkSchedd(ctx context.Context, r *Report, e *Env) {
 	user, err := e.Schedd.Ping(tctx)
 	if err != nil {
 		fix := "check that the schedd runs and accepts IDTOKENS for READ and WRITE (on a CE, the IDTOKENS drop-in)"
-		if cfg.Topology == config.TopologyRemote {
+		switch {
+		case cfg.GrantsFromHTCondorAPI():
+			fix = "the schedd must accept IDTOKENS for READ and WRITE, and SEC_TOKEN_DIRECTORY (or SEC_TOKEN_SYSTEM_DIRECTORY) must hold a token the access point issued for " +
+				cfg.ServiceUser + "@<UID_DOMAIN>: `condor_token_create -identity " + cfg.ServiceUser + "@<UID_DOMAIN> -authz READ -authz WRITE` on the access point"
+		case cfg.Topology == config.TopologyRemote:
 			fix = "the schedd must accept SCITOKENS for READ and WRITE, fetch " + cfg.Issuer.URL +
 				"/.well-known/openid-configuration over HTTPS, and map the issuer (`htcondor-iri issuer schedd-config`)"
 		}
@@ -66,7 +70,10 @@ func checkSchedd(ctx context.Context, r *Report, e *Env) {
 		local, _, _ := strings.Cut(user, "@")
 		if local != cfg.ServiceUser {
 			fix := "the server's token must map to its own account; a schedd that maps it to another identity authorizes the server as that identity"
-			if cfg.Topology == config.TopologyRemote {
+			switch {
+			case cfg.GrantsFromHTCondorAPI():
+				fix = "the service token must name " + cfg.ServiceUser + "@<UID_DOMAIN>; issue one with `condor_token_create -identity " + cfg.ServiceUser + "@<UID_DOMAIN>`"
+			case cfg.Topology == config.TopologyRemote:
 				fix = "the schedd's CERTIFICATE_MAPFILE must map the issuer: `htcondor-iri issuer schedd-config -mapfile-line` prints the line"
 			}
 			r.Fail("schedd", "identity", fix, "the schedd mapped the server's credential to %q, not %s@<domain>", user, cfg.ServiceUser)

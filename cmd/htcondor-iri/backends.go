@@ -55,10 +55,17 @@ func condorConnWith(cfg *config.Config, remote condor.Credentials, m *metrics.Me
 		}
 		creds = m.Credentials(t, metrics.TokenIDToken)
 	case config.TopologyRemote:
+		if remote == nil && cfg.GrantsFromHTCondorAPI() {
+			return nil, errors.New("REMOTE topology: the users' htcondor-api grants are not set up")
+		}
 		if remote == nil {
 			return nil, errors.New("REMOTE topology: the SciTokens issuer is not set up")
 		}
-		creds = m.Credentials(remote, metrics.TokenSciToken)
+		kind := metrics.TokenSciToken
+		if cfg.GrantsFromHTCondorAPI() {
+			kind = metrics.TokenIDToken
+		}
+		creds = m.Credentials(remote, kind)
 	default:
 		return nil, fmt.Errorf("%s topology: no credentials for the schedd", cfg.Topology)
 	}

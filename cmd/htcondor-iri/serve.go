@@ -24,6 +24,7 @@ import (
 
 	"github.com/bbockelm/htcondor-iri/auth"
 	"github.com/bbockelm/htcondor-iri/condor"
+	"github.com/bbockelm/htcondor-iri/grant"
 	"github.com/bbockelm/htcondor-iri/internal/config"
 	"github.com/bbockelm/htcondor-iri/internal/iriaudit"
 	"github.com/bbockelm/htcondor-iri/internal/metrics"
@@ -212,8 +213,11 @@ func applyLogLevels(d *daemon.Daemon, c *htcconfig.Config, debug bool) {
 
 // rootParts is what the server reads and binds before it gives up root.
 type rootParts struct {
-	conn   *conditionalConn
-	iss    *issuer.Issuer
+	conn *conditionalConn
+	iss  *issuer.Issuer
+	// grants are the users' htcondor-api grants (IRI_USER_CREDENTIALS =
+	// htcondor-api); nil otherwise.
+	grants *grant.Credentials
 	httpLn net.Listener
 	tlsCfg *tls.Config
 	cmdLn  net.Listener // the command socket's own bind, outside condor_master
@@ -279,9 +283,19 @@ func rootPhase(ctx context.Context, cfg *config.Config, hc *htcconfig.Config, re
 	// Off-host, the SciTokens issuer is how the server acts as a user
 	// toward the schedd, and its metadata and JWKS are served beside the
 	// API for the schedd host to fetch. It exists before the schedd
-	// connection, which presents its tokens.
+	// connection, which presents its tokens. With IRI_USER_CREDENTIALS =
+	// htcondor-api the users' grants take its place, and the server's own
+	// IDTOKEN comes from the token directory.
 	var remote condor.Credentials
-	if cfg.Topology == config.TopologyRemote {
+	var grantSealer grant.Sealer
+	if cfg.GrantsFromHTCondorAPI() {
+		g, sealer, err := remoteGrants(ctx, cfg, log)
+		if err != nil {
+			return nil, fmt.Errorf("htcondor-api grants setup: %w", err)
+		}
+		rp.grants, grantSealer = g, sealer
+		remote = rec.CredentialsOf(g, iriaudit.KindHTCondorAPIIDToken, grantIssuer(cfg))
+	} else if cfg.Topology == config.TopologyRemote {
 		iss, closeIssuer, err := remoteIssuer(ctx, cfg, log, func(k keystore.Key) {
 			rec.KeyGenerated(ctx, "server", "generated", k.ID, k.Algorithm, k.ActiveFrom)
 		})
@@ -295,6 +309,14 @@ func rootPhase(ctx context.Context, cfg *config.Config, hc *htcconfig.Config, re
 	rp.conn = newConditionalConnWith(cfg, remote, m)
 	if rp.conn.err != nil {
 		log.Warn("no schedd connection", "error", rp.conn.err)
+	}
+	if rp.grants != nil {
+		db, err := grantDB(cfg, rp.conn)
+		if err != nil {
+			rp.close()
+			return nil, err
+		}
+		rp.grants.SetStore(grant.NewStore(db, grantSealer))
 	}
 	// The web interface's client secret, and its session file, which the
 	// server keeps writing after the drop.

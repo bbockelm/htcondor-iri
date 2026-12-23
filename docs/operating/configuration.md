@@ -10,12 +10,13 @@ Names in the list knobs (`IRI_COMPUTE_RESOURCES`, `IRI_FILESYSTEMS`, `IRI_AUTH_P
 |---|---|---|
 | `IRI_BACKEND` | `AP` | `AP` (an Access Point) or `CE` (an HTCondor-CE). *Restart.* |
 | `IRI_TOPOLOGY` | `COLOCATED` | `COLOCATED`: on the schedd's host, under its `condor_master`. `REMOTE`: on a host of its own ([Off-host](offhost.md)). *Restart.* |
+| `IRI_USER_CREDENTIALS` | `issuer` | Read only with `IRI_TOPOLOGY = REMOTE`: how the server acts as each user. `issuer`: tokens from its own SciTokens issuer, which the AP maps through its mapfile. `htcondor-api`: IDTOKENs from the grant each user gives at web login through an `htcondor_api` provider; needs `IRI_WEB_ENABLE` and `IRI_BACKEND = AP` ([Grants through htcondor-api](offhost.md#grants-through-htcondor-api)). *Restart.* |
 | `IRI_SCHEDD_NAME` | | The schedd's name, located through the collector. Empty: the collector's only, or local, schedd. `REMOTE` needs this or `IRI_SCHEDD_ADDRESS`. *Restart.* |
 | `IRI_SCHEDD_ADDRESS` | | The schedd's address (a sinful string); the collector is not asked. *Restart.* |
 | `IRI_HTCONDORDB_ADDRESS` | | htcondordb's address. Empty: located through the collector. *Restart.* |
 | `IRI_SERVICE_USER` | co-located: `condor`; off-host: `htcondor-iri` | The server's own local account: started as root, it runs with this account's user and group as its effective ids and root as its saved user id, as HTCondor's daemons do; and its identity toward htcondordb, which owns the iri_* tables. *Restart.* |
 | `IRI_DROP_PRIVILEGES` | `true` | Started as root on Linux, the server reads what needs root and then runs as `IRI_SERVICE_USER` with root saved. `false` keeps root. *Restart.* |
-| `IRI_STATE_DIR` | co-located: `$(SPOOL)/iri`; off-host: `/var/lib/htcondor-iri` | The resource IDs, `ids.json` ([Resource IDs](resource-ids.md)), the web interface's sessions and, off-host, the issuer's keystore, `issuer.json`. *Restart.* |
+| `IRI_STATE_DIR` | co-located: `$(SPOOL)/iri`; off-host: `/var/lib/htcondor-iri` | The resource IDs, `ids.json` ([Resource IDs](resource-ids.md)), the web interface's sessions and, off-host, the keystore, `issuer.json`, which holds the issuer's keys and the key that seals users' htcondor-api grants. *Restart.* |
 | `IRI_STATUS_STORE` | `htcondordb` | Where incidents, events, the service mode and resource status overrides are kept: `htcondordb`, or `memory` (lost on restart, out of the CLI's reach; for development). *Restart.* |
 | `IRI_ADMINS` | | Local accounts allowed the admin operations: the API's under `/api/v2/x-htcondor/admin/`, with any accepted token, and the web interface's admin pages ([Admin actions](admin-actions.md)). |
 
@@ -240,7 +241,7 @@ Read with `IRI_ACCOUNT_SOURCE = htcondor` ([Allocations](allocations.md)).
 
 ## Off-host issuer
 
-Read only with `IRI_TOPOLOGY = REMOTE`.
+Read only with `IRI_TOPOLOGY = REMOTE` and `IRI_USER_CREDENTIALS = issuer`.
 
 | Knob | Default | Meaning |
 |---|---|---|
@@ -268,7 +269,7 @@ Read only with `IRI_WEB_ENABLE = true` ([Web interface](web-interface.md)).
 | `IRI_WEB_PROVIDER` | required | The entry of `IRI_AUTH_PROVIDERS` browsers log in through: an `htcondor_api` provider (the site account), or an `oidc` provider, whose mapfile, links and mapping service map the identity to an account and which must read a discovery document (not `JWKS_URL` without `DISCOVERY_URL`). |
 | `IRI_WEB_CLIENT_ID` | required | The OAuth2 client registered with that issuer, with redirect URI `IRI_PUBLIC_URL` + `/login/callback`. |
 | `IRI_WEB_CLIENT_SECRET_FILE` | | Absolute path of a file holding the client's secret. Read as root at start. Empty: a public client. *Restart.* |
-| `IRI_WEB_SCOPES` | `openid`; `htcondor:identity` with an `htcondor_api` provider | Scopes requested at login, a list. With an `oidc` provider it must include `openid`. With an `htcondor_api` provider, `htcondor:identity` goes with no scope but `openid`; set `openid` alone for htcondor-api v0.35.0 and earlier. |
+| `IRI_WEB_SCOPES` | `openid`; `htcondor:identity` with an `htcondor_api` provider; `openid offline_access htcondor:idtoken condor:/READ condor:/WRITE` with `IRI_USER_CREDENTIALS = htcondor-api` | Scopes requested at login, a list. With an `oidc` provider it must include `openid`. With an `htcondor_api` provider, `htcondor:identity` goes with no scope but `openid`; set `openid` alone for htcondor-api v0.35.0 and earlier. With `IRI_USER_CREDENTIALS = htcondor-api`, `htcondor:identity` is an error and the server warns when `offline_access` or `htcondor:idtoken` is missing. |
 | `IRI_WEB_ADMINS` | | Former name of `IRI_ADMINS`, read when `IRI_ADMINS` is not set. |
 | `IRI_WEB_SESSION_LIFETIME` | `28800` | How long a login lasts. |
 | `IRI_WEB_ACTIVITY_WINDOW` | `1209600` | How far back the activity pages read history: the jobs that left the queue within it. |
@@ -305,10 +306,11 @@ The package's `60-htcondor-iri.conf` sets `IRI` and `IRI_ARGS`.
 | `SEC_PASSWORD_DIRECTORY` | server's host | Holds the signing key `POOL`. Co-located it signs IDTOKENs: HTCondor's AP installation puts it there, and a CE's collector creates it. Off-host it seals the issuer's keys, and `issuer init` or the server's first start creates it. |
 | `TRUST_DOMAIN`, `UID_DOMAIN` | co-located | The IDTOKENs' issuer and the domain of each user's identity, `<user>@$(UID_DOMAIN)`. HTCondor's defaults (`$(UID_DOMAIN)`, `$(FULL_HOSTNAME)`) serve. |
 | `AUTH_SSL_SERVER_CERTFILE`, `AUTH_SSL_SERVER_KEYFILE` | server's host | The host's certificate, served when `IRI_TLS_CERTIFICATE_FILE` and `IRI_TLS_KEY_FILE` are unset. |
+| `SEC_TOKEN_DIRECTORY`, `SEC_TOKEN_SYSTEM_DIRECTORY` | off-host | With `IRI_USER_CREDENTIALS = htcondor-api`: the directory holding the server's own IDTOKEN, for `IRI_SERVICE_USER@$(UID_DOMAIN)`, which the AP's administrator issues. `SEC_TOKEN_DIRECTORY` wins when set; the package's `condor_config` sets `SEC_TOKEN_SYSTEM_DIRECTORY = /etc/htcondor-iri/tokens.d`. Reread when it changes. |
 | `COLLECTOR_HOST` | server's host | Where the schedd and htcondordb are located. |
 | `SCHEDD_JOB_QUEUE_LOG_FLUSH_DELAY` | schedd's host | Optional: `1` brings job states to htcondordb within a second ([htcondordb](htcondordb.md)). |
 | `HTCONDORDB_TABLE_IRI_INCIDENTS_OWNER`, `HTCONDORDB_TABLE_IRI_EVENTS_OWNER`, `HTCONDORDB_TABLE_IRI_SERVICE_OWNER`, `HTCONDORDB_TABLE_IRI_ALLOCATIONS_OWNER`, `HTCONDORDB_TABLE_IRI_ALLOCATION_CHANGES_OWNER`, `HTCONDORDB_TABLE_IRI_USAGE_LEDGER_OWNER`, `HTCONDORDB_TABLE_IRI_USAGE_RUNNING_OWNER`, `HTCONDORDB_TABLE_IRI_METRICS_OWNER` | schedd's host | `htcondor-iri@$(UID_DOMAIN)`, set by the package's `60-htcondor-iri.conf` ([htcondordb](htcondordb.md), [Allocations](allocations.md#tables)). |
 | `START_LOCAL_UNIVERSE` | CE | Admits the task jobs ([HTCondor-CE](ce.md#let-task-jobs-run-in-the-local-universe)), and off-host the route-check jobs ([Off-host](offhost.md#on-the-ce)). |
-| `CERTIFICATE_MAPFILE`, `SCITOKENS_SERVER_AUDIENCE` | AP, off-host | Trust the issuer ([Off-host](offhost.md#on-the-ap)). |
+| `CERTIFICATE_MAPFILE`, `SCITOKENS_SERVER_AUDIENCE` | AP, off-host | Trust the issuer ([Off-host](offhost.md#on-the-ap)). Not needed with `IRI_USER_CREDENTIALS = htcondor-api`. |
 | `SCITOKENS_SERVER_AUDIENCE`, `HTCONDORDB.SEC_DEFAULT_AUTHENTICATION_METHODS` | CE, off-host | Trust the issuer; the mapfile line goes in `/etc/condor-ce/mapfiles.d/` ([Off-host](offhost.md#on-the-ce)). |
 | `UID_DOMAIN` | off-host, CE | The CE's `UID_DOMAIN`, the domain of each user's identity on the CE. |

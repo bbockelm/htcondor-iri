@@ -71,6 +71,9 @@ func runConfig(args []string, stdout, stderr io.Writer) int {
 func printConfig(w io.Writer, cfg *config.Config) {
 	fmt.Fprintf(w, "backend:   %s\n", cfg.Backend)
 	fmt.Fprintf(w, "topology:  %s\n", cfg.Topology)
+	if cfg.Topology == config.TopologyRemote {
+		fmt.Fprintf(w, "users:     %s\n", userCredentialsLine(cfg))
+	}
 	if s := joinNonEmpty(" ", cfg.ScheddName, cfg.ScheddAddress); s != "" {
 		fmt.Fprintf(w, "schedd:    %s\n", s)
 	}

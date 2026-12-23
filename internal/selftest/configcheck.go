@@ -38,6 +38,9 @@ func checkConfig(r *Report, e *Env) {
 	cfg := e.Config
 	r.Pass(g, "load", "configuration loads: backend %s, topology %s, %d compute and %d filesystem resources, %d auth providers",
 		cfg.Backend, cfg.Topology, len(cfg.Compute), len(cfg.Filesystems), len(cfg.AuthProviders))
+	if cfg.Topology == config.TopologyRemote {
+		r.Pass(g, "user-credentials", "IRI_USER_CREDENTIALS = %s", cfg.UserCredentials)
+	}
 	for _, w := range cfg.Warnings {
 		if strings.HasPrefix(w, "IRI_FILESYSTEM_") {
 			continue // reported with the filesystems

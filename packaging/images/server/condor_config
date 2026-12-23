@@ -16,6 +16,9 @@ use security:recommended
 # set SEC_PASSWORD_DIRECTORY to that path.
 SEC_PASSWORD_DIRECTORY = $(LOCAL_DIR)/passwords.d
 IRI_STATE_DIR = $(LOCAL_DIR)
+# With IRI_USER_CREDENTIALS = htcondor-api: the server's own IDTOKEN, issued
+# by the schedd host's administrator; mount it as a secret here.
+SEC_TOKEN_SYSTEM_DIRECTORY = /etc/htcondor-iri/tokens.d
 
 IRI_TOPOLOGY = REMOTE
 

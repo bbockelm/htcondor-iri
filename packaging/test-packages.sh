@@ -20,6 +20,7 @@ htcondor-iri version
 test -x /usr/sbin/htcondor-iri
 test "$(stat -c %U:%a /var/lib/htcondor-iri)" = htcondor-iri:700
 test "$(stat -c %U:%a /etc/htcondor-iri/passwords.d)" = htcondor-iri:700
+test "$(stat -c %U:%a /etc/htcondor-iri/tokens.d)" = htcondor-iri:700
 for f in /etc/condor/config.d/60-htcondor-iri.conf /etc/condor-ce/config.d/60-htcondor-iri.conf \
 	/etc/condor-ce/config.d/61-htcondor-iri-idtokens.conf /etc/condor-ce/config.d/62-htcondor-iri-offhost.conf \
 	/etc/htcondor-iri/condor_config \

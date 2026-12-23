@@ -1,6 +1,6 @@
 # Off-host
 
-In the off-host topology (`IRI_TOPOLOGY = REMOTE`) the server runs on its own host and reaches the AP's schedd, on `ap.example.org`, over the network. No signing key leaves the AP. Instead the server is a SciTokens issuer, `https://iri.example.org/issuer`: it signs a short-lived token for each user it acts as, and the AP maps the issuer's tokens to local accounts through one line in its mapfile. Deleting that line revokes the server.
+In the off-host topology (`IRI_TOPOLOGY = REMOTE`) the server runs on its own host and reaches the AP's schedd, on `ap.example.org`, over the network. No signing key leaves the AP. Instead the server is a SciTokens issuer, `https://iri.example.org/issuer`: it signs a short-lived token for each user it acts as, and the AP maps the issuer's tokens to local accounts through one line in its mapfile. Deleting that line revokes the server. On an AP that runs htcondor-api, the server can instead act with each user's own grant ([Grants through htcondor-api](#grants-through-htcondor-api)).
 
 The off-host topology serves an Access Point (`IRI_BACKEND = AP`) or an HTCondor-CE (`IRI_BACKEND = CE`, [In front of an HTCondor-CE](#in-front-of-an-htcondor-ce)).
 
@@ -114,6 +114,64 @@ curl -s -H @$HOME/.iri-auth https://iri.example.org/api/v2/account/whoami
 ```
 
 Submit a job with a client tool ([Client tools](../using/clients.md)). On the AP, `condor_q` shows it owned by the mapped user, and the schedd's log (`SCHEDD_DEBUG = D_COMMAND`) shows the user authenticated with `SCITOKENS`. With the mapfile line removed, every request that reaches the schedd fails and nothing is submitted.
+
+## Grants through htcondor-api
+
+With `IRI_USER_CREDENTIALS = htcondor-api` the server runs no issuer. Each user connects their account by logging in to the [web interface](web-interface.md) through htcondor-api on the AP. The login gives the server a grant whose access tokens are IDTOKENs for that user, and the server acts as the user with them. For its own reads and writes the server uses an IDTOKEN for `htcondor-iri@<UID_DOMAIN>` that the AP's administrator issues. The AP needs no mapfile line and no `SCITOKENS` settings. This mode serves an AP only (`IRI_BACKEND = AP`).
+
+### On the IRI host
+
+In place of the issuer, site login ([Site login](authentication.md#site-login-htcondor_api)) is the web interface's provider:
+
+```
+IRI_USER_CREDENTIALS = htcondor-api
+
+IRI_AUTH_PROVIDERS = site cilogon
+IRI_AUTH_site_TYPE = htcondor_api
+IRI_AUTH_site_ISSUER = https://ap.example.org
+
+IRI_WEB_ENABLE = true
+IRI_WEB_PROVIDER = site
+IRI_WEB_CLIENT_ID = <the client htcondor-api's administrator created>
+IRI_WEB_CLIENT_SECRET_FILE = /etc/htcondor-iri/site.secret
+```
+
+- `IRI_WEB_SCOPES` defaults to `openid offline_access htcondor:idtoken condor:/READ condor:/WRITE`. `htcondor:identity` is an error in this mode. Without `offline_access` or `htcondor:idtoken` the server warns, and logins give no grant.
+- The grants are kept in htcondordb's `iri_identity_links` table, sealed with a key from the keystore, `$(IRI_STATE_DIR)/issuer.json`. The server's first start creates the keystore, and `/etc/htcondor-iri/passwords.d/POOL` when the directory holds none. Back up `POOL`: without it the stored grants cannot be read and every user logs in again. With `IRI_IDENTITY_STORE = memory` the grants are lost at a restart.
+- The server's token goes in `/etc/htcondor-iri/tokens.d/` (`SEC_TOKEN_SYSTEM_DIRECTORY` in the package's `condor_config`; `SEC_TOKEN_DIRECTORY` overrides it), readable by `htcondor-iri`. The server uses the unexpired token whose subject is `IRI_SERVICE_USER@$(UID_DOMAIN)`, and rereads the directory when it changes, every minute, and when the token expires.
+- Run one server per AP. A refresh token is good for one refresh; two servers using the same grants end them.
+
+### On htcondor-api
+
+htcondor-api's administrator registers the client: confidential, the `authorization_code` and `refresh_token` grant types, redirect URI `https://iri.example.org/login/callback`, and the scopes `openid`, `offline_access`, `htcondor:idtoken`, `condor:/READ` and `condor:/WRITE`. The secret goes in `IRI_WEB_CLIENT_SECRET_FILE`.
+
+A grant lasts as long as htcondor-api keeps it. htcondor-api ends a grant that goes without a refresh for longer than `HTTP_API_OAUTH2_MAX_GRANT_LIFETIME` or `HTTP_API_OAUTH2_REFRESH_TOKEN_LIFESPAN` (30 days each by default). The server refreshes a grant only when it acts for the user and the access token has less than a fifth of its lifetime (`HTTP_API_OAUTH2_ACCESS_TOKEN_LIFESPAN`) left. Once a grant has ended, the user logs in again and consents again.
+
+### On the AP
+
+Run on the IRI host:
+
+```sh
+iri issuer schedd-config
+```
+
+With `IRI_USER_CREDENTIALS = htcondor-api` it prints what the AP's administrator adds:
+
+1. The owners of htcondordb's `iri_*` tables, every `HTCONDORDB_TABLE_IRI_*_OWNER` set to `htcondor-iri@$(UID_DOMAIN)`, for a file that sorts after the package's `60-htcondor-iri.conf`, such as `/etc/condor/config.d/61-htcondor-iri-offhost.conf`. Restart htcondordb, which reads them only at start.
+2. The command that creates the server's token, run on the AP:
+
+   ```sh
+   condor_token_create -identity htcondor-iri@<UID_DOMAIN> -authz READ -authz WRITE > htcondor-iri.token
+   ```
+
+   `<UID_DOMAIN>` is the AP's (`condor_config_val UID_DOMAIN`). Copy the file to `/etc/htcondor-iri/tokens.d/` on the IRI host.
+3. The schedd and htcondordb accept `IDTOKENS` for `READ` and `WRITE` (the default with `use security:recommended`).
+
+`htcondor-iri@<UID_DOMAIN>` is not a queue superuser. Everything the server does to a user's jobs, the allocation enforcer's holds and releases included, uses that user's grant; for a user with no live grant it fails, is logged and counted, and the enforcer tries again on its next pass. The `issuer` subcommands other than `schedd-config` refuse to run.
+
+### Users
+
+A request that reaches the schedd for a user who has not logged in through the web interface fails with `403` and the problem type `account-not-connected`. When htcondor-api ends the grant (`invalid_grant`), the server drops it and requests fail with `account-connection-ended`; both tell the user to sign in to the web interface. Logging out of the web interface keeps the grant. A new login replaces the stored grant and revokes the one it replaces.
 
 ## In front of an HTCondor-CE
 
@@ -229,5 +287,7 @@ htcondor-iri issuer rotate [-now] [-algorithm X]   add a key for each configured
 htcondor-iri issuer jwks            the published key set
 htcondor-iri issuer schedd-config   the AP's or CE's configuration; -mapfile-line for the mapfile line alone
 ```
+
+With `IRI_USER_CREDENTIALS = htcondor-api` only `schedd-config` runs.
 
 Run them on the IRI host as `htcondor-iri` with `CONDOR_CONFIG=/etc/htcondor-iri/condor_config`, as the `iri` function above does.

@@ -162,7 +162,7 @@ server.serve_forever()
 
 ## Site login (`htcondor_api`)
 
-Browsers can log in to the [web interface](web-interface.md) with the site account, through htcondor-api on the AP. The server redeems the login's code for an htcondor-api access token, asks htcondor-api's `whoami` once who the user is, and revokes the token. Nothing from htcondor-api is kept.
+Browsers can log in to the [web interface](web-interface.md) with the site account, through htcondor-api on the AP. The server redeems the login's code for an htcondor-api access token, asks htcondor-api's `whoami` once who the user is, and revokes the token. Nothing from htcondor-api is kept, except off-host with `IRI_USER_CREDENTIALS = htcondor-api`, where the login's grant is how the server acts as the user ([Grants through htcondor-api](offhost.md#grants-through-htcondor-api)).
 
 ```
 IRI_AUTH_PROVIDERS = site cilogon

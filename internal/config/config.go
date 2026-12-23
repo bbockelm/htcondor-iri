@@ -147,11 +147,16 @@ func (a AuthProvider) Knob(suffix string) string {
 
 // Config is the validated deployment configuration.
 type Config struct {
-	Backend       Backend  // IRI_BACKEND, default AP
-	Topology      Topology // IRI_TOPOLOGY, default COLOCATED
-	ScheddName    string   // IRI_SCHEDD_NAME
-	ScheddAddress string   // IRI_SCHEDD_ADDRESS
-	Listen        string   // IRI_LISTEN, default :8443
+	Backend  Backend  // IRI_BACKEND, default AP
+	Topology Topology // IRI_TOPOLOGY, default COLOCATED
+	// UserCredentials (IRI_USER_CREDENTIALS) is how a REMOTE server acts
+	// as a user toward the schedd: UserCredentialsIssuer (default, its own
+	// SciTokens issuer) or UserCredentialsHTCondorAPI (the grant each user
+	// gives at web login through htcondor-api). Always issuer co-located.
+	UserCredentials string
+	ScheddName      string // IRI_SCHEDD_NAME
+	ScheddAddress   string // IRI_SCHEDD_ADDRESS
+	Listen          string // IRI_LISTEN, default :8443
 	// PublicURL (IRI_PUBLIC_URL) is the URL clients reach the server at,
 	// without the /api/v2 suffix. Empty: derive it from each request.
 	PublicURL string
@@ -351,6 +356,7 @@ func FromParams(p Params) (*Config, error) {
 	if c.Topology != TopologyColocated && c.Topology != TopologyRemote {
 		r.errf("IRI_TOPOLOGY", "must be COLOCATED or REMOTE, not %q", c.Topology)
 	}
+	c.UserCredentials = r.userCredentials(c)
 	c.ScheddName = r.str("IRI_SCHEDD_NAME", "")
 	c.ScheddAddress = r.str("IRI_SCHEDD_ADDRESS", "")
 	if c.Topology == TopologyRemote && c.ScheddName == "" && c.ScheddAddress == "" {
@@ -577,6 +583,7 @@ func FromParams(p Params) (*Config, error) {
 	c.Links = r.links()
 	c.Directory = r.directory(c)
 	c.SCIM = r.scim()
+	r.checkGrantMode(c)
 	c.Metrics = r.metrics()
 	r.readIDs(c)
 
