@@ -8,6 +8,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/bbockelm/htcondor-iri/backend/cecompute"
 	"github.com/bbockelm/htcondor-iri/fsop"
@@ -15,6 +16,9 @@ import (
 
 // version is set at build time (-ldflags -X main.version=...).
 var version = "dev"
+
+// started is when the process started.
+var started = time.Now()
 
 // command is one subcommand. run receives the arguments after the
 // subcommand's name and returns the exit status.

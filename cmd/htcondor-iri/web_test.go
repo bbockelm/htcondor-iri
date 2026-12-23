@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+
+	"github.com/htcondor/golang-htcondor/webapi/dbmirror"
 
 	"github.com/bbockelm/htcondor-iri/auth"
 	"github.com/bbockelm/htcondor-iri/auth/oidc"
@@ -105,5 +109,40 @@ func TestCheckLinkProvidersLeavesTheProviderCache(t *testing.T) {
 	d, err := p.Discovery(t.Context())
 	if err != nil || d.AuthorizationEndpoint == "" {
 		t.Errorf("the provider's first fetch after the check: %+v, %v", d, err)
+	}
+}
+
+// fakeDiscover is a selftest.Mirror that answers info or err.
+type fakeDiscover struct {
+	info *dbmirror.Info
+	err  error
+}
+
+func (f fakeDiscover) Discover(context.Context) (*dbmirror.Info, error) { return f.info, f.err }
+func (f fakeDiscover) Open(context.Context) error                       { return nil }
+
+// The server info page reads htcondordb's advertisement field for field;
+// one that syncs no schedd reports no job queue.
+func TestJobQueueFreshness(t *testing.T) {
+	info := &dbmirror.Info{
+		Name: "htcondordb@ap", Address: "<192.0.2.7:9618>", MirroredScheddName: "ap", MirroredScheddAddress: "<192.0.2.7:9618?sock=schedd>",
+		Syncing: true, JobQueueReported: true, JobQueueCaughtUp: false, JobQueueSecondsSync: 12, JobQueueLagBytes: 2048, JobQueueLagReported: true,
+		HistoryReported: true, SecondsSinceSync: 40, HistoryLagBytes: 7, HistoryLagReported: true, HistoryGap: true,
+	}
+	got, err := jobQueueFreshness(fakeDiscover{info: info})(context.Background())
+	want := webui.Freshness{
+		Name: "htcondordb@ap", Address: "<192.0.2.7:9618>", Schedd: "ap", ScheddAddress: "<192.0.2.7:9618?sock=schedd>",
+		JobQueueReported: true, SecondsSinceSync: 12, LagBytes: 2048, LagReported: true,
+		HistoryReported: true, HistorySecondsSinceSync: 40, HistoryLagBytes: 7, HistoryLagReported: true, HistoryGap: true,
+	}
+	if err != nil || got != want {
+		t.Errorf("got %+v, %v; want %+v", got, err, want)
+	}
+	info.Syncing = false
+	if got, _ := jobQueueFreshness(fakeDiscover{info: info})(context.Background()); got.JobQueueReported {
+		t.Error("htcondordb syncing no schedd reports a job queue")
+	}
+	if _, err := jobQueueFreshness(fakeDiscover{err: errors.New("away")})(context.Background()); err == nil {
+		t.Error("a failed discovery read as fresh")
 	}
 }
