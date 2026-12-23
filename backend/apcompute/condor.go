@@ -185,7 +185,7 @@ type locatorMirror struct {
 // WatchEvent is one change to a mirror table, as the web interface's
 // live updates read it.
 type WatchEvent struct {
-	Kind   uint8 // 0 upsert, 1 delete, 2 reset
+	Kind   uint8 // 0 upsert, 1 delete, 2 reset, 3 synced, 4 resync (db.WatchKind)
 	Key    string
 	AdText string
 }

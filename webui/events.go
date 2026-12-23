@@ -14,6 +14,7 @@ import (
 
 	"github.com/PelicanPlatform/classad/classad"
 
+	"github.com/bbockelm/htcondor-iri/backend/jobspec"
 	"github.com/bbockelm/htcondor-iri/backend/tasks"
 	"github.com/bbockelm/htcondor-iri/internal/opname"
 	"github.com/bbockelm/htcondor-iri/internal/ratelimit"
@@ -27,7 +28,7 @@ import (
 
 // WatchEvent is one change to a mirror table.
 type WatchEvent struct {
-	Kind   uint8 // watchUpsert, watchDelete or watchReset
+	Kind   uint8 // watchUpsert, watchDelete, watchReset, watchSynced or watchResync
 	Key    string
 	AdText string
 }
@@ -55,6 +56,11 @@ const (
 	subscriberQueue = 256
 	watchRetryMin   = time.Second
 	watchRetryMax   = time.Minute
+	// watchHealthy is how long a watch stays open before the wait to
+	// restart the next one goes back to watchRetryMin.
+	watchHealthy = 30 * time.Second
+	// watchEndLogEvery bounds how often an ended watch is warned of.
+	watchEndLogEvery = time.Minute
 )
 
 // Stream timing; variables so tests can shorten them.
@@ -109,6 +115,9 @@ type hub struct {
 	subs  map[*subscriber]bool
 	queue map[string]queueEntry // by the jobs table's key
 
+	// sleep waits between watches; tests replace it.
+	sleep func(context.Context, time.Duration) bool
+
 	cancel context.CancelFunc
 	done   sync.WaitGroup
 }
@@ -118,6 +127,7 @@ func newHub(act *activity, w Watcher, log *slog.Logger, now func() time.Time) *h
 		act: act, w: w, log: log, now: now,
 		epoch: strconv.FormatInt(now().UnixNano(), 36),
 		subs:  map[*subscriber]bool{}, queue: map[string]queueEntry{},
+		sleep: sleepCtx,
 	}
 }
 
@@ -146,17 +156,22 @@ func (h *hub) stop() {
 // run keeps a watch of table open, starting it again after it ends. A
 // watch that ends, or starts after one ended, may have missed changes:
 // every stream is told to re-query.
+//
+// The wait before a restart doubles up to watchRetryMax, and goes back to
+// watchRetryMin only after a watch that stayed open watchHealthy: a watch
+// that keeps ending soon after it starts is not restarted every second.
 func (h *hub) run(ctx context.Context, table string) {
 	wait := watchRetryMin
 	first := true
+	var report endReport
 	for ctx.Err() == nil {
+		st := watchStats{opened: h.now()}
 		ch, stop, err := h.w.Watch(ctx, table)
 		if err == nil {
 			if !first {
 				h.publish(event{Type: "reset"})
 			}
 			first = false
-			wait = watchRetryMin
 		read:
 			for {
 				select {
@@ -167,24 +182,142 @@ func (h *hub) run(ctx context.Context, table string) {
 					if !ok {
 						break read
 					}
+					st.count(ev.Kind)
 					h.handle(table, ev)
 				}
 			}
 			stop()
-			h.log.Warn("web live updates: the htcondordb watch ended; starting it again", "table", table)
+			openFor := h.now().Sub(st.opened)
+			if openFor >= watchHealthy {
+				wait = watchRetryMin
+			}
+			attrs := st.attrs(table, openFor, ctx.Err() != nil, wait)
+			if ctx.Err() != nil {
+				h.log.Debug("web live updates: the htcondordb watch ended as the server stops", attrs...)
+				return
+			}
+			if again, ok := report.due(h.now()); ok {
+				if again > 0 {
+					attrs = append(attrs, "ended_again", again)
+				}
+				h.log.Warn("web live updates: the htcondordb watch ended; starting it again", attrs...)
+			} else {
+				h.log.Debug("web live updates: the htcondordb watch ended again; starting it again", attrs...)
+			}
 			h.publish(event{Type: "reset"})
 		} else {
 			h.log.Warn("web live updates: cannot watch htcondordb", "table", table, "error", err, "retry_in", wait)
 		}
-		t := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			t.Stop()
+		if !h.sleep(ctx, wait) {
 			return
-		case <-t.C:
 		}
 		wait = min(2*wait, watchRetryMax)
 	}
+}
+
+// sleepCtx waits d, or until ctx ends; it reports whether d passed.
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// watchKindNames names the watch event kinds, by kind.
+var watchKindNames = [...]string{
+	watchUpsert: "upsert",
+	watchDelete: "delete",
+	watchReset:  "reset",
+	watchSynced: "synced",
+	watchResync: "resync",
+}
+
+func watchKindName(k uint8) string {
+	if int(k) < len(watchKindNames) {
+		return watchKindNames[k]
+	}
+	return "kind " + strconv.Itoa(int(k))
+}
+
+// watchStats is what one watch delivered, for the line that says why it
+// ended: htcondordb's client does not pass on the server's reason, so the
+// events it sent are what is known.
+type watchStats struct {
+	opened time.Time
+	counts [len(watchKindNames)]int
+	other  int // events of a kind not known here
+	n      int
+	last   uint8
+}
+
+func (s *watchStats) count(k uint8) {
+	if int(k) < len(s.counts) {
+		s.counts[k]++
+	} else {
+		s.other++
+	}
+	s.n++
+	s.last = k
+}
+
+// reason says, as far as is known, why the watch ended.
+func (s *watchStats) reason(stopping bool) string {
+	switch {
+	case stopping:
+		return "the server is stopping"
+	case s.n > 0 && s.last == watchResync:
+		return "htcondordb said the watch fell behind"
+	default:
+		return "the stream closed with no reason given (the connection closed, or htcondordb ended it with an error)"
+	}
+}
+
+// attrs are the log fields of a watch that ended after openFor.
+func (s *watchStats) attrs(table string, openFor time.Duration, stopping bool, retryIn time.Duration) []any {
+	counts := make([]any, 0, len(s.counts)+1)
+	for k, n := range s.counts {
+		counts = append(counts, slog.Int(watchKindNames[k], n))
+	}
+	if s.other > 0 {
+		counts = append(counts, slog.Int("other", s.other))
+	}
+	last := "none"
+	if s.n > 0 {
+		last = watchKindName(s.last)
+	}
+	return []any{
+		"table", table,
+		"reason", s.reason(stopping),
+		"open_for", openFor.Round(time.Millisecond),
+		slog.Group("events", counts...),
+		"last_event", last,
+		"fell_behind", s.n > 0 && s.last == watchResync,
+		"context_ended", stopping,
+		"retry_in", retryIn,
+	}
+}
+
+// endReport limits the warnings of watches that ended to one per
+// watchEndLogEvery; the next one counts the ends it did not report.
+type endReport struct {
+	last   time.Time
+	missed int
+}
+
+// due reports whether an end at now is to be logged, and how many ended
+// since the last one logged.
+func (r *endReport) due(now time.Time) (int, bool) {
+	if !r.last.IsZero() && now.Sub(r.last) < watchEndLogEvery {
+		r.missed++
+		return 0, false
+	}
+	n := r.missed
+	r.last, r.missed = now, 0
+	return n, true
 }
 
 // handle turns one watch event into stream events.
@@ -210,6 +343,11 @@ func (h *hub) handle(table string, ev WatchEvent) {
 			h.publish(event{Type: "gone", owner: q.owner, Kind: q.kind, ID: q.id})
 		}
 	case watchUpsert:
+		// Most of a busy AP's jobs are not IRI's, and row takes none of
+		// them: an ad that does not name IriJob or IriTask is not parsed.
+		if !containsFold(ev.AdText, jobspec.AttrIriJob) && !containsFold(ev.AdText, tasks.AttrTask) {
+			return
+		}
 		ad, err := parseAd(ev.AdText)
 		if err != nil {
 			h.log.Debug("web live updates: an unreadable ad", "table", table, "key", ev.Key, "error", err)
@@ -429,6 +567,21 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, sess *sess
 			}
 		}
 	}
+}
+
+// containsFold reports whether s contains sub, ASCII case folded, as
+// ClassAd attribute names compare.
+func containsFold(s, sub string) bool {
+	if sub == "" {
+		return true
+	}
+	c := sub[0] | 0x20
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i]|0x20 == c && strings.EqualFold(s[i:i+len(sub)], sub) {
+			return true
+		}
+	}
+	return false
 }
 
 // parseAd reads a watch event's ad, which htcondordb sends in either
