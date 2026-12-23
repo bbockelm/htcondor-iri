@@ -603,3 +603,36 @@ func TestSigningKEKs(t *testing.T) {
 		t.Errorf("no directory: %v, %v", ids(none), err)
 	}
 }
+
+// TestSealerPerLabel: each label's sealer opens only what it sealed, and
+// the same label after a reopen (under another wrapping key) opens it.
+func TestSealerPerLabel(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	a, b := kek(t, "POOL"), kek(t, "other")
+	s := open(t, path, nil, a, b)
+	grants, err := s.Sealer("htcondor-iri login grants")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.Sealer("another label")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce, sealed, err := grants.Seal([]byte("secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.Open(nonce, sealed); err == nil {
+		t.Error("another label's sealer opened the secret")
+	}
+	again, err := open(t, path, nil, b).Sealer("htcondor-iri login grants")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain, err := again.Open(nonce, sealed); err != nil || string(plain) != "secret" {
+		t.Errorf("reopened sealer: %q %v", plain, err)
+	}
+	if _, err := s.Sealer(""); err == nil {
+		t.Error("an empty label was accepted")
+	}
+}

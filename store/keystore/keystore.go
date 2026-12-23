@@ -1,6 +1,7 @@
 // Package keystore keeps the off-host SciTokens issuer's signing keys in a
 // small JSON file, sealed with the envelope scheme golang-htcondor uses for
-// its own secrets.
+// its own secrets. Its master key also seals the server's other secrets
+// (Sealer), each under a key derived with its own label.
 //
 // A random master key is stored only wrapped, once under each HTCondor
 // signing key found in the server's SEC_PASSWORD_DIRECTORY (one master_keys
@@ -136,9 +137,10 @@ type issuerKey struct {
 // Store is an open keystore. It is safe for concurrent use; several
 // processes (the server and the CLI) may open the same file.
 type Store struct {
-	path string
-	aead *crypt.AEAD
-	now  func() time.Time
+	path   string
+	aead   *crypt.AEAD
+	master []byte
+	now    func() time.Time
 }
 
 // Options configures Open.
@@ -194,14 +196,29 @@ func Open(_ context.Context, path string, o Options) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	sub, err := crypt.Subkey(master, SubkeyLabel)
-	if err != nil {
-		return nil, fmt.Errorf("keystore: deriving the issuer key: %w", err)
-	}
-	if s.aead, err = crypt.NewAEAD(sub); err != nil {
-		return nil, fmt.Errorf("keystore: %w", err)
+	s.master = master
+	if s.aead, err = s.Sealer(SubkeyLabel); err != nil {
+		return nil, err
 	}
 	return s, nil
+}
+
+// Sealer returns an AES-GCM sealer under the key derived from the master
+// with label. Each kind of secret has its own label: SubkeyLabel for the
+// issuer's keys.
+func (s *Store) Sealer(label string) (*crypt.AEAD, error) {
+	if label == "" {
+		return nil, errors.New("keystore: a sealer needs a label")
+	}
+	sub, err := crypt.Subkey(s.master, label)
+	if err != nil {
+		return nil, fmt.Errorf("keystore: deriving the %q key: %w", label, err)
+	}
+	a, err := crypt.NewAEAD(sub)
+	if err != nil {
+		return nil, fmt.Errorf("keystore: %w", err)
+	}
+	return a, nil
 }
 
 // Chown gives the keystore's directory, file and lock file to uid and gid,
