@@ -153,6 +153,11 @@ func TestSuspendedSession(t *testing.T) {
 	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") != "30" {
 		t.Errorf("directory down: %d %q", resp.StatusCode, resp.Header.Get("Retry-After"))
 	}
+	// A login whose account's standing cannot be read says so, not that
+	// the identity provider is down.
+	if loc := e.browser().login("ops-sub", "/activity"); loc != "/?login_error=account_unavailable" {
+		t.Errorf("login with the directory down went to %s", loc)
+	}
 	d.fail = nil
 	if code := ops.getJSON("/web/api/activity", nil); code != http.StatusOK {
 		t.Errorf("directory back: %d", code)

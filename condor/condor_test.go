@@ -156,3 +156,43 @@ func TestMethodRestricterReplacesConfiguredMethods(t *testing.T) {
 		t.Error("AsUser offered FS")
 	}
 }
+
+// TestCollectorQueryAuthenticationFollowsConfig: the schedd is located with
+// the service token offered, at the configured client authentication
+// level, since a collector may answer queries without authentication;
+// requests as a user or as the service still require it.
+func TestCollectorQueryAuthenticationFollowsConfig(t *testing.T) {
+	for _, tc := range []struct {
+		conf string
+		want security.SecurityLevel
+	}{
+		{"SEC_CLIENT_AUTHENTICATION = OPTIONAL\n", security.SecurityOptional},
+		{"SEC_DEFAULT_AUTHENTICATION = REQUIRED\n", security.SecurityRequired},
+	} {
+		cfg, err := config.NewFromReader(strings.NewReader(tc.conf))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := New(Options{Config: cfg, Credentials: restrictedCreds{[]security.AuthMethod{security.AuthSciTokens}},
+			Collector: htcondor.NewCollector("127.0.0.1:9618")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, err := c.asServiceToCollector(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		sec, _ := htcondor.GetSecurityConfigFromContext(ctx)
+		if sec.Authentication != tc.want || sec.Token != "tok-svc" ||
+			!slices.Equal(sec.AuthMethods, []security.AuthMethod{security.AuthSciTokens}) {
+			t.Errorf("%q: authentication %v token %q methods %v", tc.conf, sec.Authentication, sec.Token, sec.AuthMethods)
+		}
+		ctx, err = c.AsService(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sec, _ := htcondor.GetSecurityConfigFromContext(ctx); sec.Authentication != security.SecurityRequired {
+			t.Errorf("%q: AsService authentication %v", tc.conf, sec.Authentication)
+		}
+	}
+}
