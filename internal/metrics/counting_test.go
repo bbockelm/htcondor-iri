@@ -176,9 +176,21 @@ func TestLoadSanitizes(t *testing.T) {
 			t.Errorf("missing %s", want)
 		}
 	}
-	for _, bad := range []string{"alice-secret", "__name__", "bogus", "iri_not_ours", " 50", " 60", " 70"} {
+	for _, bad := range []string{"alice-secret", "__name__", "bogus", "iri_not_ours"} {
 		if strings.Contains(body, bad) {
 			t.Errorf("served %q", bad)
+		}
+	}
+	// The dropped series' values, looked for only on this server's own
+	// series: the Go and process collectors' values vary from run to run.
+	for _, line := range strings.Split(body, "\n") {
+		if !strings.HasPrefix(line, "iri_") {
+			continue
+		}
+		for _, bad := range []string{" 50", " 60", " 70"} {
+			if strings.HasSuffix(line, bad) {
+				t.Errorf("served %q", line)
+			}
 		}
 	}
 }
