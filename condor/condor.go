@@ -124,7 +124,7 @@ func (c *Conn) Schedd(ctx context.Context) (*htcondor.Schedd, error) {
 	if c.coll == nil {
 		return nil, errors.New("condor: no collector to locate the schedd through")
 	}
-	sctx, err := c.asServiceToCollector(ctx)
+	sctx, err := c.AsServiceToCollector(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -199,11 +199,12 @@ func (c *Conn) AsService(ctx context.Context) (context.Context, error) {
 	return c.withToken(ctx, tok)
 }
 
-// asServiceToCollector is AsService for a collector query: the token is
-// offered, and authentication is required only as SEC_CLIENT_AUTHENTICATION
-// says, since a pool's collector may answer queries without any (the
-// OSPool's offers no method for them).
-func (c *Conn) asServiceToCollector(ctx context.Context) (context.Context, error) {
+// AsServiceToCollector is AsService for a collector query (a locate, an
+// ad query, htcondordb discovery): the token is offered, and
+// authentication is required only as SEC_CLIENT_AUTHENTICATION says,
+// since a pool's collector may answer queries without any (the OSPool's
+// offers no method for them). Commands to the schedd keep AsService.
+func (c *Conn) AsServiceToCollector(ctx context.Context) (context.Context, error) {
 	tok, err := c.creds.ServiceToken(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("service token: %w", err)

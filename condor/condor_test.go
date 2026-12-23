@@ -10,9 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PelicanPlatform/classad/classad"
+	"github.com/htcondor/cedar/commands"
 	"github.com/htcondor/cedar/security"
 	htcondor "github.com/htcondor/golang-htcondor"
 	"github.com/htcondor/golang-htcondor/config"
+
+	"github.com/bbockelm/htcondor-iri/internal/collectortest"
 )
 
 func TestTokenOnlyDropsProcessIdentity(t *testing.T) {
@@ -178,7 +182,7 @@ func TestCollectorQueryAuthenticationFollowsConfig(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ctx, err := c.asServiceToCollector(context.Background())
+		ctx, err := c.AsServiceToCollector(context.Background())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -230,5 +234,57 @@ func TestScheddAddressForMirror(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Error("scheddAddress did not return")
+	}
+}
+
+// tokenCreds presents its tokens over TOKEN only, as the co-located
+// IDTOKENs do.
+type tokenCreds struct{}
+
+func (tokenCreds) UserToken(_ context.Context, u string) (string, error) { return "tok-" + u, nil }
+func (tokenCreds) ServiceToken(context.Context) (string, error)          { return "tok-svc", nil }
+func (tokenCreds) AuthMethods() []security.AuthMethod {
+	return []security.AuthMethod{security.AuthToken}
+}
+
+// TestCollectorQueryWithoutAuthentication: a collector that authenticates
+// nobody (it offers no method the token can use) answers a query made
+// with AsServiceToCollector under SEC_CLIENT_AUTHENTICATION = OPTIONAL,
+// and refuses one made with AsService.
+func TestCollectorQueryWithoutAuthentication(t *testing.T) {
+	fc := collectortest.Start(t)
+	ad := classad.New()
+	ad.InsertAttrString("Name", "slot1@ep.example.org")
+	fc.SetAds(commands.QUERY_STARTD_ADS, ad)
+	cfg, err := config.NewFromReader(strings.NewReader("SEC_CLIENT_AUTHENTICATION = OPTIONAL\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := New(Options{Config: cfg, Credentials: tokenCreds{}, Collector: htcondor.NewCollector(fc.Address)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	query := func(ctx context.Context) ([]*classad.ClassAd, error) {
+		ads, _, err := c.Collector().QueryAdsWithOptions(ctx, "StartdAd", "true", &htcondor.QueryOptions{Limit: 1, Projection: []string{"Name"}})
+		return ads, err
+	}
+
+	cctx, err := c.AsServiceToCollector(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ads, err := query(cctx)
+	if err != nil || len(ads) != 1 {
+		t.Fatalf("AsServiceToCollector: %d ads, %v", len(ads), err)
+	}
+
+	sctx, err := c.AsService(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := query(sctx); err == nil {
+		t.Error("AsService: the query was answered without authentication")
 	}
 }

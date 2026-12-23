@@ -20,6 +20,7 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 
+	"github.com/bbockelm/htcondor-iri/auth/htcapi/htcapitest"
 	"github.com/bbockelm/htcondor-iri/store/keystore"
 )
 
@@ -316,6 +317,154 @@ func TestIssuer(t *testing.T) {
 		checkIssuer(ctx, r, &e)
 		if len(r.Results) != 0 {
 			t.Errorf("co-located has no issuer checks:\n%s", text(r))
+		}
+	})
+}
+
+// htcAPI is htcondor-api as the htcondor_api provider reads it: the
+// authorization server metadata and whoami, with a settable Date header.
+type htcAPI struct {
+	srv        *httptest.Server
+	meta       map[string]string // nil: the URL's own metadata
+	metaCode   int
+	whoamiCode int
+	whoamiBody string
+	date       time.Time
+	paths      []string
+}
+
+func newHTCAPI(t *testing.T) *htcAPI {
+	t.Helper()
+	h := &htcAPI{metaCode: http.StatusOK, whoamiCode: http.StatusOK, whoamiBody: `{"authenticated":false}`,
+		date: time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)}
+	h.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.paths = append(h.paths, r.URL.Path)
+		w.Header().Set("Date", h.date.Format(http.TimeFormat))
+		switch r.URL.Path {
+		case "/.well-known/oauth-authorization-server":
+			m := h.meta
+			if m == nil {
+				m = map[string]string{"issuer": h.srv.URL, "authorization_endpoint": h.srv.URL + "/oauth2/authorize",
+					"token_endpoint": h.srv.URL + "/oauth2/token"}
+			}
+			w.WriteHeader(h.metaCode)
+			_ = json.NewEncoder(w).Encode(m)
+		case "/api/v1/whoami":
+			w.WriteHeader(h.whoamiCode)
+			_, _ = w.Write([]byte(h.whoamiBody))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(h.srv.Close)
+	return h
+}
+
+func htcAPIEnv(t *testing.T, srv *httptest.Server, kv ...string) Env {
+	t.Helper()
+	kv = append([]string{"IRI_AUTH_PROVIDERS", "site", "IRI_AUTH_site_TYPE", "htcondor_api", "IRI_AUTH_site_ISSUER", srv.URL}, kv...)
+	e := noHost(load(t, knobs(kv...)))
+	e.HTTPClient = func(string, time.Duration) (*http.Client, error) { return srv.Client(), nil }
+	e.defaults()
+	return e
+}
+
+func TestAuthHTCondorAPI(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name   string
+		mod    func(*htcAPI, *Env)
+		check  string
+		status Status
+		sub    string
+	}{
+		{"config", func(*htcAPI, *Env) {}, "site/config", Pass, "htcondor_api provider; its knobs parse"},
+		{"metadata", func(*htcAPI, *Env) {}, "site/metadata", Pass, "/.well-known/oauth-authorization-server answers"},
+		{"whoami", func(*htcAPI, *Env) {}, "site/whoami", Pass, "/api/v1/whoami answers"},
+		{"whoami 401", func(h *htcAPI, _ *Env) { h.whoamiCode, h.whoamiBody = http.StatusUnauthorized, "" }, "site/whoami", Pass, "401 without a token"},
+		{"whoami not found", func(h *htcAPI, _ *Env) { h.whoamiCode = http.StatusNotFound }, "site/whoami", Fail, "HTTP status 404"},
+		{"whoami not whoami", func(h *htcAPI, _ *Env) { h.whoamiBody = `{"version":"1"}` }, "site/whoami", Fail, "no authenticated field"},
+		{"whoami html", func(h *htcAPI, _ *Env) { h.whoamiBody = "<html></html>" }, "site/whoami", Fail, "not JSON"},
+		{"clock", func(*htcAPI, *Env) {}, "site/clock", Pass, "within 1s"},
+		{"skew warns", func(h *htcAPI, e *Env) { e.Now = func() time.Time { return h.date.Add(10 * time.Second) } }, "site/clock", Warn, "10s off"},
+		{"skew fails", func(h *htcAPI, e *Env) { e.Now = func() time.Time { return h.date.Add(-2 * time.Minute) } }, "site/clock", Fail, "beyond the 30s leeway"},
+		{"wrong issuer", func(h *htcAPI, _ *Env) {
+			h.meta = map[string]string{"issuer": "https://other.example.net", "authorization_endpoint": "x", "token_endpoint": "y"}
+		}, "site/metadata", Fail, `names issuer "https://other.example.net"`},
+		{"no issuer", func(h *htcAPI, _ *Env) {
+			h.meta = map[string]string{"authorization_endpoint": "x", "token_endpoint": "y"}
+		}, "site/metadata", Fail, `names issuer ""`},
+		{"no token endpoint", func(h *htcAPI, _ *Env) {
+			h.meta = map[string]string{"issuer": h.srv.URL, "authorization_endpoint": h.srv.URL + "/oauth2/authorize"}
+		}, "site/metadata", Fail, "no authorization_endpoint or token_endpoint"},
+		{"no authorization endpoint", func(h *htcAPI, _ *Env) {
+			h.meta = map[string]string{"issuer": h.srv.URL, "token_endpoint": h.srv.URL + "/oauth2/token"}
+		}, "site/metadata", Fail, "no authorization_endpoint or token_endpoint"},
+		{"metadata not found", func(h *htcAPI, _ *Env) { h.metaCode = http.StatusNotFound }, "site/metadata", Fail, "HTTP status 404"},
+		{"unreachable", func(h *htcAPI, _ *Env) { h.srv.Close() }, "site/metadata", Fail, "authorization server metadata"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHTCAPI(t)
+			e := htcAPIEnv(t, h.srv)
+			e.Now = func() time.Time { return h.date.Add(time.Second) }
+			c.mod(h, &e)
+			r := &Report{}
+			checkAuth(ctx, r, &e)
+			res := want(t, r, "auth", c.check, c.status, c.sub)
+			if c.status != Pass && res.Fix == "" {
+				t.Errorf("%s has no fix", c.status)
+			}
+			for _, x := range r.Results {
+				if strings.HasSuffix(x.Check, "/discovery") || strings.HasSuffix(x.Check, "/jwks") {
+					t.Errorf("an htcondor_api provider has no %s check:\n%s", x.Check, text(r))
+				}
+			}
+		})
+	}
+
+	t.Run("trailing slash", func(t *testing.T) {
+		h := newHTCAPI(t)
+		e := htcAPIEnv(t, h.srv, "IRI_AUTH_site_ISSUER", h.srv.URL+"/")
+		e.Now = func() time.Time { return h.date }
+		r := &Report{}
+		checkAuth(ctx, r, &e)
+		want(t, r, "auth", "site/metadata", Pass, h.srv.URL+"/.well-known/oauth-authorization-server answers")
+	})
+
+	t.Run("whoami url", func(t *testing.T) {
+		h := newHTCAPI(t)
+		e := htcAPIEnv(t, h.srv, "IRI_AUTH_site_WHOAMI_URL", h.srv.URL+"/elsewhere")
+		e.Now = func() time.Time { return h.date }
+		r := &Report{}
+		checkAuth(ctx, r, &e)
+		want(t, r, "auth", "site/whoami", Fail, h.srv.URL+"/elsewhere")
+	})
+
+	t.Run("reads no discovery document", func(t *testing.T) {
+		h := newHTCAPI(t)
+		e := htcAPIEnv(t, h.srv)
+		e.Now = func() time.Time { return h.date }
+		r := &Report{}
+		checkAuth(ctx, r, &e)
+		for _, p := range h.paths {
+			if p != "/.well-known/oauth-authorization-server" && p != "/api/v1/whoami" {
+				t.Errorf("fetched %s", p)
+			}
+		}
+	})
+
+	// The fake htcondor-api the provider's own tests use.
+	t.Run("htcapitest", func(t *testing.T) {
+		s := htcapitest.Start(t, "iri", "secret")
+		e := htcAPIEnv(t, s.Server)
+		r := &Report{}
+		checkAuth(ctx, r, &e)
+		want(t, r, "auth", "site/metadata", Pass, "answers")
+		want(t, r, "auth", "site/whoami", Pass, "answers")
+		want(t, r, "auth", "site/clock", Pass, "within")
+		if s.Whoamis() != 1 {
+			t.Errorf("whoami called %d times, want 1", s.Whoamis())
 		}
 	})
 }

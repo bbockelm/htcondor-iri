@@ -42,19 +42,30 @@ func ScheddProbe(conn *condor.Conn, needSlots bool) ComputeProbe {
 		if !needSlots {
 			return Probe{Status: api.Up}
 		}
-		coll := conn.Collector()
-		if coll == nil {
-			return Probe{Status: api.Up}
-		}
-		ads, _, err := coll.QueryAdsWithOptions(sctx, "StartdAd", "true", &htcondor.QueryOptions{Limit: 1, Projection: []string{"Name"}})
-		switch {
-		case err != nil:
-			return Probe{api.Degraded, "the collector does not answer"}
-		case len(ads) == 0:
-			return Probe{api.Degraded, "the pool has no execute slots"}
-		}
+		return probeSlots(ctx, conn)
+	}
+}
+
+// probeSlots asks the collector for one execute slot, at the collector's
+// authentication level: a pool's collector may answer queries without
+// authenticating anybody.
+func probeSlots(ctx context.Context, conn *condor.Conn) Probe {
+	coll := conn.Collector()
+	if coll == nil {
 		return Probe{Status: api.Up}
 	}
+	cctx, err := conn.AsServiceToCollector(ctx)
+	if err != nil {
+		return Probe{api.Unknown, fmt.Sprintf("no service credential: %v", err)}
+	}
+	ads, _, err := coll.QueryAdsWithOptions(cctx, "StartdAd", "true", &htcondor.QueryOptions{Limit: 1, Projection: []string{"Name"}})
+	switch {
+	case err != nil:
+		return Probe{api.Degraded, "the collector does not answer"}
+	case len(ads) == 0:
+		return Probe{api.Degraded, "the pool has no execute slots"}
+	}
+	return Probe{Status: api.Up}
 }
 
 // readPing pings at READ, the level the server's own reads use. A plain
@@ -79,7 +90,11 @@ func pingSchedd(ctx context.Context, conn *condor.Conn) error {
 	if coll == nil {
 		return errors.New("the schedd does not answer")
 	}
-	loc, lerr := coll.LocateDaemon(ctx, htcondor.DaemonSchedd, sd.Name())
+	cctx, err := conn.AsServiceToCollector(ctx)
+	if err != nil {
+		return errors.New("the schedd does not answer")
+	}
+	loc, lerr := coll.LocateDaemon(cctx, htcondor.DaemonSchedd, sd.Name())
 	if lerr != nil {
 		return errors.New("the schedd does not answer and is no longer in the collector")
 	}
