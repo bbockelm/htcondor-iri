@@ -5,6 +5,7 @@ import (
 
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/bbockelm/htcondor-iri/principal"
@@ -67,5 +68,36 @@ func TestMappingUnavailable(t *testing.T) {
 	e = newEnv(t, nil)
 	if r := e.do("GET", "/api/v2/account/whoami", "bad", nil); r.code != http.StatusUnauthorized {
 		t.Errorf("a bad token: %d", r.code)
+	}
+}
+
+// TestConnectionProblems: an answer caused by the server holding no grant
+// for the caller's account, however a backend wrapped it, becomes a 403
+// telling the user to sign in to the web interface.
+func TestConnectionProblems(t *testing.T) {
+	var verdict *Error
+	e := newEnv(t, func(d *Deps) {
+		allDeps(d)
+		d.AccountCheck = func(context.Context, principal.Principal) *Error { return verdict }
+	})
+	n := 0
+	for cause, slug := range map[error]string{
+		principal.ErrNotConnected:    ProblemNotConnected,
+		principal.ErrConnectionEnded: ProblemConnectionEnded,
+	} {
+		n++
+		verdict = &Error{Status: http.StatusServiceUnavailable, Detail: "The server cannot act as your account right now.",
+			Err: fmt.Errorf("token for alice: %w", fmt.Errorf("grant: %w", cause))}
+		r := e.do("GET", "/api/v2/account/whoami", goodToken, nil)
+		var body map[string]any
+		r.json(t, &body)
+		detail, _ := body["detail"].(string)
+		if r.code != http.StatusForbidden || body["type"] != "http://example.com/problems/"+slug ||
+			!strings.Contains(detail, "Sign in to the web interface at http://example.com/") {
+			t.Errorf("%s: %d %v", slug, r.code, body)
+		}
+	}
+	if n != 2 {
+		t.Fatalf("%d cases", n)
 	}
 }
