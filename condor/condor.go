@@ -101,7 +101,9 @@ func New(o Options) (*Conn, error) {
 	} else {
 		c.scheddName = o.ScheddName
 	}
-	mopts := dbmirror.Options{TokenSource: o.Credentials.ServiceToken}
+	// Several htcondordb mirrors may advertise to one collector; the
+	// locator picks the one on the schedd's host.
+	mopts := dbmirror.Options{TokenSource: o.Credentials.ServiceToken, ScheddAddress: c.scheddAddress}
 	if o.HTCondorDBAddress != "" {
 		mopts.Address = o.HTCondorDBAddress
 	}
@@ -133,6 +135,21 @@ func (c *Conn) Schedd(ctx context.Context) (*htcondor.Schedd, error) {
 	c.schedd = htcondor.NewSchedd(loc.Name, loc.Address)
 	return c.schedd, nil
 }
+
+// scheddAddress is the schedd's address, locating the schedd if it has not
+// been yet; "" when it cannot be located.
+func (c *Conn) scheddAddress() string {
+	ctx, cancel := context.WithTimeout(context.Background(), scheddLookupTimeout)
+	defer cancel()
+	s, err := c.Schedd(ctx)
+	if err != nil {
+		return ""
+	}
+	return s.Address()
+}
+
+// scheddLookupTimeout bounds the schedd lookup scheddAddress makes.
+const scheddLookupTimeout = 10 * time.Second
 
 // SetGates sets the gates New takes as ScheddGate and MirrorGate. Call it
 // before the Conn is used.
