@@ -268,24 +268,19 @@ func (c *Compute) checkRoute(ctx context.Context, p principal.Principal, ad *cla
 }
 
 // spansNodes reports whether BLAHP, given the routed job, asks the batch
-// system for t's nodes. With whole nodes it writes -N HostNumber; else,
-// with SMPGranularity, -n xcount --ntasks-per-node SMPGranularity, and
-// otherwise -N HostNumber.
+// system for t's nodes: -N HostNumber, and, when t places its cores
+// evenly, --ntasks-per-node SMPGranularity. BLAHP from HTCondor 26.2 on
+// writes -N whenever HostNumber is set; earlier BLAHP leaves it out for a
+// job with SMPGranularity and without WholeNodes. A route that sets
+// HostNumber to 1 therefore gets -N 1 next to --ntasks-per-node from the
+// newer BLAHP, which Slurm refuses for more than one node's tasks.
 func spansNodes(routed *classad.ClassAd, t *Translation) bool {
 	if routed == nil {
 		return false
 	}
 	hosts, _ := routed.EvaluateAttrInt("HostNumber")
 	gran, _ := routed.EvaluateAttrInt("SMPGranularity")
-	whole, _ := routed.EvaluateAttrBool("WholeNodes")
-	switch {
-	case whole:
-		return hosts == int64(t.Nodes) && (t.CoresPerNode == 0 || gran == int64(t.CoresPerNode))
-	case t.CoresPerNode > 0:
-		return gran == int64(t.CoresPerNode)
-	default:
-		return hosts == int64(t.Nodes)
-	}
+	return hosts == int64(t.Nodes) && (t.CoresPerNode == 0 || gran == int64(t.CoresPerNode))
 }
 
 // cloneAd copies ad's attributes into a new ad.

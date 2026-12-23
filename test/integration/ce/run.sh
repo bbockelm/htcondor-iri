@@ -36,7 +36,7 @@ PROJECT_PREFIX=${IRI_CE_PROJECT:-iri-compute-ce}
 BUILD=$REPO/.cache/ce-it
 : "${CE_ROUTER_DEFAULTS:=$ENV_DIR/ce-slurm/config/router-defaults.route-attrs}"
 
-expected_checks() { case $1 in slurm) echo 54 ;; packaged) echo 8 ;; condor) echo 6 ;; esac; }
+expected_checks() { case $1 in slurm) echo 54 ;; packaged) echo 7 ;; condor) echo 6 ;; esac; }
 
 project() { echo "$PROJECT_PREFIX-$1"; }
 dc() { local env=$1; shift; docker compose -p "$(project "$env")" -f "$ENV_DIR/$env/compose.yaml" "$@"; }
@@ -188,8 +188,9 @@ EOF
 	r=$(cat "$CACHE/two.out")
 	expect_eq two submit_status 200 "$(kv SUBMIT_STATUS "$r")"
 	expect_match two states '^queued (active )?completed$' "$(kv STATES "$r")"
-	expect_eq two sbatch "$(printf '%s\n' '-A iri-shared' '-t 5' '--mem=256' '-p debug' '-n 4' '--ntasks-per-node 2')" "$(kvall SBATCH "$r")"
-	expect_eq two sacct "alice|iri-shared|debug|2|4|256M|5|COMPLETED|0:0" "$(kv SACCT "$r")"
+	expect_eq two sbatch "$(printf '%s\n' '-A iri-shared' '-t 5' '--mem=256' '-p debug' '-n 4' '--ntasks-per-node 2' '-N 2')" "$(kvall SBATCH "$r")"
+	# --mem is per node: sacct's ReqMem is 2 x 256M.
+	expect_eq two sacct "alice|iri-shared|debug|2|4|512M|5|COMPLETED|0:0" "$(kv SACCT "$r")"
 	expect_eq two memory_per_node_total 512M "$(kv ALLOCMEM "$r")"
 	expect_eq two nodelist 'c[1-2]' "$(kv NODES "$r")"
 	expect_eq two srun_ran_on_both_nodes "c1 c1 c2 c2" "$(sh_ce ce-slurm <<<'sort /home/alice/iri/two/out.txt | tr "\n" " " | sed "s/ $//"')"
@@ -324,7 +325,7 @@ EOF
 
 phase_packaged() {
 	env_up ce-slurm "debug short nosuch" "" || { "$ENV_DIAG" iri-ce-slurm || true; emit setup ce-slurm-packaged FAIL "environment did not come up"; return; }
-	sh_ce ce-slurm <<<'su alice -c "mkdir -p ~/iri/p1 ~/iri/p2"' >/dev/null
+	sh_ce ce-slurm <<<'su alice -c "mkdir -p ~/iri/p1"' >/dev/null
 	local r
 	# Whole nodes need -N, which the packaged routes fix at 1.
 	r=$(in_ce ce-slurm iri_job.sh alice debug "$(spec '{executable:"/bin/true", directory:"/home/alice/iri/p1", resources:{node_count:2}}')" 10 nowait)
@@ -333,11 +334,10 @@ phase_packaged() {
 	# Processes uneven across nodes need -N too.
 	r=$(in_ce ce-slurm iri_job.sh alice debug "$(spec '{executable:"/bin/true", directory:"/home/alice/iri/p1", resources:{node_count:2, process_count:3, exclusive_node_use:false}}')" 10 nowait)
 	expect_eq packaged uneven_two_nodes_501 501 "$(kv SUBMIT_STATUS "$r")"
-	# Shared nodes with even processes go as --ntasks-per-node.
-	r=$(in_ce ce-slurm iri_job.sh alice debug "$(spec '{executable:"hostname", arguments:["-s"], launcher:"srun", directory:"/home/alice/iri/p2", stdout_path:"out.txt", resources:{node_count:2, exclusive_node_use:false}}')" 300)
-	expect_eq packaged even_two_nodes_completed completed "$(jqv .status.state "$(kv FINAL "$r")")"
-	expect_eq packaged even_two_nodes_sbatch "$(printf '%s\n' '-t 4320' '--mem=2000' '-p debug' '-n 2' '--ntasks-per-node 1')" "$(kvall SBATCH "$r")"
-	expect_eq packaged even_two_nodes_ran "c1 c2" "$(sh_ce ce-slurm <<<'sort /home/alice/iri/p2/out.txt | tr "\n" " " | sed "s/ $//"')"
+	# And even processes on shared nodes: BLAHP writes -N beside --ntasks-per-node.
+	r=$(in_ce ce-slurm iri_job.sh alice debug "$(spec '{executable:"/bin/true", directory:"/home/alice/iri/p1", resources:{node_count:2, exclusive_node_use:false}}')" 10 nowait)
+	expect_eq packaged even_two_nodes_501 501 "$(kv SUBMIT_STATUS "$r")"
+	expect_match packaged even_two_nodes_detail 'resources.node_count: route Slurm_debug .* does not pass a node count' "$(jqv .detail "$(kv SUBMIT_BODY "$r")")"
 	r=$(in_ce ce-slurm iri_job.sh alice debug "$(spec '{executable:"/bin/true", directory:"/home/alice/iri/p1", resources:{node_count:1, exclusive_node_use:false}}')" 300)
 	expect_eq packaged one_node_completed completed "$(jqv .status.state "$(kv FINAL "$r")")"
 	expect_eq packaged one_node_sbatch_N '-N 1' "$(kvall SBATCH "$r" | grep -- '^-N')"

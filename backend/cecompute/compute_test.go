@@ -259,17 +259,29 @@ func TestSubmitMultiNode(t *testing.T) {
 	}
 
 	// Shared nodes, processes even across them: --ntasks-per-node carries
-	// the layout, and HostNumber is not needed.
+	// the layout, but BLAHP also writes -N HostNumber, so the route must
+	// keep it.
+	shared := `{"executable":"/bin/date","resources":{"node_count":2,"processes_per_node":2,"exclusive_node_use":false}}`
+	uneven := `{"executable":"/bin/date","resources":{"node_count":2,"process_count":3,"exclusive_node_use":false}}`
 	r = newRig(t, nil)
 	r.routes.keepNodes = false
-	shared := `{"executable":"/bin/date","resources":{"node_count":2,"processes_per_node":2,"exclusive_node_use":false}}`
-	if _, err := r.c.Submit(context.Background(), alice, "rid", specOf(t, shared), ""); err != nil || r.schedd.submits != 1 {
-		t.Errorf("even, shared, packaged route: %v, submits %d", err, r.schedd.submits)
+	for name, s := range map[string]string{"even": shared, "uneven": uneven} {
+		_, err = r.c.Submit(context.Background(), alice, "rid", specOf(t, s), "")
+		if ie := iriErr(t, err); ie.Status != 501 || ie.InvalidParams[0].Name != "resources.node_count" {
+			t.Errorf("%s, shared, packaged route: %d %+v %s", name, ie.Status, ie.InvalidParams, ie.Detail)
+		}
 	}
-	uneven := `{"executable":"/bin/date","resources":{"node_count":2,"process_count":3,"exclusive_node_use":false}}`
-	_, err = r.c.Submit(context.Background(), alice, "rid", specOf(t, uneven), "")
-	if ie := iriErr(t, err); ie.Status != 501 || r.schedd.submits != 1 {
-		t.Errorf("uneven, packaged route: %d, submits %d", ie.Status, r.schedd.submits)
+	if r.schedd.submits != 0 {
+		t.Errorf("shared, packaged route: submits %d", r.schedd.submits)
+	}
+	r = newRig(t, nil)
+	for name, s := range map[string]string{"even": shared, "uneven": uneven} {
+		if _, err := r.c.Submit(context.Background(), alice, "rid", specOf(t, s), ""); err != nil {
+			t.Errorf("%s, shared, route keeps HostNumber: %v", name, err)
+		}
+	}
+	if r.schedd.submits != 2 {
+		t.Errorf("shared, route keeps HostNumber: submits %d", r.schedd.submits)
 	}
 
 	r = newRig(t, func(o *Options) { o.MultiNode = MultiNodeYes })
