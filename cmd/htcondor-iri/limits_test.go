@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -176,5 +178,43 @@ func TestBackendsEnterTheGates(t *testing.T) {
 	attrs := lim.attrs()
 	if attrs["IriScheddCallsBusy"] != 13 || attrs["IriHTCondorDBCallsBusy"] != 13 {
 		t.Errorf("attrs %v", attrs)
+	}
+}
+
+// TestWebLoginPathsTakeTheLoginLimit: the browser's returns from an
+// identity provider, to log in and to link an identity, are limited as
+// login requests by address, and other web interface pages are not.
+func TestWebLoginPathsTakeTheLoginLimit(t *testing.T) {
+	cfg, err := config.FromParams(params{
+		"IRI_FACILITY_NAME": "Test", "IRI_FACILITY_SHORT_NAME": "test",
+		"IRI_RATE_LIMIT_LOGIN_RATE": "0.001", "IRI_RATE_LIMIT_LOGIN_BURST": "1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Web.Enable = true
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {})
+	get := func(h http.Handler, path string) int {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.RemoteAddr = "192.0.2.1:1"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec.Code
+	}
+	log := slog.New(slog.DiscardHandler)
+	for _, path := range []string{"/login", "/login/callback", "/link/callback"} {
+		h := buildLimits(cfg, log).wrap(ok, cfg, nil, log)
+		if code := get(h, path+"?code=c&state=s"); code != http.StatusOK {
+			t.Errorf("%s first: %d", path, code)
+		}
+		if code := get(h, path+"?code=c&state=s"); code != http.StatusTooManyRequests {
+			t.Errorf("%s past the login burst: %d, want 429", path, code)
+		}
+	}
+	h := buildLimits(cfg, log).wrap(ok, cfg, nil, log)
+	for range 3 {
+		if code := get(h, "/link"); code != http.StatusOK {
+			t.Errorf("a page refused by the login limit: %d", code)
+		}
 	}
 }

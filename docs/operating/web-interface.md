@@ -77,6 +77,8 @@ The home page shows a logged-in user what is running for them now and what finis
 
 The activity, job and admin pages follow changes through a stream fed by htcondordb's watch of the `jobs` and `history` tables: one watch per table for the server, whatever the number of browsers. The two watches are long-lived streams, not calls: they take no slot of the htcondordb rate limits' lanes. A browser keeps at most 4 streams per account; the pages also read everything again every 3 minutes, and when a hidden tab is shown again. Without htcondordb the pages read again on those occasions only.
 
+A watch that ends is started again, and every page reads everything again. The wait before the restart starts at 1 second and doubles up to a minute; it goes back to 1 second only after a watch that stayed open 30 seconds. The log warns of an ended watch at most once a minute per table, with how long it was open, how many events of each kind it delivered, whether htcondordb said it fell behind (its last event a `resync`), and `ended_again`, the ends since the last warning; the others are logged at `DEBUG`.
+
 ## Building the pages
 
 The pages are a static site under `web/`, built with Node.js and embedded in the binary: `make build` builds both, and the released packages include them. `make build-noweb` builds the binary without them; the server then answers the pages' paths with `404` and logs that the web interface has no pages.

@@ -17,9 +17,10 @@ import (
 	"github.com/bbockelm/htcondor-iri/webui"
 )
 
-// webLoginPaths are the web interface's login routes, limited as login
-// requests when it is mounted.
-var webLoginPaths = []string{"/login", "/login/callback"}
+// webLoginPaths are the web interface's routes a browser reaches from an
+// identity provider, limited as login requests when it is mounted: login,
+// and the callback that proves an identity to link.
+var webLoginPaths = []string{"/login", "/login/callback", "/link/callback"}
 
 // limits are the server's rate limits (IRI_RATE_LIMIT_*): on the requests
 // it answers, and on its calls to the schedd and to htcondordb.
@@ -62,9 +63,9 @@ func (l *limits) attach(conn *conditionalConn) {
 
 // wrap puts the request limits in front of h, everything the server
 // serves. The issuer's endpoints (off-host) and the web interface's login
-// routes take the login limit, and its session routes are counted for the
-// session's account. With the web interface on, its static files pay
-// only the global caps.
+// and link callback routes take the login limit, and its session routes
+// are counted for the session's account. With the web interface on, its
+// static files pay only the global caps.
 func (l *limits) wrap(h http.Handler, cfg *config.Config, iss *issuer.Issuer, log *slog.Logger) http.Handler {
 	login := append([]string(nil), webLoginPaths...)
 	if iss != nil {
