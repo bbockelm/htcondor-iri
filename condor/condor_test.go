@@ -196,3 +196,39 @@ func TestCollectorQueryAuthenticationFollowsConfig(t *testing.T) {
 		}
 	}
 }
+
+// TestScheddAddressForMirror: the htcondordb locator is told the schedd's
+// address, so it can pick the mirror on the schedd's host when several
+// advertise.
+func TestScheddAddressForMirror(t *testing.T) {
+	cfg, err := config.NewFromReader(strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const addr = "<192.0.2.7:9618?sock=schedd>"
+	c, err := New(Options{Config: cfg, Credentials: restrictedCreds{[]security.AuthMethod{security.AuthSciTokens}},
+		ScheddName: "ap.example.org", ScheddAddress: addr, HTCondorDBAddress: "<192.0.2.7:9618?sock=htcondordb>"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.scheddAddress(); got != addr {
+		t.Errorf("scheddAddress = %q, want %q", got, addr)
+	}
+	// A collector that cannot be reached: nothing to tell, within the timeout.
+	c, err = New(Options{Config: cfg, Credentials: restrictedCreds{}, Collector: htcondor.NewCollector("127.0.0.1:1"), ScheddName: "ap.example.org"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	done := make(chan string, 1)
+	go func() { done <- c.scheddAddress() }()
+	select {
+	case got := <-done:
+		if got != "" {
+			t.Errorf("scheddAddress with an unreachable collector = %q", got)
+		}
+	case <-ctx.Done():
+		t.Error("scheddAddress did not return")
+	}
+}
