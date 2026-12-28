@@ -49,7 +49,7 @@ EOF
 
 # --- the AP --------------------------------------------------------------------
 # Named here, not through a build argument, so Dependabot can update it.
-FROM htcondor/mini:26.1.0-el9
+FROM htcondor/mini:26.2.2-el9
 
 # Test users. Fixed uids, so assertions and the remote container agree.
 # htcondor-iri is the service account the co-located server runs as.
